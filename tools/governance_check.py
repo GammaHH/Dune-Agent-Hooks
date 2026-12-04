@@ -127,8 +127,14 @@ def snapshot(root, policy_root=None, extra=()):
                 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS'):
         env.pop(key, None)
     env['GIT_NO_REPLACE_OBJECTS'] = '1'
+    # Missing promisor blobs must fail, never invoke candidate-configured fetch helpers.
+    env['GIT_NO_LAZY_FETCH'] = '1'
+    env['GIT_TERMINAL_PROMPT'] = '0'
     def run(*args):
-        result = subprocess.run([git, '--no-optional-locks', '-C', str(roots['project']), *args],
+        # ls-files can consult core.fsmonitor even without status/refresh options.
+        # This child-only override prevents execution of candidate-configured helpers.
+        result = subprocess.run([git, '--no-optional-locks', '-c', 'core.fsmonitor=false',
+                                 '-C', str(roots['project']), *args],
                                 capture_output=True, timeout=15, env=env)
         if result.returncode:
             raise CheckError('GIT_ERROR', 'Read-only Git plumbing failed: ' + args[0])

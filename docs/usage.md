@@ -164,6 +164,11 @@ invoked. Use a separately reviewed byte-for-byte copy outside inspected roots,
 with trusted Python 3.11+ and installed Git outside those roots. `inspect` refuses
 a verifier or baseline inside a scope. This location check alone provides no
 permission isolation against another process running as the same account.
+Git children use `core.fsmonitor=false` without changing repository settings:
+`ls-files --stage` otherwise invokes candidate-configured monitor programs.
+Lazy fetch and terminal prompts are also disabled in those children, so missing
+partial-clone objects fail rather than starting remote helpers. Native security
+hooks and trust configuration are untouched.
 
 Fixture-only example (paths are placeholders; no production trust is established):
 

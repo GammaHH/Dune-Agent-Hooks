@@ -409,21 +409,29 @@ files have explicit findings; malformed data, unsafe paths or incomplete reads
 are errors. Usage, discovery/exclusion boundaries and fixture commands are in
 `docs/usage.md`; no production baseline was generated or approved.
 
-Fifteen new permanent tests use temporary Git/policy fixtures and real isolated
+Sixteen new permanent tests use temporary Git/policy fixtures and real isolated
 CLI subprocesses. Three mutation controls require the precise incorrect MATCH
 after a guard is disabled, then require the original checker to identify the
 intended violation. An arbitrary exception/nonzero cannot satisfy these controls.
 Mutants are isolated copies; source bytes are checked unchanged. Final targeted
-run: 15/15 PASS, 17.316 seconds, completed/exit 0, evidence
-`.local/governance-tests-20261204T1657536717212Z/`. Initial preflight/owned-note
+run: 16/16 PASS, 18.859 seconds, completed/exit 0, evidence
+`.local/governance-tests-20261204T1704390902014Z/`. Initial preflight/owned-note
 backup: `.local/governance-phase1-20261204T1647409879285Z/`.
 
 Existing 71 regressions, seven controls, portable core, native lab, hook behavior,
 workflow and acceptance contract remain unchanged. Do not retry the previously
-restricted local pwsh launch. The unchanged PR matrix must run all 86 permanent
-tests (including these 15), the three embedded governance controls and the seven
+restricted local pwsh launch. The unchanged PR matrix must run all 87 permanent
+tests (including these 16), the three embedded governance controls and the seven
 existing controls on the exact published head. Publication/terminal CI receipts
 belong in ignored local evidence and the handoff, avoiding a status-only commit.
+
+Review caught Git's `ls-files --stage` invoking a configured filesystem monitor;
+the regression failed for that exact helper attempt before the fix. Evidence:
+`.local/governance-tests-20261204T1702495740835Z/` (15 PASS, one FAIL). The checker
+now uses child-only `core.fsmonitor=false` and prevents lazy fetching/prompts;
+no repository/native-hook setting is modified. The new regression verifies no
+monitor attempt and the explicit lazy-fetch/prompt environment. Missing objects
+must remain inspection errors. This is a security correction within this phase.
 
 This is **diagnostic-only byte integrity**. Approval claims are unverified; test
 semantics are not assessed. Same-account writes are not isolated, concurrent

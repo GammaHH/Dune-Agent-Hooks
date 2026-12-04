@@ -244,6 +244,21 @@ class Governance(unittest.TestCase):
         (self.policy / 'agent-sops' / 'new.md').write_bytes(b'new SOP')
         self.assertIn({'kind': 'unregistered_governance', 'path': 'policy/agent-sops/new.md'}, self.inspect()['findings'])
 
+    def test_git_plumbing_disables_lazy_fetch_and_does_not_invoke_fsmonitor(self):
+        self.git('config', 'core.fsmonitor', 'definitely-not-an-existing-monitor')
+        real_run = subprocess.run
+        calls = []
+        def recorded_run(*args, **kwargs):
+            self.assertEqual('1', kwargs['env']['GIT_NO_LAZY_FETCH'])
+            self.assertEqual('0', kwargs['env']['GIT_TERMINAL_PROMPT'])
+            result = real_run(*args, **kwargs)
+            self.assertEqual(b'', result.stderr, 'Plumbing attempted an unsupported helper')
+            calls.append(args[0])
+            return result
+        with patch.object(check.subprocess, 'run', side_effect=recorded_run):
+            self.assertEqual('MATCH', self.inspect()['result'])
+        self.assertTrue(any('cat-file' in command for command in calls))
+
     def test_worktree_fresh_cli_and_exact_root(self):
         other = self.directory / 'other worktree'
         self.git('worktree', 'add', '-b', 'fixture-worktree', str(other))
