@@ -1,0 +1,23 @@
+name: Portable regression
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.11', '3.12']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Permanent tests (explicit discovery)
+        run: python -X utf8 -m unittest discover -s tests -p "test_*.py" -v
+      - name: Negative controls (isolated source copies)
+        run: python -X utf8 tests/negative_controls.py

@@ -1,0 +1,85 @@
+"""Mutate disposable source copies, require assertion failures, restore in finally.
+
+The working source is never modified. Optional --evidence writes fresh JSON and
+failure output locally. CI emits only concise counts; no successful logs saved.
+"""
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+MUTATIONS = [
+    ('legacy-ownership', '    # Global ownership is unconditional: declarations prove neither trust nor execution.',
+     '    return {}  # intentionally disable global validation',
+     'test_contract.Contract.test_disabled_untrusted_and_unknown_legacy_never_skip_global'),
+    ('project-approval', "    return isinstance(value, dict) and value.get(approval_key(root, agent)) == proof",
+     '    return True  # intentionally disable approval',
+     'test_contract.Contract.test_missing_approval_never_executes_checker'),
+    ('full-core-hash', '            if args.core_sha != digest(Path(__file__).read_bytes()):',
+     '            if False:  # intentionally disable full hash',
+     'test_cli.Cli.test_full_hash_guard_and_both_agents_fresh_processes'),
+    ('strict-output', '    response = validate_response(strict_json(result.stdout))',
+     '    response = strict_json(result.stdout)  # intentionally disable schema check',
+     'test_contract.Contract.test_unknown_contract_fields_rejected'),
+    ('rollback-integrity', "            if fingerprint(snapshot(path)) not in (entry['before'], entry['after']):",
+     '            if False:  # intentionally disable rollback edit guard',
+     'test_installation.Recovery.test_independent_edit_refuses_entire_rollback_before_writes'),
+]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--evidence', type=Path)
+    args = parser.parse_args()
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    evidence = args.evidence / stamp if args.evidence else None
+    if evidence:
+        evidence.mkdir(parents=True, exist_ok=False)
+    records = []
+    with tempfile.TemporaryDirectory(prefix='dune-negative-') as temporary:
+        isolated = Path(temporary)
+        for directory in ['src', 'tests']:
+            shutil.copytree(ROOT / directory, isolated / directory,
+                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        source = isolated / 'src/dune_hooks/core.py'
+        original = source.read_bytes()
+        for name, old, new, test in MUTATIONS:
+            text = original.decode('utf-8-sig')
+            expected = 2 if name == 'rollback-integrity' else 1
+            if text.count(old) != expected:
+                raise RuntimeError('Mutation anchor changed: ' + name)
+            try:
+                source.write_text(text.replace(old, new), encoding='utf-8')
+                result = subprocess.run([sys.executable, '-B', '-X', 'utf8', '-m', 'unittest', test, '-v'],
+                                        cwd=isolated / 'tests', text=True, encoding='utf-8',
+                                        capture_output=True, timeout=90)
+                output = result.stdout + result.stderr
+                detected = (result.returncode != 0 and 'AssertionError' in output
+                            and 'SyntaxError' not in output and 'ImportError' not in output)
+                records.append({'control': name, 'test': test, 'exitCode': result.returncode, 'detected': detected})
+                if evidence:
+                    (evidence / (name + '.log')).write_text(output, encoding='utf-8')
+                print(name + ': ' + ('detected' if detected else 'NOT DETECTED'))
+            finally:
+                source.write_bytes(original)
+                # Fresh subprocess imports must not reuse timestamp-based pyc.
+                for cache in (isolated / 'src').rglob('__pycache__'):
+                    shutil.rmtree(cache)
+            if source.read_bytes() != original:
+                raise RuntimeError('Source restoration failed')
+    summary = {'controls': records, 'sourceRestored': True,
+               'originalCoreSha256': hashlib.sha256((ROOT / 'src/dune_hooks/core.py').read_bytes()).hexdigest()}
+    if evidence:
+        (evidence / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
+    print(json.dumps(summary))
+    return 0 if all(r['detected'] for r in records) else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

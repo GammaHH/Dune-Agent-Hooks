@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dune-agent-hooks"
+version = "0.1.0"
+description = "Shared, hash-pinned user-level lifecycle hooks for Codex and Claude Code"
+requires-python = ">=3.11"
+readme = "README.md"
+dependencies = []
+
+[project.scripts]
+dune-hooks = "dune_hooks.core:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
