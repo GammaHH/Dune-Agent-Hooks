@@ -154,3 +154,75 @@ and core hash; report pending cases honestly.
 Later real-project integration needs a reviewed, version-pinned checker/dependency
 snapshot in an ignored isolated directory. Do not run a checker against a live
 worktree as a shortcut. This tool bundles or accesses no OB-SF sources.
+
+## Governance byte-integrity diagnostics (phase 1)
+
+`tools/governance_check.py` is a standalone standard-library checker. It never
+imports or executes candidate Python, hooks, tests or Git filters. Git plumbing
+reads HEAD/tree/index and blob bytes; no checkout, diff driver or status hook is
+invoked. Use a separately reviewed byte-for-byte copy outside inspected roots,
+with trusted Python 3.11+ and installed Git outside those roots. `inspect` refuses
+a verifier or baseline inside a scope. This location check alone provides no
+permission isolation against another process running as the same account.
+Git children use `core.fsmonitor=false` without changing repository settings:
+`ls-files --stage` otherwise invokes candidate-configured monitor programs.
+Lazy fetch and terminal prompts are also disabled in those children, so missing
+partial-clone objects fail rather than starting remote helpers. Native security
+hooks and trust configuration are untouched.
+
+Fixture-only example (paths are placeholders; no production trust is established):
+
+```powershell
+$Verifier = '<external-reviewed-copy>/governance_check.py'
+$Project = '<isolated-fixture-git-root>'
+$Policy = '<isolated-fixture-policy-directory>'
+$Proposal = '<external-fixture-directory>/unapproved-baseline.json'
+python -I -S -X utf8 $Verifier propose --root $Project --policy-root $Policy --baseline-id fixture --baseline-version 1 --contract acceptance-v1 --protect project/required.rules |
+    Set-Content -Encoding utf8 $Proposal
+# Fixture binding only. A production pin must come from an independent owner.
+$Pin = (Get-FileHash -Algorithm SHA256 $Proposal).Hash.ToLowerInvariant()
+python -I -S -X utf8 $Verifier inspect --root $Project --policy-root $Policy --baseline $Proposal --baseline-sha256 $Pin
+```
+
+`propose` only emits an **unapproved** proposal. Baseline schema 1 records ID and
+version, required contract IDs, exact checker version/byte hash, Git HEAD/tree,
+discovery policy, scope names, and each protected file's raw SHA-256 and Git blob
+OID/SHA-256 (null for unavailable blobs or an explicit expected absence). Contract
+IDs are labels, not verified test semantics. The baseline's `owner-approved`
+status/reference is an unverified claim; the checker never approves it. The full
+external digest binds baseline bytes, not the identity or authority of the caller.
+
+Project discovery covers AGENTS.md at any depth, `*.rules`, `tests/`, `tools/`,
+`.github/workflows/`, `agent-sops/`, `.dune-hook.json`, known Codex/Claude hook
+settings, `docs/contracts.md`, `pyproject.toml`, `.gitattributes` and `.gitignore`.
+Policy discovery is deliberately limited to `AGENTS.md` and `agent-sops/`;
+credentials and runtime homes are not recursively inspected. Use repeatable
+`--protect scope/relative/path` for other contracts or expected absences.
+Discovery excludes `.git`, `.local`, `.migration`, `.venv`, `__pycache__`,
+`node_modules`, `build`, `dist` directories and untracked `.pyc` files. Tracked
+and explicitly protected paths remain measured even in excluded directories.
+Unknown governance naming schemes require explicit protection; there is no
+claim to discover arbitrary policy semantics. Scope omissions remain an owner
+review responsibility. Symlink/reparse paths, hard-linked files, case collisions, Git links,
+submodules and unmerged indexes are rejected instead of followed or accepted.
+Windows short-name aliases are canonicalized before containment comparisons.
+
+Exit 0 / `MATCH` means protected bytes match and no additional governance files
+were discovered. Exit 2 / `CHANGED` includes precise added/modified/deleted or
+unregistered-governance findings. Exit 3 / `ERROR` includes a diagnostic code;
+it is incomplete inspection. JSON binds the baseline digest/version and verifier
+to candidate HEAD/tree, scope paths, raw-state digest, staged, untracked and
+raw-versus-index paths. Raw CRLF bytes intentionally differ from an LF Git blob.
+The raw-state digest includes ordinary nonexcluded files; their changes can
+alter that digest without changing the protected-file verdict. This is not
+Git's filter-normalized clean/dirty result. Inspection is a best-effort snapshot:
+some concurrent file/HEAD changes are rejected, but there is no transactional
+filesystem snapshot or defense against adversarial race/restore attacks.
+
+File integrity does not prove assertion strength, semantic correctness, execution
+of CI, or native lifecycle behavior. `diagnosticOnly: true`, `approvalVerified:
+false`, `enforcement: false` always apply. A same-account writer can replace this
+script, its launcher, the baseline and a supplied digest. A future independently
+controlled launcher must pin checker/baseline bytes and own approval and write
+permissions; a manifest hashing itself is not a root of trust. Such deployment,
+ACLs, GitHub policy changes and baseline approval are outside phase 1.

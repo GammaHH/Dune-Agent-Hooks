@@ -348,3 +348,111 @@ or test skip was performed. The earlier consumed publication scripts are unused.
 Next PR is a preparation-tooling increment only. Native lifecycle, actual vendor
 review, isolated Runtime launches/delegation and real-project execution remain
 subject to the user's independent authorization boundaries.
+
+## Codex Native Lifecycle cycle: merged baseline and manual review handoff
+
+PR #2 was formally accepted by the user. Supplied merge
+`3cc8cee0383658e50350f8fc3907c6400a526941` was fetched and verified as PR #2's
+merge, with parents e8c01d1 and 61ee2ad. Its tree equals the accepted increment.
+The same branch/worktree was fast-forwarded; checkpoint bytes were preserved.
+No regression was repeated and no product/preparation-tool feature was added.
+Evidence: `.local/codex-native-20261204T1232435456567Z/`.
+
+The user separately authorizes real **Codex only** Runtime execution within the
+existing isolated lab, including actual Stop/SubagentStop, block/allow,
+continuation, manual interruption and final restoration/residual checks. Native
+trust confirmation is explicitly reserved to the user through normal UI. Claude
+Runtime remains deferred. Live installation, OB-SF writes and SF5 interference
+remain out of scope. The specific native SubagentStop experiment does not grant
+unrelated agent delegation or additional development agents.
+
+The installed native executable was resolved through the installed package's
+own vendor layout and queried successfully: codex-cli 0.173.0. Its actual help and
+feature outputs were saved. hooks=true; deprecated multi_agent=true;
+multi_agent_v2=false. No feature flags, native trust values or production settings
+were changed. Capability queries used child-only CODEX_HOME, USERPROFILE, HOME,
+APPDATA and LOCALAPPDATA under the existing lab. No shared daemon is requested.
+The Windows system hooks file was absent at preflight.
+
+Existing lab reused: `.local/native-lab-20261204T1040300703159Z/`.
+Installed core byte pin remains 3f33e933 (the documented local newline variant);
+canonical committed core remains f9429d18. Checker, adapter and guidance match
+their preparation pins. Dune's separate project-execution approval was recorded
+for the reviewed fixture and Codex only; its exact prior-state backup is retained.
+No native project/hook trust was written: codex/config.toml and auth.json were
+absent after the queries. Native `login status` completed with exit 1,
+`Not logged in`; this is an expected prerequisite state, not acceptance success.
+No model request or actual Stop/SubagentStop event has been generated yet.
+
+Mandatory next user step: run the one-off ignored
+`Review-IsolatedHooks.ps1` in the evidence directory from PowerShell 7. It inherits
+the user's console for native login/project review and `/hooks` review of the
+two unchanged Dune definitions. It does not copy credentials, write trusted_hash,
+use --trust/bypass/approve-for-me, submit a prompt, change parent environment or
+attest that native trust occurred. The user confirms review through the actual
+UI, exits, and returns the receipt/observed state. Runtime receipt/logs stay in
+the isolated home/evidence directory. Only after normal login and trust can the
+agent continue the actual event experiments under the existing authorization.
+
+This cycle is **waiting for required user-native review**, not complete. Actual
+native event evidence, continuation/interruption and final cleanup are pending.
+No new PR or completion claim is justified merely by this handoff preparation.
+
+## Governance Integrity phase 1: independent diagnostic increment
+
+Scope is one standalone standard-library checker, `tools/governance_check.py`,
+with external baseline proposals and read-only inspection. Proposals are always
+unapproved. Inspection requires a full external digest, binds checker bytes and
+version, identifies raw working bytes separately from HEAD blobs and reports the
+candidate HEAD/tree/raw state. Added/modified/deleted and unregistered governance
+files have explicit findings; malformed data, unsafe paths or incomplete reads
+are errors. Usage, discovery/exclusion boundaries and fixture commands are in
+`docs/usage.md`; no production baseline was generated or approved.
+
+Sixteen new permanent tests use temporary Git/policy fixtures and real isolated
+CLI subprocesses. Three mutation controls require the precise incorrect MATCH
+after a guard is disabled, then require the original checker to identify the
+intended violation. An arbitrary exception/nonzero cannot satisfy these controls.
+Mutants are isolated copies; source bytes are checked unchanged. Final targeted
+run: 16/16 PASS, 22.463 seconds, completed/exit 0, evidence
+`.local/governance-tests-20261204T1712179034882Z/`. Initial preflight/owned-note
+backup: `.local/governance-phase1-20261204T1647409879285Z/`.
+
+Existing 71 regressions, seven controls, portable core, native lab, hook behavior,
+workflow and acceptance contract remain unchanged. Do not retry the previously
+restricted local pwsh launch. The unchanged PR matrix must run all 87 permanent
+tests (including these 16), the three embedded governance controls and the seven
+existing controls on the exact published head. Publication/terminal CI receipts
+belong in ignored local evidence and the handoff, avoiding a status-only commit.
+
+Review caught Git's `ls-files --stage` invoking a configured filesystem monitor;
+the regression failed for that exact helper attempt before the fix. Evidence:
+`.local/governance-tests-20261204T1702495740835Z/` (15 PASS, one FAIL). The checker
+now uses child-only `core.fsmonitor=false` and prevents lazy fetching/prompts;
+no repository/native-hook setting is modified. The new regression verifies no
+monitor attempt and the explicit lazy-fetch/prompt environment. Missing objects
+must remain inspection errors. This is a security correction within this phase.
+
+PR #3 first run 47382243245 at 26741e1 passed Linux but failed Windows: all 15
+new fixtures were rejected at the display-path root round trip (INVALID_SCOPE),
+while the original 71 tests passed. Failed Windows 3.12 job 145213165911 logs
+are retained under `.local/governance-publication-20261204T1659012991699Z/`.
+Root validation now uses Git's inside-worktree and empty-prefix predicates;
+nested-root rejection and the space/Unicode/worktree fixtures remain permanent.
+No assertion was relaxed. The corrected exact head needs a fresh four-job CI.
+
+Second run 47383842344 at 42f29fb passed Linux but Windows exposed two containment
+failures: RUNNER~1 aliases were not normalized before comparing scope paths with
+resolved verifier/Git paths. Failed job 145218787606 logs are in that same local
+publication directory. Paths now resolve physical names after rejecting link/
+reparse ancestors, including direct file reads. Existing exact error assertions
+are retained; permanent regression adds real Windows GetShortPathNameW and a
+deterministic normalization check. This is CI repair attempt 2 of the maximum 3.
+
+This is **diagnostic-only byte integrity**. Approval claims are unverified; test
+semantics are not assessed. Same-account writes are not isolated, concurrent
+race/restore attacks are not prevented, and supplied pins are not independently
+authenticated. Formal external root approval/deployment, ACLs and GitHub policy
+changes need separate authorization. Native Lifecycle remains waiting for user
+login/trust review as above; Claude Runtime and OB-SF integration remain pending.
+Stop after this increment's acceptance; do not begin another phase automatically.

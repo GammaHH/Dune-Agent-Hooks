@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased - governance diagnostics
+
+- Add one read-only standalone byte-integrity checker with external unapproved
+  baseline proposals, exact digest binding and reasoned change/error reports.
+- Distinguish working bytes, Git blobs, candidate state and unverified approval
+  claims. No production trust root, enforcement or semantic-proof claim.
+- Add isolated Git/policy fixtures and guard mutation controls without changing
+  the existing portable core, hook behavior or CI acceptance entry points.
+
 ## Unreleased - native acceptance preparation
 
 - Add a development-only fresh lab preparer that reuses the portable installer,
