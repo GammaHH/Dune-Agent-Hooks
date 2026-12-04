@@ -414,8 +414,8 @@ CLI subprocesses. Three mutation controls require the precise incorrect MATCH
 after a guard is disabled, then require the original checker to identify the
 intended violation. An arbitrary exception/nonzero cannot satisfy these controls.
 Mutants are isolated copies; source bytes are checked unchanged. Final targeted
-run: 16/16 PASS, 18.859 seconds, completed/exit 0, evidence
-`.local/governance-tests-20261204T1704390902014Z/`. Initial preflight/owned-note
+run: 16/16 PASS, 19.919 seconds, completed/exit 0, evidence
+`.local/governance-tests-20261204T1707517862903Z/`. Initial preflight/owned-note
 backup: `.local/governance-phase1-20261204T1647409879285Z/`.
 
 Existing 71 regressions, seven controls, portable core, native lab, hook behavior,
@@ -432,6 +432,14 @@ now uses child-only `core.fsmonitor=false` and prevents lazy fetching/prompts;
 no repository/native-hook setting is modified. The new regression verifies no
 monitor attempt and the explicit lazy-fetch/prompt environment. Missing objects
 must remain inspection errors. This is a security correction within this phase.
+
+PR #3 first run 47382243245 at 26741e1 passed Linux but failed Windows: all 15
+new fixtures were rejected at the display-path root round trip (INVALID_SCOPE),
+while the original 71 tests passed. Failed Windows 3.12 job 145213165911 logs
+are retained under `.local/governance-publication-20261204T1659012991699Z/`.
+Root validation now uses Git's inside-worktree and empty-prefix predicates;
+nested-root rejection and the space/Unicode/worktree fixtures remain permanent.
+No assertion was relaxed. The corrected exact head needs a fresh four-job CI.
 
 This is **diagnostic-only byte integrity**. Approval claims are unverified; test
 semantics are not assessed. Same-account writes are not isolated, concurrent

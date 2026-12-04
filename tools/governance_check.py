@@ -140,7 +140,9 @@ def snapshot(root, policy_root=None, extra=()):
             raise CheckError('GIT_ERROR', 'Read-only Git plumbing failed: ' + args[0])
         return result.stdout
     safe(roots['project'] / '.git')
-    if Path(run('rev-parse', '--show-toplevel').decode('utf-8').strip()).resolve() != roots['project']:
+    # Ask Git about position, avoiding display-path quoting/short-name round trips.
+    if (run('rev-parse', '--is-inside-work-tree').strip() != b'true'
+            or run('rev-parse', '--show-prefix').strip()):
         raise CheckError('INVALID_SCOPE', 'Project must be the exact Git/worktree root')
     head = run('rev-parse', 'HEAD').decode('ascii').strip()
     tree = run('rev-parse', 'HEAD^{tree}').decode('ascii').strip()
