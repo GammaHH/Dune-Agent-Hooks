@@ -213,6 +213,17 @@ class Governance(unittest.TestCase):
         self.save(value)
         self.rejected('PATH_ANOMALY', self.inspect)
         self.rejected('INVALID_SCOPE', check.snapshot, self.root, None, ['unknown/path'])
+        # Windows runners use RUNNER~1; containment must compare physical names.
+        with patch.object(Path, 'resolve', return_value=self.root) as resolved:
+            self.assertEqual(self.root, check.safe(self.directory / 'alias'))
+            resolved.assert_called_once_with()
+        if os.name == 'nt':
+            import ctypes
+            buffer = ctypes.create_unicode_buffer(32768)
+            length = ctypes.windll.kernel32.GetShortPathNameW(str(self.root), buffer, len(buffer))
+            self.assertGreater(length, 0)
+            self.assertLess(length, len(buffer))
+            self.assertEqual(self.root.resolve(), check.safe(Path(buffer.value)))
         # Deterministic path-alias rejection without privileged Windows symlink creation.
         with patch.object(Path, 'is_symlink', return_value=True):
             self.rejected('PATH_ANOMALY', check.safe, self.root)

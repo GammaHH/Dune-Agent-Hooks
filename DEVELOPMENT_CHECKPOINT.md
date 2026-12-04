@@ -414,8 +414,8 @@ CLI subprocesses. Three mutation controls require the precise incorrect MATCH
 after a guard is disabled, then require the original checker to identify the
 intended violation. An arbitrary exception/nonzero cannot satisfy these controls.
 Mutants are isolated copies; source bytes are checked unchanged. Final targeted
-run: 16/16 PASS, 19.919 seconds, completed/exit 0, evidence
-`.local/governance-tests-20261204T1707517862903Z/`. Initial preflight/owned-note
+run: 16/16 PASS, 22.463 seconds, completed/exit 0, evidence
+`.local/governance-tests-20261204T1712179034882Z/`. Initial preflight/owned-note
 backup: `.local/governance-phase1-20261204T1647409879285Z/`.
 
 Existing 71 regressions, seven controls, portable core, native lab, hook behavior,
@@ -440,6 +440,14 @@ are retained under `.local/governance-publication-20261204T1659012991699Z/`.
 Root validation now uses Git's inside-worktree and empty-prefix predicates;
 nested-root rejection and the space/Unicode/worktree fixtures remain permanent.
 No assertion was relaxed. The corrected exact head needs a fresh four-job CI.
+
+Second run 47383842344 at 42f29fb passed Linux but Windows exposed two containment
+failures: RUNNER~1 aliases were not normalized before comparing scope paths with
+resolved verifier/Git paths. Failed job 145218787606 logs are in that same local
+publication directory. Paths now resolve physical names after rejecting link/
+reparse ancestors, including direct file reads. Existing exact error assertions
+are retained; permanent regression adds real Windows GetShortPathNameW and a
+deterministic normalization check. This is CI repair attempt 2 of the maximum 3.
 
 This is **diagnostic-only byte integrity**. Approval claims are unverified; test
 semantics are not assessed. Same-account writes are not isolated, concurrent

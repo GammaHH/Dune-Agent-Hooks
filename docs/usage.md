@@ -203,8 +203,9 @@ Discovery excludes `.git`, `.local`, `.migration`, `.venv`, `__pycache__`,
 and explicitly protected paths remain measured even in excluded directories.
 Unknown governance naming schemes require explicit protection; there is no
 claim to discover arbitrary policy semantics. Scope omissions remain an owner
-review responsibility. Symlink/reparse/aliased paths, case collisions, Git links,
+review responsibility. Symlink/reparse paths, hard-linked files, case collisions, Git links,
 submodules and unmerged indexes are rejected instead of followed or accepted.
+Windows short-name aliases are canonicalized before containment comparisons.
 
 Exit 0 / `MATCH` means protected bytes match and no additional governance files
 were discovered. Exit 2 / `CHANGED` includes precise added/modified/deleted or

@@ -59,7 +59,8 @@ def safe(path):
         if item.is_symlink() or (item.exists() and getattr(item.lstat(), 'st_file_attributes', 0)
                                  & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)):
             raise CheckError('PATH_ANOMALY', 'Symlink/reparse path: ' + str(item))
-    return path
+    # Canonicalize Windows 8.3 aliases only after rejecting link/reparse ancestors.
+    return path.resolve()
 
 
 def relative(name):
@@ -71,6 +72,7 @@ def relative(name):
 
 
 def file_bytes(root, name):
+    root = safe(root)
     path = safe(root / relative(name))
     if not path.is_relative_to(root):
         raise CheckError('PATH_ANOMALY', 'File escapes scope')
