@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased - native acceptance preparation
+
+- Add a development-only fresh lab preparer that reuses the portable installer,
+  pins core/checker/adapter/guidance and records settings baselines.
+- Inspect input integrity and settings changes without launching model runtimes,
+  approving native trust or claiming native lifecycle proof.
+- Add ten regressions and two guard mutation controls; retain the original
+  61 regressions and five controls. Portable core bytes remain unchanged.
+
 ## 0.1.0 — candidate
 
 - Migrate the verified generic Dune seed and ten baseline regressions.

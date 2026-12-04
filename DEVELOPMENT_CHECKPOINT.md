@@ -1,9 +1,17 @@
 ﻿# Development checkpoint
 
-Status: **local fixture/contract acceptance passed; publication and CI pending**.
-The candidate remains uncommitted because this agent's `.git` access is read-only.
-The user will personally execute Commit, Push and PR through normal review.
-No rejected Git write will be retried by this agent.
+Status: **P1-P3 isolated functionality and cross-platform CI acceptance complete for the published SHA**.
+Latest cycle: main synchronized; development-only native lab increment prepared.
+See the final section for current incremental validation and pending native gates.
+PR #1: `https://github.com/GammaHH/Dune-Agent-Hooks/pull/1`.
+P1-P3 accepted published Head: `a291a5390c09b424ad6b8fade6c09c2195b4ba37`.
+Receipt: `.local/publication-20261204T0506368628462Z/summary.json`.
+Next stage: **main synchronization completed; isolated lab tooling increment prepared**.
+The user has formally accepted P1-P3 and authorized the next scoped cycle in the
+same repository/branch. Do not create a worktree/branch or redo accepted features.
+On resume, the agent verified one worktree, the expected branch/HEAD and a clean
+working tree. This checkpoint update is the only new tracked change; it has not
+been committed. The prior `.git` write restriction is not being retried.
 
 ## Provenance and implementation
 
@@ -50,7 +58,14 @@ when staged; source is not being edited to force a rerun. Expected committed
 core SHA-256 after that line-ending filter:
 `f9429d18227f08c3040c96f4d773045f968e3fb758ff83069b9213fd4de8e3bc`.
 Expected Git blob object: `7e4530b8396d5874e514e49c080e250bea647e8d`.
-CI must independently verify the resulting committed checkout.
+Final read-only verification directly hashed the committed core blob at the
+published Head and confirmed its SHA-256 matches all four CI core summaries.
+The Git-filtered working core also has the same blob ID. This accounts for the
+local/committed newline difference without changing source or rerunning tests.
+Evidence: `.local/final-acceptance-20261204T0942017302420Z/identity-and-core.json`.
+Local HEAD and the recorded upstream ref still match the accepted SHA. Remote
+PR identity/results rely on user-provided CLI evidence; no fresh remote query
+was attempted after the earlier denied connection.
 
 ## Submission review and publication blocker
 
@@ -77,21 +92,103 @@ limit; no credits were purchased and no native review was bypassed.
 
 Repository: `https://github.com/GammaHH/Dune-Agent-Hooks` (private per bootstrap).
 Branch: `codex/portable-core`.
-Current base: `653039d00f83458563bff431f830b80a97547c8a`.
+Initial repository base: `653039d00f83458563bff431f830b80a97547c8a`.
 Independent session: `01a23d6c-3092-7063-86cc-0df285f60bad`.
-Candidate commit / PR / CI Run: pending user publication; no acceptance SHA yet.
+Published commit: `a291a5390c09b424ad6b8fade6c09c2195b4ba37`; PR #1.
+User-provided CLI evidence confirms remote Head
+`a291a5390c09b424ad6b8fade6c09c2195b4ba37`, PR OPEN/MERGEABLE/CLEAN and
+all four checks SUCCESS. Run:
+`https://github.com/GammaHH/Dune-Agent-Hooks/actions/runs/47271429422`.
+
+| Job | Result | Job ID |
+| --- | --- | --- |
+| Ubuntu / Python 3.11 | SUCCESS | 144834707122 |
+| Ubuntu / Python 3.12 | SUCCESS | 144834706660 |
+| Windows / Python 3.11 | SUCCESS | 144834706967 |
+| Windows / Python 3.12 | SUCCESS | 144834706955 |
+
+Check totals: 4 successful, 0 cancelled/failing/skipped/pending. Subsequent
+user-provided filtered CI logs establish these actual execution counts:
+
+| Job | Permanent tests | Seconds | Negative controls | sourceRestored |
+| --- | --- | --- | --- | --- |
+| Ubuntu / Python 3.11 | 61 | 9.773 | 5/5 detected | true |
+| Ubuntu / Python 3.12 | 61 | 14.114 | 5/5 detected | true |
+| Windows / Python 3.11 | 61 | 75.484 | 5/5 detected | true |
+| Windows / Python 3.12 | 61 | 38.077 | 5/5 detected | true |
+
+New permanent tests are visibly executed, including missing project approval,
+disabled/untrusted legacy rejection, full hash checks, strict output rejection,
+upgrade/re-review separation and rollback independent-edit protection. The
+provided Windows 3.11 and Ubuntu 3.11 listings include all 51 added tests and ten
+seed tests; the Windows 3.12 excerpt includes new installation/recovery tests and
+the 61-test total. All four control summaries report the expected committed core
+SHA-256 `f9429d18227f08c3040c96f4d773045f968e3fb758ff83069b9213fd4de8e3bc`.
+Ubuntu 3.12 final evidence was supplied by the user for Run 47271429422,
+Job 144834706660: success, 61/61 in 14.114 seconds, 5/5 controls detected and
+sourceRestored=true. This closes the remaining CI evidence gap.
+Total CI executions: 244 permanent tests and 20 negative controls across four
+jobs. Suite composition: ten seed regressions plus 51 added permanent regressions;
+actual added-test execution is supported by the supplied verbose CI listings.
+Existing local evidence separately proves 61/61 and 5/5 controls. No full
+successful logs were saved or tests rerun. Repair attempts remained 0/3.
+
+## Agent polling history: stopped on network permission failure
+
+User authorization explicitly covers this repository, `codex/portable-core`,
+scoped implementation/repair, commit/push/own-PR updates and CI verification.
+It excludes repeating denied Git writes, merging, live installation/trust changes,
+other agent runtimes and OB-SF worktree writes. Updated global and project
+AGENTS instructions were read on resume. No other writer or worktree was found.
+
+Resolved executables: Git 2.51.0.windows.1, GitHub CLI 2.97.0. Local read-only Git
+queries completed successfully. The first remote query was:
+
+```text
+gh pr view 1 --repo GammaHH/Dune-Agent-Hooks --json number,state,headRefOid,headRefName,baseRefName,url,statusCheckRollup
+```
+
+It completed with exit 1: connecting to `api.github.com:443` failed with socket
+access forbidden by permissions. The PR query returned no JSON. No subsequent
+run-list query, retry, escalation, alternate interface or watcher was started.
+This is an environment/network blocker, not a confirmed CI failure. Repair
+attempts used: **0 of 3**. No tests were rerun and no functional source changed.
+
+Cycle first/last check: `2026-12-04T05:19:10.7579415Z`.
+Original deadline: `2026-12-04T06:19:10.7579415Z`; minimum interval 300 seconds.
+Agent polling state: `blocked-network-permission`. Subsequent user-provided CLI
+evidence independently establishes PR OPEN at the stated Head and four CI passes.
+Evidence: `.local/ci-acceptance-20261204T0519035175348Z/` (`poll-state.json`,
+`pr.result.json`, `pr.stderr.log`, and local identity records).
+Recovery requires normal outer network permission restoration or user-run GitHub
+CLI evidence. The stopped cycle is not silently restarted or given a new deadline.
+An expired wait needs renewed authorization; a corrective-commit cycle is distinct.
+
+## Remaining native / real-project acceptance gaps
+
+| Area | Existing valid evidence | Still required / authorization boundary |
+| --- | --- | --- |
+| Common core and both agent argv forms | Existing CLI, pwsh/POSIX and shared-core regressions | Native source loading and actual hook invocation remain unobserved |
+| Project execution approval and legacy ownership | Existing unapproved/disabled/untrusted legacy rejection regressions | Observe vendor enabled/trusted state through normal native review; no trust writes here |
+| Stop/SubagentStop, one continuation, interruption | Existing contract and mocked interruption regressions | Fresh native lifecycle and real user interruption; fixture responses are insufficient |
+| Install/update/remove/rollback | Existing isolated-home regression and integrity controls | Actual agent consumption of changed definitions and re-review; no live install here |
+| OB-SF checker compatibility | Backward-compatible `--agent codex|claude` plus JSON interface | Parent/user-run real checker with isolated homes and actual acceptance evidence; no OB-SF worktree writes |
+
+The already accepted 61 regressions cover the in-scope isolated core/CLI proof;
+repeating them adds no evidence while source/environment/criteria are unchanged.
+Additional native lifecycle work requires its separate runtime/trust boundary.
 
 ## Remaining acceptance and handoff
 
-1. User executes the reviewed publication commands, without bypasses or force
-   push. Commit includes this checkpoint. PR targets main and must not be merged.
-2. After PR creation, inspect its current Head SHA using GitHub CLI. Check the
-   matching pull_request workflow, including the synthetic merge checkout and
-   actual head association. Poll at intervals of at least 300 seconds.
-3. Verify all four Windows/Linux x Python 3.11/3.12 jobs. Each must execute the
-   61 permanent regressions and five negative controls. Record concise exact
-   SHA/result/count/new-tests/Run URL summaries, not full successful CI logs.
-   Preserve failure logs only when necessary. No CI result exists yet.
+1. User publication is complete; do not rerun the original publication script.
+   Do not create another PR or merge PR #1. This metadata-only checkpoint update
+   remains local because Git writes are blocked for this agent.
+2. The supplied PR Head and four CI results are now recorded. Do not restart
+   status polling or rerun successful tests. A changed Head needs new evidence.
+3. All four CI counts, negative controls, source restoration and core hashes are
+   now documented. P1-P3 isolated core/package/CLI, installation/recovery and
+   cross-platform regression acceptance is complete for the published SHA.
+   No additional run or corrective commit is required by this evidence.
 4. Native Codex/Claude loading, normal definition review, enabled/trusted state,
    Stop/SubagentStop, continuation and interruption remain independently unverified.
    Do not invoke Claude model runtime in this session or claim fixture proof is
@@ -104,3 +201,150 @@ Install/update/diagnose/remove/rollback and isolated parent integration commands
 on stdout. Native failure limitations and trust boundaries: `docs/contracts.md`.
 Do not add self-referential checkpoint commits merely to record a successful CI
 run: the final exact-SHA summary belongs in the final/parent evidence record.
+
+## Final publication recommendation
+
+Retain `a291a5390c09b424ad6b8fade6c09c2195b4ba37` as the accepted P1-P3
+portable-core candidate for human PR review/merge decision. Do not infer native
+production readiness or deploy real hooks from this isolated/CI acceptance.
+Native Hook Lifecycle and OB-SF real-checker integration are the next independent
+acceptance stage. No merge or live installation was performed.
+
+Only `DEVELOPMENT_CHECKPOINT.md` is modified among tracked files; nothing is
+staged. `.migration/final-report.md` and concise `.local` evidence are ignored
+handoff records. The checkpoint update remains uncommitted due to the known Git
+write restriction, which was not retried. Preserve it locally/with the parent.
+If the user chooses to publish this metadata update, use the existing scoped
+manual commands in the handoff report; the resulting new Head needs its own CI
+evidence. It is unnecessary to create a new SHA solely for this success summary.
+
+## Next-stage Native Lifecycle / real-project integration preflight
+
+Latest scope: reuse this repository and `codex/portable-core` after the user merges
+PR #1; safely integrate current main while preserving this uncommitted checkpoint.
+Then prepare independently verifiable native lifecycle and real-checker integration
+increments, with a subsequent PR and exact-Head CI. No agent merge is authorized.
+
+Preflight verified repository root, one worktree, branch, accepted Head and no
+staged changes. The sole tracked edit remains this checkpoint, owned by this
+session. No Git write or network-permission failure was retried. Main has not
+been fetched or integrated; PR #1 merge has not been asserted or observed.
+The earlier native network query remains stopped; local refs alone cannot prove
+the current remote PR state or latest main.
+
+The project AGENTS.md was reread. The global file was absent during the initial
+preflight, but the user has since restored `<user-profile>/.codex/AGENTS.md`.
+The restored global file and project instructions have now both been read.
+The existing scoped autonomous development/acceptance authorization includes
+ordinary engineering tests, builds, compilation, syntax checks and fixture
+acceptance without per-command user confirmation, subject to normal tool review.
+Reserved reverse-engineering analysis remains user-run. This rule refresh does
+not grant live deployment/shared-setting/other-worktree authority or remove the
+specific native Runtime, trust-confirmation and OB-SF-write gates.
+
+The uncommitted checkpoint was copied and its SHA-256 verified before this
+preflight update. Backup and identity evidence:
+`.local/next-stage-preflight-20261204T1015502648102Z/`.
+No source/test changes, test execution, runtime launch, live hook/trust changes,
+OB-SF accesses/writes or SF5 Runtime Probe work were performed.
+
+Safe main synchronization, after merge evidence and normal Git access:
+
+1. Keep this worktree and branch; confirm actual remote merge/main identity.
+2. Preserve a fresh hash-verified copy of the checkpoint and record its old base.
+   Do not reset/clean, discard local changes, force push or reuse the consumed
+   initial publication script. Existing `.git` write denial is not retried here.
+3. Use normally authorized fetch/integration, or user-run manual commands if
+   this agent's Git write restriction persists. Reconcile the checkpoint's local
+   content with main semantically; do not blindly copy one side over the other.
+   Stop for ambiguous or out-of-scope conflicts and preserve the original backup.
+4. Record the integrated Head and keep previous P1-P3 acceptance tied to a291a539;
+   later incremental acceptance belongs to the new Head and subsequent PR.
+
+Next-stage evidence and separate gates:
+
+| Increment | Preparation / reused evidence | Gate before actual execution |
+| --- | --- | --- |
+| Codex native load and normal trust | Installed package metadata reports Codex 0.173.0; command shim found; no runtime launched | Explicit isolated Runtime and native trust-confirmation authorization; never fabricate vendor trust |
+| Claude native load and exec form | Existing argv/contract proof retained; no Claude application found on current PATH (not proof it is absent elsewhere) | Identify intended installation/version, then separately authorize its Runtime and normal native review |
+| Actual Stop/SubagentStop, pass/block/continuation/interruption | Existing contract proof remains valid; actual event receipt must identify source/version and event | Fresh isolated native sessions; SubagentStop also needs explicit permission for agent delegation, currently prohibited by project instructions |
+| OB-SF checker/Portable Core binding | Existing agent JSON contract and full core hash; no real project checker executed in this preflight | After merge, inspect approved source/dependencies and pin their versions in an ignored isolated snapshot; actual checker procedures follow applicable execution rules |
+| Settings/project preservation after install/update/remove/rollback | Reuse existing isolated integrity tests and five guard controls | For new native evidence, compare isolated baseline/final settings and project state; real global installation, native trust changes and OB-SF writes require separate authorization |
+
+The other SF5 Parser Runtime Probe development is outside this writer's scope.
+Do not edit its files, switch its worktree or delegate model work. No separate
+agent or external LLM was started. Existing 61 regressions/five controls are not
+rerun unless a relevant incremental change requires the authorized acceptance.
+
+Latest resume identity and instruction-hash evidence:
+`.local/next-stage-resume-20261204T1021265863131Z/summary.json`.
+Local and recorded origin main still point to the initial commit
+`653039d00f83458563bff431f830b80a97547c8a`; those stale local refs do not prove
+whether the remote PR has merged. No fetch/merge/network retry was performed.
+The checkpoint was backed up again before refreshing the rule record.
+
+Remaining recovery condition: user supplies PR #1 merged evidence/merge SHA, or
+normal remote-verification access is independently restored/authorized without
+retrying the earlier denied query. Global instruction availability is resolved.
+Runtime/trust/live-install/OB-SF-write gates remain separate after main sync.
+
+## Current increment: native acceptance lab preparation
+
+The user supplied merge commit `e8c01d1fb7be42956e32935a786974d5cc25ca74`.
+A new fetch and fast-forward were separately approved through normal tool review;
+neither retried the old denied staging operation. The fetched commit is the
+PR #1 merge, contains the accepted a291a539 Head, and has an identical file tree.
+The same development branch was fast-forwarded, with no new branch/worktree.
+Checkpoint bytes before/after synchronization matched exactly; backup, fetch,
+ancestry/tree verification and fast-forward evidence:
+`.local/main-sync-20261204T1030599852457Z/`.
+
+Scope: `tools/native_acceptance_lab.py` prepares only a fresh isolated directory,
+using the existing portable installer for both homes and one common pinned core.
+It pins checker/adapter/guidance/core, records settings hashes/absence before/after
+install, and reports independent settings changes without repairing them. Existing
+destinations are refused; partial failure evidence is retained. `inspect` never
+attests native execution, even if a manifest claims success or an unrelated
+approval database exists. Core/package behavior and bytes remain unchanged.
+
+Ten new permanent tests cover preparation, refusal boundaries, input pinning,
+settings preservation, forged native/approval claims, timeout/failure evidence,
+both checker agent arguments and actual CLI subprocesses. Two new mutation
+controls target the lab input pin and fabricated native-execution claims; the
+original 61 tests and five controls remain intact. The existing workflow discovers
+all 71 tests and runs all seven controls on Windows/Linux Python 3.11/3.12.
+
+Incremental local evidence:
+
+- Initial targeted run: ten tests reported OK, but UTF-8 stderr reader exceptions
+  invalidated that clean-pass claim. Preserved at
+  `.local/lab-targeted-20261204T1038009553052Z/`.
+- One evidence-driven repair explicitly uses UTF-8 for the fixture subprocess
+  and asserts its actual invalid-verdict diagnostic; no assertion was weakened.
+- Full suite: 71 executed, 70 passed; the sole error is the original pwsh test's
+  Windows App Alias launch failing with WinError 1920 (access unavailable).
+  All ten new tests passed cleanly. Local suite is **blocked, not PASS**.
+  Evidence: `.local/lab-increment-validation-20261204T1038440037251Z/`.
+  The denied local pwsh launch is not retried, substituted or skipped.
+- Negative controls: seven of seven detected, sourceRestored=true, completed=true,
+  exit=0. `.local/lab-controls-20261204T1039558065728Z/`; mutation failures are
+  retained under the matching `.local/negative-controls/<UTC>/` directory.
+- A concrete lab was prepared successfully (no runtime launch) at
+  `.local/native-lab-20261204T1040300703159Z/`. Its preparation receipt confirms
+  intact pins, zero settings changes, both native definitions registered,
+  no Dune approvals and `nativeLifecycle=unverified`.
+
+Current repair count: 1/3 (fixture encoding). Native sandbox restriction is an
+environment blocker, not a reason to change accepted tests. Final incremental
+acceptance requires all 71 tests and seven controls in the standard CI matrix
+for the increment's exact final commit. The previous P1-P3 success stays tied to
+its own SHA; do not present the new local full suite as a pass.
+
+Commit scope includes the new lab tool/tests, negative-control harness extension,
+usage/changelog, regression-runner authority comment and this preserved checkpoint.
+No real settings/trust, OB-SF checker/worktree or SF5 Runtime Probe was accessed
+or changed. No additional agent, model Runtime, merge, credit purchase, force push
+or test skip was performed. The earlier consumed publication scripts are unused.
+Next PR is a preparation-tooling increment only. Native lifecycle, actual vendor
+review, isolated Runtime launches/delegation and real-project execution remain
+subject to the user's independent authorization boundaries.
