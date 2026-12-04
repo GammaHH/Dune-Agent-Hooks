@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "checker": "tools/check_acceptance.py",
+  "timeout": 45,
+  "guidance": ["AGENTS.md"]
+}

@@ -1,0 +1,26 @@
+{
+  "repository": "https://github.com/GammaHH/OB-SF",
+  "files": [
+    {
+      "source": "BIO engine/scripts/dune_global.py",
+      "seed": "dune_global.py",
+      "sha256": "48a205af7737bd5aa7dc3f2e36a385e2d91c6f1a5c3daf83c0e662402ded9edd"
+    },
+    {
+      "source": "tests/dune-init/test_dune_global.py",
+      "seed": "test_dune_global.py",
+      "sha256": "f43b230409b97a264e760e0131802e95fec810184564c087e8bfc1c289abc503"
+    },
+    {
+      "source": "BIO engine/Dune-User-Hooks.md",
+      "seed": "Dune-User-Hooks.md",
+      "sha256": "0db9a79cd922dece9c2eff57f4c84510a6f52e8daa158b69851f093bdcf555ef"
+    },
+    {
+      "source": ".dune-hook.json",
+      "seed": ".dune-hook.json",
+      "sha256": "46e8ade07140cb525e6082455b4c2307a9580c18dcc08577507f7cdb0dbdb9da"
+    }
+  ],
+  "commit": "3acc5647bfb8993910ffb4aab498e19e18cad856"
+}
