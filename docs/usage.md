@@ -119,3 +119,38 @@ No legacy cleanup occurs merely from installing or diagnosing. Disabled/untruste
 legacy declarations never suppress the global checker. Native trust or a disabled
 global hook can still prevent vendor execution: diagnostics require native
 inspection, and acceptance remains incomplete until observed.
+
+## Prepare a development-only native acceptance lab
+
+`tools/native_acceptance_lab.py` prepares a fresh lab with a common pinned core,
+both agent homes and a tiny Git fixture project. It reuses the portable installer
+and never launches Codex/Claude, sets native trust, approves project execution or
+writes to an existing home. Existing directories are refused. It is acceptance
+tooling, not native lifecycle proof. Runtime/trust authorization stays separate.
+
+```powershell
+Set-Location '<checkout-root>'
+$Lab = Join-Path $PWD ('.local/native-lab-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ'))
+python -I -X utf8 tools/native_acceptance_lab.py prepare --directory $Lab
+python -I -X utf8 tools/native_acceptance_lab.py inspect --directory $Lab
+```
+
+`lab.json` binds the exact core/checker/adapter/guidance bytes and records settings
+hashes/absence before and after installation. Partial failures retain diagnostics;
+do not retry in that directory or delete failed evidence. `inspect` rejects
+changed pinned inputs and reports settings changes without repairing them. An
+unrelated approvals file does not count as project approval. Its result always
+says `nativeLifecycle: unverified`, even if someone edits the manifest to claim
+success. This is an integrity check, not adversarial-writer attestation or proof
+of a vendor event.
+
+The read-only fixture checker reads `project/verdict.json` (`"block"` or
+`"allow"`). Direct invocation proves only the checker contract. After separate
+runtime authorization, native sessions may use it to observe real events. Do not
+synthesize SubagentStop receipts or bypass the no-delegation rule. Preserve event,
+UI or native log evidence with runtime version, exact hook source, project root
+and core hash; report pending cases honestly.
+
+Later real-project integration needs a reviewed, version-pinned checker/dependency
+snapshot in an ignored isolated directory. Do not run a checker against a live
+worktree as a shortcut. This tool bundles or accesses no OB-SF sources.

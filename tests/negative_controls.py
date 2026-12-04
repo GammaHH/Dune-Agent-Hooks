@@ -30,6 +30,12 @@ MUTATIONS = [
     ('rollback-integrity', "            if fingerprint(snapshot(path)) not in (entry['before'], entry['after']):",
      '            if False:  # intentionally disable rollback edit guard',
      'test_installation.Recovery.test_independent_edit_refuses_entire_rollback_before_writes'),
+    ('lab-pinned-inputs', '        if CORE.digest(path.read_bytes()) != value:',
+     '        if False:  # intentionally disable lab input pin',
+     'test_native_lab.NativeLab.test_changed_pinned_inputs_rejected'),
+    ('lab-native-evidence', "            'definitions': diagnostics['agents'], 'nativeLifecycle': 'unverified',",
+     "            'definitions': diagnostics['agents'], 'nativeLifecycle': manifest.get('nativeLifecycle', 'unverified'),",
+     'test_native_lab.NativeLab.test_manifest_cannot_claim_native_execution_or_forge_dune_approval'),
 ]
 
 
@@ -44,12 +50,12 @@ def main():
     records = []
     with tempfile.TemporaryDirectory(prefix='dune-negative-') as temporary:
         isolated = Path(temporary)
-        for directory in ['src', 'tests']:
+        for directory in ['src', 'tests', 'tools']:
             shutil.copytree(ROOT / directory, isolated / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
-        source = isolated / 'src/dune_hooks/core.py'
-        original = source.read_bytes()
         for name, old, new, test in MUTATIONS:
+            source = isolated / ('tools/native_acceptance_lab.py' if name.startswith('lab-') else 'src/dune_hooks/core.py')
+            original = source.read_bytes()
             text = original.decode('utf-8-sig')
             expected = 2 if name == 'rollback-integrity' else 1
             if text.count(old) != expected:
@@ -70,6 +76,8 @@ def main():
                 source.write_bytes(original)
                 # Fresh subprocess imports must not reuse timestamp-based pyc.
                 for cache in (isolated / 'src').rglob('__pycache__'):
+                    shutil.rmtree(cache)
+                for cache in (isolated / 'tools').rglob('__pycache__'):
                     shutil.rmtree(cache)
             if source.read_bytes() != original:
                 raise RuntimeError('Source restoration failed')

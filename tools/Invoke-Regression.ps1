@@ -1,4 +1,5 @@
-# User-run only. Foreground native processes; fresh logs and exit/completion records.
+# Foreground native processes; fresh logs and exit/completion records.
+# May be agent-run within an explicitly authorized development/acceptance cycle.
 # No agent runtimes or real settings are used by the suite.
 # Requires PowerShell 7 and Python 3.11+ on PATH.
 # Execute from repository root: & '.\tools\Invoke-Regression.ps1'
