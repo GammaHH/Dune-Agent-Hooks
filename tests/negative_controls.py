@@ -53,6 +53,9 @@ MUTATIONS = [
     ('record-overwrite', "        if not isinstance(value, dict) or not {'completed', 'exitCode', 'files'} <= set(value):",
      '        if False:  # intentionally overwrite other content',
      'test_universal.Rules.test_record_never_overwrites_tracked_unignored_or_foreign_files'),
+    ('deleted-adapter', '        if governed(home, root):\n            return incomplete(',
+     '        if False:\n            return incomplete(',
+     'test_universal.Release.test_deleted_adapter_is_incomplete_for_every_agent_and_diagnosed'),
 ]
 
 

@@ -197,6 +197,21 @@ If the document is listed in `guidance`, or the adapter changed, the result
 lists `approvalRequired`. Review and `approve` again; Dune never does it for you.
 Removing a user hook does not remove project blocks: pass the project flags.
 
+## Missing adapter and release
+
+A root with a recorded approval (either agent) or a written guidance block is
+governed. If its `.dune-hook.json` disappears, Stop reports acceptance
+incomplete, `diagnose` shows `missing`, and `update` keeps the block
+(`adapterMissing`). Never-governed projects still pass silently. Dune neither
+recreates the file nor approves anything.
+
+`remove` unregisters hooks and blocks but keeps approvals for rollback, so it is
+not a release by itself. To end governance, remove the project registration if
+it has a block, then run `release --home $DuneHome --project $Project`. It drops
+both agents' approvals for that exact root; `restore --backup` undoes it.
+
+A worktree that was never approved or given a block is not governed.
+
 ## Selective legacy migration
 
 Global execution never yields to a legacy declaration. Unknown legacy handlers

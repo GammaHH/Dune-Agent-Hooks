@@ -83,6 +83,7 @@ class GlobalHooks(unittest.TestCase):
         with patch.object(CORE.subprocess, 'run', wraps=subprocess.run) as run:
             self.assertIn('trust', CORE.dispatch(self.payload(), self.home)['stopReason'])
             self.assertEqual(run.call_count, 1)
+        (self.home / 'approvals.json').unlink()
         (self.repo / '.dune-hook.json').unlink()
         self.assertEqual(CORE.dispatch(self.payload(), self.home), {})
 

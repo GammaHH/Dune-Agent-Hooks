@@ -228,6 +228,60 @@ class Rules(Project):
             CORE.adapter(self.repo)
 
 
+class Release(Project):
+    def adapter_file(self):
+        return self.repo / '.dune-hook.json'
+
+    def assertMissing(self, response):
+        self.assertIn('is missing from a governed project', response.get('stopReason', ''))
+
+    def test_deleted_adapter_is_incomplete_for_every_agent_and_diagnosed(self):
+        self.adapter_file().unlink()
+        for agent in CORE.AGENTS:
+            self.assertMissing(self.dispatch(agent))
+        self.commit()
+        self.assertMissing(self.stop(stop_hook_active=True))
+        self.assertEqual({e['approval'] for e in CORE.diagnose(self.home)['approvals']}, {'adapter-missing'})
+        value = CORE.diagnose(self.home, project=self.repo)['project']
+        self.assertEqual((value['adapter'], value['approved']['claude']), ('missing', False))
+        self.assertFalse(self.adapter_file().exists())
+
+    def test_never_governed_project_stays_silent(self):
+        other = self.directory / 'plain'
+        other.mkdir()
+        self.git('init', root=other)
+        CORE.install(self.home, 'install', claude_home=self.claude)
+        self.assertEqual(self.stop(cwd=str(other)), {})
+        self.assertEqual(CORE.diagnose(self.home, project=other)['project']['adapter'], 'absent')
+        self.assertFalse(CORE.release(self.home, other)['changed'])
+
+    def test_guidance_alone_governs_and_update_keeps_it(self):
+        (self.home / 'approvals.json').unlink()
+        CORE.install(self.home, 'install', claude_projects=[self.repo])
+        document = (self.repo / 'CLAUDE.md').read_bytes()
+        self.adapter_file().unlink()
+        result = CORE.install(self.home, 'update', claude_projects=[self.repo])
+        self.assertEqual(result['adapterMissing'], [str(self.repo)])
+        self.assertEqual((self.repo / 'CLAUDE.md').read_bytes(), document)
+        self.assertMissing(self.stop())
+        self.assertEqual(CORE.diagnose(self.home)['claudeProjects'][str(self.repo)]['adapter'], 'missing')
+
+    def test_release_is_explicit_and_restorable_while_remove_keeps_approval(self):
+        CORE.install(self.home, 'install', claude_projects=[self.repo])
+        self.adapter_file().unlink()
+        result = self.cli('release', '--project', self.repo, check=False)
+        self.assertIn('Remove the project guidance first', result.stdout)
+        approvals = (self.home / 'approvals.json').read_bytes()
+        CORE.install(self.home, 'remove', claude_projects=[self.repo])
+        self.assertEqual((self.home / 'approvals.json').read_bytes(), approvals)
+        self.assertMissing(self.stop())
+        released = CORE.strict_json(self.cli('release', '--project', self.repo).stdout)
+        self.assertEqual(sorted(released['released']), ['claude', 'codex'])
+        self.assertEqual(self.stop(), {})
+        self.cli('restore', '--backup', released['backup'])
+        self.assertMissing(self.stop())
+
+
 class Guidance(Project):
     def local(self, action='install'):
         return CORE.install(self.home, action, claude_projects=[self.repo])

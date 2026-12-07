@@ -10,6 +10,8 @@
 - `comments` requires an approved `base` commit; evidence records bind the
   adapter hash and command and must be Git-ignored local files. JS/TS are
   disclosed as unchecked.
+- A deleted adapter in a governed root reports incomplete; add `release` to end
+  governance explicitly.
 
 ## Unreleased - installation overview
 

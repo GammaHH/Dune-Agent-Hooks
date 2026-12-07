@@ -552,6 +552,46 @@ def approval_key(root, agent):
     return agent + ':' + str(root)
 
 
+def adapter_present(root):
+    path = root / '.dune-hook.json'
+    return path.exists() or path.is_symlink()
+
+
+def guided_documents(home, root):
+    state = read_json(home / 'installation.json', {})
+    documents = state.get('guidance', {}) if isinstance(state, dict) else None
+    if not isinstance(documents, dict):
+        raise ValueError('Invalid installation manifest')
+    return [path for path in documents if Path(path).parent == root]
+
+
+def governed(home, root):
+    """An approval or a written guidance block outlives a deleted adapter until release/remove."""
+    approvals = read_json(home / 'approvals.json', {})
+    if not isinstance(approvals, dict):
+        raise ValueError('Invalid approvals database')
+    return any(approval_key(root, agent) in approvals for agent in AGENTS) or bool(guided_documents(home, root))
+
+
+def release(home, project):
+    """Explicit end of governance for one exact root; restorable like any other write."""
+    root = safe_path(project).resolve()
+    if root.exists() and project_root(root) != root:
+        raise ValueError('release requires the exact Git/worktree root')
+    with locked(home):
+        if guided_documents(home, root):
+            raise ValueError('Remove the project guidance first (remove --claude-project/--codex-project)')
+        path = home / 'approvals.json'
+        before = snapshot(path)
+        value = read_json(path, {})
+        if not isinstance(value, dict):
+            raise ValueError('Invalid approvals database')
+        keys = [approval_key(root, agent) for agent in AGENTS]
+        released = [key.partition(':')[0] for key in keys if value.pop(key, None) is not None]
+        result = transaction(home, [(path, encode(value))] if released else [], {path: before})
+    return {**result, 'project': str(root), 'released': released}
+
+
 def approve(home, project, agent, adapter_sha, checker_sha):
     root = project_root(project)
     if root is None or root != Path(project).resolve():
@@ -621,7 +661,10 @@ def dispatch(payload, home, agent='codex', codex_home=None):
     if root is None:
         return {}
     config_path = root / '.dune-hook.json'
-    if not config_path.exists() and not config_path.is_symlink():
+    if not adapter_present(root):
+        if governed(home, root):
+            return incomplete('Dune adapter .dune-hook.json is missing from a governed project. Restore it; '
+                              'only the user may end governance (release).')
         return {}
     checker, timeout, guidance, proof = adapter(root)
     if agent == 'codex' and not trusted(root, codex_home or home):
@@ -873,14 +916,17 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
             if action != 'remove' and 'codex' not in state['agents']:
                 raise ValueError('Install the Codex user hook before Codex project guidance')
             guided.append(('codex', root))
-        affected = []
+        affected, missing = [], []
         for agent, root in guided:
             path = safe_path(root / DOCUMENTS[agent])
             if not root.exists():
                 documents.pop(str(path), None)
                 continue
-            config = root / '.dune-hook.json'
-            desired = guidance_block(root) if action != 'remove' and (config.exists() or config.is_symlink()) else None
+            present = adapter_present(root)
+            if action != 'remove' and not present and governed(home, root):
+                missing.append(str(root))  # Keep the block and record: deletion is not a release.
+                continue
+            desired = guidance_block(root) if action != 'remove' and present else None
             before, after, entry = plan_guidance(path, desired, documents.get(str(path)))
             expected_bytes[path] = before
             if after != before:
@@ -925,6 +971,8 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
                for status in [governance(home, root, agent)['approval']] if status != 'current']
     if pending:
         result['approvalRequired'] = pending
+    if missing:
+        result['adapterMissing'] = list(dict.fromkeys(missing))
     return {**result, 'action': action, 'trustReviewRequired': action != 'remove',
             'ownership': 'global checker never yields to legacy declarations'}
 
@@ -946,8 +994,9 @@ def governance(home, root, agent):
     try:
         if not root.is_dir() or project_root(root) != root:
             return {'adapter': 'unavailable', 'approval': 'unavailable'}
-        config = root / '.dune-hook.json'
-        if not config.exists() and not config.is_symlink():
+        if not adapter_present(root):
+            if governed(home, root):
+                return {'adapter': 'missing', 'approval': 'adapter-missing'}
             return {'adapter': 'absent', 'approval': 'not-applicable'}
         proof = adapter(root)[3]
         recorded = read_json(home / 'approvals.json', {}).get(approval_key(root, agent))
@@ -1037,9 +1086,10 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
         root = project_root(project)
         if root is None:
             raise ValueError('No Git project')
-        _, _, _, proof = adapter(root)
+        proof = adapter(root)[3] if adapter_present(root) else None
         result['project'] = {'root': str(root), 'proof': proof,
-                             'approved': {a: approved(home, root, a, proof) for a in AGENTS},
+                             'adapter': 'valid' if proof else 'missing' if governed(home, root) else 'absent',
+                             'approved': {a: bool(proof) and approved(home, root, a, proof) for a in AGENTS},
                              'codexProjectTrusted': bool(codex_home and trusted(root, codex_home))}
         local = settings(read_json(root / '.codex/hooks.json', {}))
         result['project']['legacyDeclarations'] = sum(legacy(h) for e in EVENTS for g in local.get('hooks', {}).get(e, []) for h in g['hooks'])
@@ -1049,7 +1099,7 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', action='version', version=VERSION)
-    parser.add_argument('action', choices=['run', 'install', 'update', 'remove', 'restore', 'approve', 'diagnose', 'record'])
+    parser.add_argument('action', choices=['run', 'install', 'update', 'remove', 'restore', 'approve', 'diagnose', 'record', 'release'])
     parser.add_argument('--home', type=Path, required=True, help='Explicit common Dune user state')
     parser.add_argument('--codex-home', type=Path)
     parser.add_argument('--claude-home', type=Path)
@@ -1098,6 +1148,10 @@ def main(argv=None):
             if any(response['recorded'].values()):
                 print(json.dumps(response, ensure_ascii=False))
                 return 1
+        elif args.action == 'release':
+            if len(args.project) != 1:
+                raise ValueError('release requires exactly one --project')
+            response = release(home, args.project[0])
         elif args.action == 'approve':
             if len(args.project) != 1:
                 raise ValueError('approve requires exactly one --project')
