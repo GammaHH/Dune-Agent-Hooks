@@ -4,6 +4,7 @@ import ast
 import copy
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from fnmatch import fnmatchcase
 import hashlib
 import io
@@ -25,6 +26,8 @@ AGENTS = ('codex', 'claude')
 BEGIN, END = '<!-- dune-hooks:begin -->', '<!-- dune-hooks:end -->'
 DOCUMENTS = {'claude': 'CLAUDE.md', 'codex': 'AGENTS.md'}
 COMMENTED = ('.py', '.java', '.go')
+UNCHECKED = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx', '.ps1', '.psm1', '.c', '.h', '.cc',
+             '.cpp', '.hpp', '.cs', '.rs', '.rb', '.sh', '.kt', '.swift', '.php', '.lua', '.sql', '.bat', '.cmd')
 C_TOKENS = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`[^`]*`'
                       r'|(?P<comment>//[^\n]*|/\*.*?\*/)', re.DOTALL)
 
@@ -172,7 +175,8 @@ def project_file(root, name):
 
 def relative_name(name):
     windows = PureWindowsPath(name) if isinstance(name, str) else None
-    if not name or windows is None or '\x00' in name or windows.drive or windows.root or '..' in windows.parts:
+    if (not name or windows is None or '\x00' in name or ':' in name or windows.drive or windows.root
+            or any(part.endswith(('.', ' ')) or part.lower() == '.git' for part in windows.parts)):
         raise ValueError('Expected a project-relative path: ' + str(name))
     return windows.as_posix()
 
@@ -186,9 +190,11 @@ def validate_rules(rules):
         raise ValueError('rules must name comments, sha256 and/or evidence')
     if 'comments' in rules:
         value = rules['comments']
-        if (not isinstance(value, dict) or set(value) - {'include', 'exclude'}
-                or any(not strings(v) for v in value.values())):
-            raise ValueError('rules.comments accepts include/exclude pattern lists')
+        if (not isinstance(value, dict) or set(value) - {'base', 'include', 'exclude'}
+                or any(not strings(v) for k, v in value.items() if k != 'base')):
+            raise ValueError('rules.comments accepts base and include/exclude pattern lists')
+        if not isinstance(value.get('base'), str) or not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', value['base']):
+            raise ValueError('rules.comments.base must be a full commit id (git rev-parse HEAD)')
     if 'sha256' in rules:
         value = rules['sha256']
         if (not isinstance(value, dict) or not value
@@ -208,7 +214,7 @@ def validate_rules(rules):
 
 
 def git_output(root, *args):
-    result = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', str(root), *args],
+    result = subprocess.run(['git', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', str(root), *args],
                             capture_output=True, timeout=15, check=True)
     return result.stdout
 
@@ -223,6 +229,7 @@ def matches(name, patterns):
 
 def comment_lines(name, data):
     """(first, last) line of every comment or Python docstring-style string."""
+    data = re.sub(rb'\r\n?', b'\n', data)
     text = data.decode('utf-8-sig')
     if not name.endswith('.py'):
         found = [(text.count('\n', 0, m.start()) + 1, text.count('\n', 0, m.end()) + 1)
@@ -242,35 +249,86 @@ def comment_lines(name, data):
     return sorted(found)
 
 
+def tree_files(root, commit):
+    """Regular files of one commit: name -> blob id."""
+    result = {}
+    for item in git_output(root, 'ls-tree', '-r', '-z', '--full-tree', commit).split(b'\0'):
+        if item:
+            meta, name = item.split(b'\t', 1)
+            mode, _, oid = meta.decode('ascii').split()
+            if mode.startswith('100'):
+                result[os.fsdecode(name)] = oid
+    return result
+
+
+def blob_id(data, like):
+    algorithm = hashlib.sha1 if len(like) == 40 else hashlib.sha256
+    return algorithm(b'blob %d\0' % len(data) + data).hexdigest()
+
+
+def added_lines(before, after):
+    old, new = (re.split(rb'\r\n|\r|\n', value) for value in (before, after))
+    return {line for tag, _, _, start, end in SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+            if tag in ('replace', 'insert') for line in range(start + 1, end + 1)}
+
+
+def has_commit(root, commit):
+    try:
+        return git_output(root, 'cat-file', '-t', commit).strip() == b'commit'
+    except subprocess.CalledProcessError:
+        return False
+
+
 def check_comments(root, rule):
-    """Only lines changed against HEAD, plus untracked files."""
-    untracked = git_names(root, 'ls-files', '--others', '--exclude-standard')
-    head = subprocess.run(['git', '-C', str(root), 'rev-parse', '-q', '--verify', 'HEAD'],
-                          capture_output=True, timeout=15).returncode == 0
-    if head:
-        changed = git_names(root, 'diff', '--no-ext-diff', '--no-renames', '--name-only', 'HEAD')
-    else:
-        changed = git_names(root, 'ls-files', '--cached')
-        untracked |= changed
-    found = []
-    for name in sorted(changed | untracked):
-        if (not name.endswith(COMMENTED) or not matches(name, rule.get('include', ['*']))
-                or matches(name, rule.get('exclude', [])) or not (root / name).is_file()):
+    """Compare HEAD and the working tree with the approved base; commits never move it.
+
+    Blob bytes are compared directly, so index flags, replace refs and diff attributes do not matter.
+    """
+    base = rule['base']
+    if not has_commit(root, base):
+        return [f'.dune-hook.json: comments: base commit {base[:12]} is unavailable; restore that history'], []
+    original = tree_files(root, base)
+    moved = set(original.values())
+    head = tree_files(root, 'HEAD')
+    names = git_names(root, 'ls-files', '--cached', '--others', '--exclude-standard') | set(head)
+    found, unchecked = [], []
+    for name in sorted(names):
+        suffix = Path(name).suffix.lower()
+        if (suffix not in COMMENTED + UNCHECKED or not matches(name, rule.get('include', ['*']))
+                or matches(name, rule.get('exclude', []))):
             continue
-        lines = None
-        if name not in untracked:
-            diff = git_output(root, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=0',
-                              'HEAD', '--', ':(literal)' + name).decode('utf-8', 'replace')
-            lines = {line for start, count in re.findall(r'^@@ .*?\+(\d+)(?:,(\d+))? @@', diff, re.MULTILINE)
-                     for line in range(int(start), int(start) + int(count or '1'))}
-        try:
-            comments = comment_lines(name, project_file(root, name).read_bytes())
-        except (SyntaxError, ValueError, tokenize.TokenError) as error:
-            found.append(f'{name}: comments: cannot parse ({error}); fix the file')
-            continue
-        found += [f'{name}:{first}: comments: remove this comment/docstring; express intent in names, types or tests'
-                  for first, last in comments if lines is None or lines.intersection(range(first, last + 1))]
-    return found
+        versions = []
+        if (root / name).is_file():
+            try:
+                versions.append(('', project_file(root, name).read_bytes()))
+            except (OSError, ValueError) as error:
+                found.append(f'{name}: comments: cannot read ({error})')
+        if name in head and head[name] != original.get(name):
+            versions.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
+        previous = git_output(root, 'cat-file', 'blob', original[name]) if name in original else b''
+        reported = set()
+        for where, data in versions:
+            oid = blob_id(data, base)
+            unix = blob_id(data.replace(b'\r\n', b'\n'), base)
+            if oid == original.get(name) or (name not in original and {oid, unix} & moved):
+                continue
+            lines = added_lines(previous, data) if name in original else None
+            if lines == set():
+                continue
+            if suffix in UNCHECKED:
+                unchecked.append(name)
+                break
+            try:
+                comments = comment_lines(name, data)
+            except (SyntaxError, ValueError, tokenize.TokenError) as error:
+                found.append(f'{name}: comments: cannot parse{where} ({error}); fix the file')
+                continue
+            for first, last in comments:
+                if first not in reported and (lines is None or lines.intersection(range(first, last + 1))):
+                    reported.add(first)
+                    found.append(f'{name}:{first}: comments: remove this comment/docstring{where}; '
+                                 'express intent in names, types or tests')
+    return found, unchecked
 
 
 def check_sha256(root, pins):
@@ -288,27 +346,52 @@ def check_sha256(root, pins):
 
 
 def covered(root, entry):
+    """Hashes of the covered files, including project files named by the command."""
     names = git_names(root, 'ls-files', '--cached', '--others', '--exclude-standard')
     record = relative_name(entry['record'])
-    return {n: digest(project_file(root, n).read_bytes()) for n in sorted(names)
-            if n != record and matches(n, entry['covers']) and (root / n).is_file()}
+    selected = {n for n in names if matches(n, entry['covers'])}
+    for argument in entry['command']:
+        candidate = PureWindowsPath(argument).as_posix().removeprefix('./')
+        if candidate in names:
+            selected.add(candidate)
+    return {n: digest(project_file(root, n).read_bytes()) for n in sorted(selected)
+            if n != record and (root / n).is_file()}
+
+
+def record_path(root, name):
+    """A record is local evidence: inside the project, untracked and Git-ignored."""
+    name = relative_name(name)
+    path = safe_path(root / name)
+    if not path.is_relative_to(root) or path.is_dir():
+        raise ValueError('Evidence record must be a file inside the project: ' + name)
+    if git_names(root, 'ls-files', '--cached', '--', ':(icase,literal)' + name):
+        raise ValueError('Evidence record is tracked by Git: ' + name)
+    try:
+        git_output(root, 'check-ignore', '-q', '--', name)
+    except subprocess.CalledProcessError:
+        raise ValueError('Evidence record must be Git-ignored: ' + name) from None
+    return path
 
 
 def check_evidence(root, entries):
     found = []
+    adapter_sha = digest((root / '.dune-hook.json').read_bytes())
     for entry in entries:
-        name = relative_name(entry['record'])
+        name = entry['record']
         try:
-            record = read_json(project_file(root, name))
+            path = record_path(root, name)
+            record = read_json(path)
             if not isinstance(record, dict) or not isinstance(record.get('files'), dict):
                 raise ValueError('no files map')
         except (OSError, ValueError) as error:
-            found.append(f'{name}: evidence: missing or unreadable record ({error})')
+            found.append(f'{name}: evidence: missing or unusable record ({error})')
             continue
         current = covered(root, entry)
         differing = sorted(n for n in current.keys() | record['files'].keys()
                            if current.get(n) != record['files'].get(n))
-        if record.get('completed') is not True:
+        if record.get('adapterSha256') != adapter_sha or record.get('command') != entry['command']:
+            found.append(f'{name}: evidence: recorded under different acceptance rules or command')
+        elif record.get('completed') is not True:
             found.append(f'{name}: evidence: run did not complete')
         elif type(record.get('exitCode')) is not int or record['exitCode'] != 0:
             found.append(f'{name}: evidence: recorded run failed (exitCode {record.get("exitCode")})')
@@ -320,9 +403,7 @@ def check_evidence(root, entries):
 
 
 def check_rules(root, rules, home, agent):
-    found = []
-    if 'comments' in rules:
-        found += check_comments(root, rules['comments'])
+    found, unchecked = check_comments(root, rules['comments']) if 'comments' in rules else ([], [])
     if 'sha256' in rules:
         found += check_sha256(root, rules['sha256'])
     stale = check_evidence(root, rules['evidence']) if 'evidence' in rules else []
@@ -332,11 +413,24 @@ def check_rules(root, rules, home, agent):
         command = [sys.executable, str(Path(__file__)), 'record', '--home', str(home), '--agent', agent,
                    '--project', str(root)]
         found += stale + ['Refresh evidence after fixing: ' + ' '.join(f'"{c}"' if ' ' in c else c for c in command)]
-    return found
+    return found, unchecked
+
+
+def writable_record(root, name):
+    """Never overwrite anything that is not already an evidence record."""
+    path = record_path(root, name)
+    if path.exists():
+        try:
+            value = read_json(path)
+        except (OSError, ValueError):
+            value = None
+        if not isinstance(value, dict) or not {'completed', 'exitCode', 'files'} <= set(value):
+            raise ValueError('Evidence target holds other content; refusing to overwrite: ' + name)
+    return path
 
 
 def record_evidence(home, project, agent):
-    """Run the approved evidence commands and bind each result to the covered bytes."""
+    """Run the approved evidence commands and bind each result to rules, command and bytes."""
     root = project_root(project)
     if root is None or root != Path(project).resolve():
         raise ValueError('record requires the exact Git/worktree root')
@@ -346,12 +440,16 @@ def record_evidence(home, project, agent):
     entries = read_json(root / '.dune-hook.json').get('rules', {}).get('evidence')
     if not entries:
         raise ValueError('No evidence rules configured')
+    for entry in entries:
+        writable_record(root, entry['record'])
     results = {}
     for entry in entries:
-        path = safe_path(root / relative_name(entry['record']))
         before = covered(root, entry)
         code = subprocess.run(entry['command'], cwd=root, stdout=sys.stderr, timeout=3600).returncode
-        atomic_bytes(path, encode({'completed': covered(root, entry) == before, 'exitCode': code, 'files': before}))
+        unchanged = covered(root, entry) == before and adapter(root)[3] == proof
+        atomic_bytes(writable_record(root, entry['record']), encode(
+            {'completed': unchanged, 'exitCode': code, 'adapterSha256': proof['.dune-hook.json'],
+             'command': entry['command'], 'files': before}))
         results[entry['record']] = code
     return {'recorded': results}
 
@@ -367,8 +465,9 @@ def guidance_block(root):
         value = rules['comments']
         scope = ', '.join(value.get('include', ['*']))
         skipped = ', '.join(value.get('exclude', []))
-        lines.append(f'- No new comments or docstrings in changed Python/Java/Go lines ({scope}'
-                     + (f'; except {skipped}' if skipped else '') + ').')
+        lines.append(f'- No new comments or docstrings in Python/Java/Go lines changed since {value["base"][:12]} '
+                     f'({scope}' + (f'; except {skipped}' if skipped else '') + ').')
+        lines.append('- Not checked for comments: JS, TS, JSX, TSX and every other language.')
     if 'sha256' in rules:
         lines.append('- Do not modify pinned files: ' + ', '.join(sorted(rules['sha256'])) + '.')
     for entry in rules.get('evidence', []):
@@ -458,6 +557,9 @@ def approve(home, project, agent, adapter_sha, checker_sha):
     if root is None or root != Path(project).resolve():
         raise ValueError('Approval requires the exact Git/worktree root')
     checker, _, _, proof = adapter(root)
+    comments = read_json(root / '.dune-hook.json').get('rules', {}).get('comments')
+    if comments and not has_commit(root, comments['base']):
+        raise ValueError('rules.comments.base is not a commit in this repository')
     if (proof['.dune-hook.json'] != adapter_sha
             or (digest(checker.read_bytes()) if checker else None) != checker_sha):
         raise ValueError('Review hashes do not match adapter/checker')
@@ -528,7 +630,7 @@ def dispatch(payload, home, agent='codex', codex_home=None):
         return incomplete('Dune project execution requires explicit adapter approval for ' + agent + '.')
     # Global ownership is unconditional: declarations prove neither trust nor execution.
     rules = read_json(config_path).get('rules')
-    violations = check_rules(root, rules, home, agent) if rules else []
+    violations, unchecked = check_rules(root, rules, home, agent) if rules else ([], [])
     response = {}
     if checker is not None:
         result = subprocess.run([sys.executable, '-X', 'utf8', str(checker), '--agent', agent],
@@ -541,6 +643,9 @@ def dispatch(payload, home, agent='codex', codex_home=None):
     if violations:
         reasons = violations + ([response['reason']] if response.get('decision') == 'block' else [])
         response = {**response, 'decision': 'block', 'reason': '\n'.join(reasons)}
+    if unchecked:
+        note = f'Dune did not check comments in {len(unchecked)} changed file(s): ' + ', '.join(unchecked[:5])
+        response['systemMessage'] = '\n'.join(filter(None, [response.get('systemMessage'), note]))
     if adapter(root)[3] != proof:
         raise ValueError('Project adapter/checker changed during validation')
     if response.get('decision') == 'block':

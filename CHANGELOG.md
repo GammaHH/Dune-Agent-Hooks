@@ -7,6 +7,9 @@
   (`--claude-project`, `--codex-project`). Core hash changes; update and
   re-review existing installs. Installing on a project with an adapter now
   writes that document.
+- `comments` requires an approved `base` commit; evidence records bind the
+  adapter hash and command and must be Git-ignored local files. JS/TS are
+  disclosed as unchecked.
 
 ## Unreleased - installation overview
 

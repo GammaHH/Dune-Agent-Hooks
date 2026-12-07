@@ -154,7 +154,7 @@ both exist their violations are reported together. See `examples/rules.json`.
 
 | Rule | Configuration | Violation |
 | --- | --- | --- |
-| `comments` | `include`/`exclude` patterns | New comment or Python docstring on a line changed against `HEAD`, or in an untracked file. Python, Java and Go only |
+| `comments` | `base` (required), `include`/`exclude` patterns | New comment or Python docstring relative to `base`, in the working tree or in `HEAD`. Python, Java and Go only |
 | `sha256` | `{"file": "<full sha256>"}` | Pinned file changed or missing (raw bytes, so line-ending conversion counts) |
 | `evidence` | `record`, `covers`, `command` | Record missing, incomplete, failed, or not matching the current covered files |
 
@@ -163,10 +163,26 @@ Passing stops print `{}`. Violations are one line each (first 20 comment/hash
 findings), with the usual single continuation. Approve a rules-only adapter
 with `--adapter-sha` and no `--checker-sha`.
 
+`comments.base` is the full commit id from `git rev-parse HEAD` at adoption.
+It is part of the approved adapter, so Dune never moves it: committing does not
+hide a comment. Move it only by editing the adapter and approving again. File
+blobs are compared directly (index flags, replace refs and diff attributes have
+no effect). A pure rename passes; a renamed and edited file counts as new. A
+shallow clone without the base reports a violation.
+
+**Not checked: JavaScript, TypeScript, JSX, TSX, PowerShell and every other
+language.** Changed files of known unchecked types pass with a `systemMessage`
+naming them. Reliable JS/TS comment detection needs a real parser (TypeScript or
+Babel) from Node dependencies, which the single pinned Core cannot hash or ship;
+use a project `checker` for those languages.
+
 `record --home $DuneHome --agent claude --project $Project` runs the approved
-evidence commands and writes `{completed, exitCode, files}`. Keep records
-Git-ignored. This proves consistency, not authenticity: anyone who can write the
-project can write a record. Comments committed before the stop are not seen.
+evidence commands and writes `{completed, exitCode, adapterSha256, command,
+files}`. A record is rejected after any adapter change, even with identical
+sources. Project files named as command arguments are hashed too; list other
+test inputs in `covers`. The record path must be Git-ignored, untracked, and
+either absent or an earlier record. This proves consistency, not authenticity:
+anyone who can write the project can write a record.
 
 ## Agent guidance block
 

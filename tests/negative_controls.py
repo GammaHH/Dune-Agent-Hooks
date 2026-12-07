@@ -44,6 +44,15 @@ MUTATIONS = [
     ('guidance-edit', "        if current not in ((record or {}).get('sha'), wanted):",
      '        if False:  # intentionally overwrite edited guidance',
      'test_universal.Guidance.test_edited_block_refused_and_install_rolls_back'),
+    ('comment-base-follows-head', "    base = rule['base']\n", "    base = 'HEAD'  # intentionally follow commits\n",
+     'test_universal.Rules.test_commits_never_move_the_approved_base'),
+    ('evidence-rule-binding',
+     "        if record.get('adapterSha256') != adapter_sha or record.get('command') != entry['command']:",
+     '        if False:  # intentionally ignore rule binding',
+     'test_universal.Rules.test_evidence_is_bound_to_rules_command_and_command_scripts'),
+    ('record-overwrite', "        if not isinstance(value, dict) or not {'completed', 'exitCode', 'files'} <= set(value):",
+     '        if False:  # intentionally overwrite other content',
+     'test_universal.Rules.test_record_never_overwrites_tracked_unignored_or_foreign_files'),
 ]
 
 

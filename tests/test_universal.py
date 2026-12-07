@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 
-from support import CORE, Fixture
+from support import CORE, ROOT, Fixture
 
 COMMENT = 'comments: remove'
 
@@ -17,14 +17,22 @@ class Project(Fixture):
         self.put('.gitignore', '.claude/settings.local.json\nevidence.json\n')
         self.put('app.py', '# legacy comment\nvalue = 1\n')
         self.put('pinned.txt', 'frozen\n')
-        self.configure({'comments': {}})
+        CORE.save(self.repo / '.dune-hook.json', {'schemaVersion': 1, 'rules': {'sha256': {'pinned.txt': 'a' * 64}}})
         self.git('add', '.')
         self.git('commit', '-m', 'fixture')
+        self.base = self.git('rev-parse', 'HEAD').stdout.strip()
+        self.configure({'comments': {}})
+
+    def commit(self):
+        self.git('add', '-A')
+        self.git('commit', '-m', 'change')
 
     def put(self, name, text):
         (self.repo / name).write_bytes(text.encode('utf-8'))
 
     def configure(self, rules, approve=True, **extra):
+        if 'comments' in rules and hasattr(self, 'base'):
+            rules = {**rules, 'comments': {'base': self.base, **rules['comments']}}
         CORE.save(self.repo / '.dune-hook.json', {'schemaVersion': 1, 'rules': rules, **extra})
         if approve:
             self.approve()
@@ -52,6 +60,51 @@ class Rules(Project):
         self.assertNotIn('app.py:1:', response['reason'])
         self.assertNotIn('new.py:1:', response['reason'])
         self.assertIn('remains blocked', self.stop(stop_hook_active=True)['stopReason'])
+
+    def test_commits_never_move_the_approved_base(self):
+        self.put('app.py', '# legacy comment\nvalue = 1  # patch\n')
+        self.commit()
+        self.assertIn('app.py:2: ' + COMMENT, self.stop().get('reason', ''))
+        self.put('app.py', '# legacy comment\nvalue = 1\n')
+        self.assertIn('(committed in HEAD)', self.stop().get('reason', ''))
+        self.commit()
+        self.assertEqual(self.stop(), {})
+        self.configure({'comments': {'base': self.git('rev-parse', 'HEAD').stdout.strip()}}, approve=False)
+        self.assertIn('requires explicit adapter approval', self.stop()['stopReason'])
+
+    def test_index_flags_replace_refs_and_attributes_do_not_hide_changes(self):
+        self.git('update-index', '--assume-unchanged', 'app.py')
+        self.put('app.py', '# legacy comment\nvalue = 1  # patch\n')
+        self.put('.gitattributes', '*.py -diff\n')
+        self.assertIn('app.py:2: ', self.stop().get('reason', ''))
+        self.git('update-index', '--no-assume-unchanged', 'app.py')
+        self.commit()
+        self.git('replace', self.base, 'HEAD')
+        self.assertIn('app.py:2: ', self.stop().get('reason', ''))
+
+    def test_pure_rename_and_line_ending_change_pass(self):
+        (self.repo / 'app.py').rename(self.repo / 'moved.py')
+        self.commit()
+        self.assertEqual(self.stop(), {})
+        self.put('moved.py', '# legacy comment\r\nvalue = 1\r\n')
+        self.assertEqual(self.stop(), {})
+
+    def test_base_must_be_explicit_full_and_present(self):
+        for value in ({}, {'base': 'HEAD'}, {'base': self.base[:12]}):
+            with self.subTest(value=value):
+                CORE.save(self.repo / '.dune-hook.json', {'schemaVersion': 1, 'rules': {'comments': value}})
+                with self.assertRaisesRegex(ValueError, 'full commit id'):
+                    CORE.adapter(self.repo)
+        with self.assertRaisesRegex(ValueError, 'not a commit'):
+            self.configure({'comments': {'base': '0' * 40}})
+        self.assertEqual(CORE.check_comments(self.repo, {'base': '0' * 40})[0][0].split(':')[1].strip(), 'comments')
+
+    def test_unsupported_languages_are_disclosed_not_checked(self):
+        self.put('web.tsx', '// why\nconst a = 1\n')
+        response = self.stop()
+        self.assertNotIn('decision', response)
+        self.assertIn('did not check comments in 1 changed file(s): web.tsx', response['systemMessage'])
+        self.assertIn('Not checked for comments: JS, TS', CORE.guidance_block(self.repo))
 
     def test_java_go_strings_directives_and_pattern_scope(self):
         self.put('A.java', 'class A { String u = "http://x"; char c = \'"\'; String t = """\n// no\n"""; }\n')
@@ -100,6 +153,48 @@ class Rules(Project):
         value = CORE.read_json(self.repo / 'evidence.json')
         CORE.save(self.repo / 'evidence.json', {**value, 'completed': False, 'exitCode': 0})
         self.assertIn('did not complete', self.stop()['reason'])
+
+    def evidence(self, command, **extra):
+        return {'evidence': [{'record': 'evidence.json', 'covers': ['app.py'], 'command': command, **extra}]}
+
+    def record(self, check=True):
+        return self.cli('record', '--agent', 'claude', '--project', self.repo, check=check)
+
+    def test_evidence_is_bound_to_rules_command_and_command_scripts(self):
+        self.put('run.py', 'pass\n')
+        command = [sys.executable, 'run.py']
+        self.configure(self.evidence(command))
+        self.record()
+        self.assertEqual(self.stop(), {})
+        self.put('run.py', 'value = 1\n')
+        self.assertIn('stale for 1 file(s): run.py', self.stop().get('reason', ''))
+        self.record()
+        for rules in (self.evidence([*command, '--quick']),
+                      {**self.evidence(command), 'sha256': {'pinned.txt': CORE.digest(b'frozen\n')}}):
+            with self.subTest(rules=sorted(rules)):
+                self.configure(rules)
+                self.assertIn('different acceptance rules or command', self.stop().get('reason', ''))
+
+    def test_record_never_overwrites_tracked_unignored_or_foreign_files(self):
+        command = [sys.executable, '-c', 'open("ran", "w")']
+        self.put('.gitignore', 'evidence.json\nsecret.env\nforced.json\n')
+        self.put('forced.json', '{}')
+        self.git('add', '-f', 'forced.json')
+        self.put('secret.env', 'KEY=1\n')
+        for target, message in (('app.py', 'tracked'), ('APP.py', 'tracked'), ('forced.json', 'tracked'),
+                                ('loose.json', 'Git-ignored'), ('secret.env', 'refusing to overwrite')):
+            with self.subTest(target=target):
+                self.configure({'evidence': [{'record': target, 'covers': ['*.py'], 'command': command}]})
+                self.assertIn(message, self.record(check=False).stdout)
+                self.assertIn('evidence: missing or unusable', self.stop().get('reason', ''))
+        self.assertFalse((self.repo / 'ran').exists())
+        self.assertEqual((self.repo / 'secret.env').read_bytes(), b'KEY=1\n')
+        for bad in ('../x.json', '.git/config', 'app.py.', 'app.py:stream'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'project-relative'):
+                CORE.relative_name(bad)
+
+    def test_shipped_example_is_a_valid_rule_set(self):
+        CORE.validate_rules(CORE.read_json(ROOT / 'examples/rules.json')['rules'])
 
     def test_record_requires_approval(self):
         entry = {'record': 'evidence.json', 'covers': ['*.py'],

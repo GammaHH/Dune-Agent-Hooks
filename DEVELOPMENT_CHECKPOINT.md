@@ -563,3 +563,12 @@ plus a Java/Go lexer; JS/TS and PowerShell stay with project checkers.
 (`.local/regression-20261207T1313439101713Z/`). Failed earlier run retained:
 `.local/regression-20261207T1312214627664Z/` (a control raised KeyError instead
 of an assertion). No native run for this Core; no live settings or projects changed.
+
+### PR #6 follow-up
+
+Approved comment base (working tree and HEAD compared by blob), evidence bound to
+adapter hash and command, record target safety. JS/TS evaluated, not supported:
+needs an unpinned Node parser; disclosed instead. Local: 116/116, 13/13 controls
+(`.local/regression-20261207T1329158511577Z/`); the preceding failed run (editing
+mistake, SyntaxError) is retained. Open: deleting `.dune-hook.json` still passes
+silently (pre-existing dispatch behaviour).
