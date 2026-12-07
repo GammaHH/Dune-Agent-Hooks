@@ -529,3 +529,26 @@ auto-derived branch name from `git worktree add`, is retained). The Core hash
 changed from f9429d18, so earlier native observations apply to the old Core;
 native observation of local-scope registration is not yet done. Legacy Hook
 Compatibility and OB-SF integration remain deferred. Merge is the user's.
+
+## Claude project-local Native Acceptance and installation overview (2026-12-07)
+
+Code: `7e86947` adds `diagnose --home` overview and `update --registered`.
+Local: 96/96 tests, 8/8 negative controls (`.local/regression-20261207T1244434511487Z/`).
+
+Native: headless Claude Code 2.1.337 (`-p`, haiku, `--setting-sources project,local`,
+no tools), isolated Dune home, two repositories plus one worktree, one shared Core.
+Merged Core `3f5c53e3` updated to `0020d1ea`. 16/16 cases PASS: unapproved stop;
+block, one continuation, stop; allow; approval independent per worktree and project;
+stale approval confined to its root; update; single-scope remove; restore of remove
+and of update; remove all (no hook fires). CLI worktree sessions read their own
+`settings.local.json`. Live Claude settings and Codex hooks hashes unchanged.
+Evidence and driver: `.local/claude-local-20261207/`.
+
+Not covered: native `/hooks`/trust UI (`-p` shows no trust dialog), manual
+interruption, desktop-app worktree sessions, SubagentStop on this Core (earlier
+observation is on f9429d18). Codex Native and Legacy Migration remain deferred.
+
+Daily operations: per new root `install --claude-project`, `diagnose --project`,
+review, `approve`, native review; after a Core upgrade `update --registered`;
+status `diagnose --home`. Approval stays manual. No ignore step on this machine
+(global Git ignore already covers the local settings file).

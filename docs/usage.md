@@ -130,6 +130,23 @@ python -X utf8 $Core remove   --home $DuneHome --claude-project $Worktree
   overrides their `block`.
 - Codex has no per-machine project file here; it stays user scope.
 
+### Daily operations
+
+```powershell
+python -X utf8 $Core diagnose --home $DuneHome              # everything, read-only
+python -X utf8 $Core update   --home $DuneHome --registered # after upgrading the Core
+```
+
+`diagnose` with only `--home` reports every recorded scope: hook integrity,
+`updateAvailable`, each Claude project's `adapter`/`approval` state
+(`current`, `stale`, `missing`) and every recorded approval. A broken or deleted
+scope is reported in its own entry and does not hide the others. It runs no
+checker and writes nothing; native `/hooks` trust remains outside its view.
+
+`--registered` applies only to `update` and takes no other targets. A deleted
+worktree makes it refuse the whole update until `remove` drops that record.
+Approval is never automated: review the files, then `approve` each root.
+
 ## Selective legacy migration
 
 Global execution never yields to a legacy declaration. Unknown legacy handlers

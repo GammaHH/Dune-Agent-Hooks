@@ -510,6 +510,32 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
             'ownership': 'global checker never yields to legacy declarations'}
 
 
+def registered(home):
+    """Every scope recorded in the manifest, for an explicit --registered operation."""
+    state = read_json(home / 'installation.json', {'agents': {}})
+    if (not isinstance(state, dict) or not isinstance(state.get('agents'), dict)
+            or not isinstance(state.get('claudeProjects', {}), dict)):
+        raise ValueError('Invalid installation manifest')
+    homes = {agent: safe_path(entry['path']).parent for agent, entry in state['agents'].items() if agent in AGENTS}
+    return homes.get('codex'), homes.get('claude'), [Path(root) for root in state.get('claudeProjects', {})]
+
+
+def governance(home, root, agent):
+    """Read-only adapter/approval state of one exact root; never runs the checker."""
+    try:
+        if not root.is_dir() or project_root(root) != root:
+            return {'adapter': 'unavailable', 'approval': 'unavailable'}
+        config = root / '.dune-hook.json'
+        if not config.exists() and not config.is_symlink():
+            return {'adapter': 'absent', 'approval': 'not-applicable'}
+        proof = adapter(root)[3]
+        recorded = read_json(home / 'approvals.json', {}).get(approval_key(root, agent))
+        return {'adapter': 'valid', 'approval': 'missing' if recorded is None
+                else 'current' if recorded == proof else 'stale'}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
+        return {'adapter': 'invalid', 'approval': 'unavailable', 'error': str(error)}
+
+
 def diagnose(home, codex_home=None, claude_home=None, project=None, claude_projects=()):
     state = read_json(home / 'installation.json', {'agents': {}})
     if not isinstance(state, dict) or not isinstance(state.get('agents'), dict):
@@ -518,6 +544,12 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
               'nativeTrust': 'Inspect native /hooks; Dune cannot attest native enabled/trusted status.',
               'ownership': 'global; legacy declarations never suppress validation',
               'acceptance': 'incomplete until native lifecycle observed'}
+    overview = codex_home is None and claude_home is None and project is None and not claude_projects
+    if overview:
+        codex_home, claude_home, claude_projects = registered(home)
+        result['home'] = str(home)
+        result['currentCoreSha256'] = digest(Path(__file__).read_bytes())
+
     def inspect(path, installed):
         config = settings(read_json(path, {}))
         counts = {event: sum(h == installed['handler'] for g in config.get('hooks', {}).get(event, []) for h in g['hooks'])
@@ -525,21 +557,44 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
         core_ok = bool(installed and Path(installed['core']).is_file()
                        and digest(Path(installed['core']).read_bytes()) == Path(installed['core']).parent.name)
         return {'registrations': counts, 'coreHashValid': core_ok,
+                'updateAvailable': bool(installed) and Path(installed['core']).parent.name != digest(Path(__file__).read_bytes()),
                 'disableAllHooks': config.get('disableAllHooks', False),
                 'definitionsIntact': core_ok and all(n == 1 for n in counts.values())}
 
     for agent, agent_home in [('codex', codex_home), ('claude', claude_home)]:
         if agent_home is not None:
             path = agent_home / ('hooks.json' if agent == 'codex' else 'settings.json')
-            result['agents'][agent] = inspect(path, state.get('agents', {}).get(agent))
+            try:
+                result['agents'][agent] = inspect(path, state.get('agents', {}).get(agent))
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                if not overview:
+                    raise
+                result['agents'][agent] = {'definitionsIntact': False, 'error': str(error)}
     local = state.get('claudeProjects', {})
     if not isinstance(local, dict):
         raise ValueError('Invalid installation manifest')
     for value in claude_projects:
         root = safe_path(value).resolve()
-        result.setdefault('claudeProjects', {})[str(root)] = inspect(local_settings(root), local.get(str(root)))
+        try:
+            entry = inspect(local_settings(root), local.get(str(root)))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            if not overview:
+                raise
+            entry = {'definitionsIntact': False, 'error': str(error)}
+        result.setdefault('claudeProjects', {})[str(root)] = {**entry, **governance(home, root, 'claude')}
     if local:
         result['registeredClaudeProjects'] = sorted(local)
+    if overview:
+        approvals = read_json(home / 'approvals.json', {})
+        if not isinstance(approvals, dict):
+            raise ValueError('Invalid approvals database')
+        result['approvals'] = []
+        for key in sorted(approvals):
+            agent, _, name = key.partition(':')
+            if agent not in AGENTS:
+                raise ValueError('Invalid approvals database')
+            result['approvals'].append({'agent': agent, 'root': name,
+                                        'approval': governance(home, Path(name), agent)['approval']})
     if project is not None:
         root = project_root(project)
         if root is None:
@@ -564,6 +619,8 @@ def main(argv=None):
     parser.add_argument('--project', type=Path, action='append', default=[])
     parser.add_argument('--claude-project', type=Path, action='append', default=[],
                         help='Checkout/worktree root for .claude/settings.local.json scope')
+    parser.add_argument('--registered', action='store_true',
+                        help='update: every scope already recorded in this Dune home')
     parser.add_argument('--legacy-handler-sha', action='append', default=[])
     parser.add_argument('--native-review-confirmed', action='store_true')
     parser.add_argument('--backup', type=Path)
@@ -582,6 +639,10 @@ def main(argv=None):
                 raise ValueError('--codex-home is required for Codex project trust')
             response = dispatch(strict_json(sys.stdin.read()), home, args.agent, codex_home)
         elif args.action in ('install', 'update', 'remove'):
+            if args.registered:
+                if args.action != 'update' or codex_home or claude_home or args.project or args.claude_project:
+                    raise ValueError('--registered applies only to update, without other targets')
+                codex_home, claude_home, args.claude_project = registered(home)
             response = install(home, args.action, codex_home, claude_home, args.project, args.legacy_handler_sha, args.native_review_confirmed,
                                args.claude_project)
         elif args.action == 'restore':

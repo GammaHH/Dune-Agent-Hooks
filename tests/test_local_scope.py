@@ -2,7 +2,7 @@
 from pathlib import Path
 import shutil
 
-from support import CORE, Fixture
+from support import CORE, ROOT, Fixture
 
 IGNORE = '.claude/settings.local.json\n'
 
@@ -104,3 +104,60 @@ class LocalScope(Fixture):
         self.cli('restore', '--backup', backup, *flags)
         self.assertFalse(any(self.path(r).exists() for r in self.roots))
         self.assertFalse((self.home / 'installation.json').exists())
+
+    def overview(self):
+        return CORE.strict_json(self.cli('diagnose').stdout)
+
+    def test_overview_lists_every_scope_with_independent_approval_states(self):
+        CORE.install(self.home, 'install', claude_home=self.claude)
+        self.local()
+        value = self.overview()
+        entries = value['claudeProjects']
+        self.assertTrue(value['agents']['claude']['definitionsIntact'])
+        self.assertEqual(sorted(entries), sorted(map(str, self.roots)))
+        self.assertEqual([entries[str(r)]['approval'] for r in self.roots],
+                         ['current', 'missing', 'not-applicable'])
+        self.assertFalse(any(e['updateAvailable'] for e in entries.values()))
+        (self.repo / 'checker.py').write_text('print("{}")\n', encoding='utf-8')
+        value = self.overview()
+        self.assertEqual(value['claudeProjects'][str(self.repo)]['approval'], 'stale')
+        self.assertIn({'agent': 'codex', 'root': str(self.repo), 'approval': 'stale'}, value['approvals'])
+
+    def test_overview_reports_broken_scopes_without_failing_or_writing(self):
+        self.local()
+        self.path(self.other).write_text('not json', encoding='utf-8')
+        (self.repo / '.dune-hook.json').write_text('{}', encoding='utf-8')
+        shutil.rmtree(self.tree)
+        manifest = (self.home / 'installation.json').read_bytes()
+        entries = self.overview()['claudeProjects']
+        self.assertIn('error', entries[str(self.other)])
+        self.assertFalse(entries[str(self.other)]['definitionsIntact'])
+        self.assertEqual(entries[str(self.repo)]['adapter'], 'invalid')
+        self.assertEqual(entries[str(self.tree)]['adapter'], 'unavailable')
+        self.assertFalse(entries[str(self.tree)]['definitionsIntact'])
+        self.assertEqual((self.home / 'installation.json').read_bytes(), manifest)
+
+    def test_update_registered_covers_every_scope_and_rejects_other_use(self):
+        CORE.install(self.home, 'install', claude_home=self.claude)
+        self.local()
+        older = self.directory / 'older.py'
+        older.write_bytes((ROOT / 'src/dune_hooks/core.py').read_bytes() + b'# newer\n')
+        self.cli('update', '--registered', core=older)
+        value = self.overview()
+        self.assertTrue(value['agents']['claude']['updateAvailable'])
+        self.assertTrue(all(e['updateAvailable'] for e in value['claudeProjects'].values()))
+        self.cli('update', '--registered')
+        value = self.overview()
+        self.assertTrue(all(e['definitionsIntact'] and not e['updateAvailable']
+                            for e in value['claudeProjects'].values()))
+        before = (self.home / 'installation.json').read_bytes()
+        for args in (['install', '--registered'], ['remove', '--registered'],
+                     ['update', '--registered', '--claude-project', self.repo]):
+            with self.subTest(args=args[:2]):
+                result = self.cli(*args, check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('applies only to update', result.stdout)
+        shutil.rmtree(self.tree)
+        result = self.cli('update', '--registered', check=False)
+        self.assertIn('exact Git/worktree root', result.stdout)
+        self.assertEqual((self.home / 'installation.json').read_bytes(), before)

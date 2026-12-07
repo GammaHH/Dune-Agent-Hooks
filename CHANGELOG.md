@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased - installation overview
+
+- `diagnose --home` alone reports every registered scope, hook integrity, pending
+  Core updates, per-root adapter/approval state and recorded approvals.
+- `update --registered` updates every recorded scope. Core hash changes; update
+  and re-review existing installs.
+
 ## Unreleased - Claude project-local scope
 
 - Add `--claude-project`: per-machine `.claude/settings.local.json` registration
