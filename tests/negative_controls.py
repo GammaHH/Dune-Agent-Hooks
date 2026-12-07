@@ -39,6 +39,23 @@ MUTATIONS = [
     ('local-scope-ignored', '        if ignored.returncode:',
      '        if False:  # intentionally disable uncommitted-settings guard',
      'test_local_scope.LocalScope.test_unignored_tracked_nested_and_non_git_roots_rejected_without_writes'),
+    ('stale-evidence', '        elif differing:', '        elif False:  # intentionally accept stale evidence',
+     'test_universal.Rules.test_evidence_must_be_complete_successful_and_current'),
+    ('guidance-edit', "        if current not in ((record or {}).get('sha'), wanted):",
+     '        if False:  # intentionally overwrite edited guidance',
+     'test_universal.Guidance.test_edited_block_refused_and_install_rolls_back'),
+    ('comment-base-follows-head', "    base = rule['base']\n", "    base = 'HEAD'  # intentionally follow commits\n",
+     'test_universal.Rules.test_commits_never_move_the_approved_base'),
+    ('evidence-rule-binding',
+     "        if record.get('adapterSha256') != adapter_sha or record.get('command') != entry['command']:",
+     '        if False:  # intentionally ignore rule binding',
+     'test_universal.Rules.test_evidence_is_bound_to_rules_command_and_command_scripts'),
+    ('record-overwrite', "        if not isinstance(value, dict) or not {'completed', 'exitCode', 'files'} <= set(value):",
+     '        if False:  # intentionally overwrite other content',
+     'test_universal.Rules.test_record_never_overwrites_tracked_unignored_or_foreign_files'),
+    ('deleted-adapter', '        if governed(home, root):\n            return incomplete(',
+     '        if False:\n            return incomplete(',
+     'test_universal.Release.test_deleted_adapter_is_incomplete_for_every_agent_and_diagnosed'),
 ]
 
 

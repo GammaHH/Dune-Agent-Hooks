@@ -147,6 +147,71 @@ checker and writes nothing; native `/hooks` trust remains outside its view.
 worktree makes it refuse the whole update until `remove` drops that record.
 Approval is never automated: review the files, then `approve` each root.
 
+## Built-in rules (no project checker needed)
+
+`schemaVersion` stays 1. Add `rules`; `checker` then becomes optional, and when
+both exist their violations are reported together. See `examples/rules.json`.
+
+| Rule | Configuration | Violation |
+| --- | --- | --- |
+| `comments` | `base` (required), `include`/`exclude` patterns | New comment or Python docstring relative to `base`, in the working tree or in `HEAD`. Python, Java and Go only |
+| `sha256` | `{"file": "<full sha256>"}` | Pinned file changed or missing (raw bytes, so line-ending conversion counts) |
+| `evidence` | `record`, `covers`, `command` | Record missing, incomplete, failed, or not matching the current covered files |
+
+Patterns are `fnmatch` on `/`-separated project paths; `*` also crosses `/`.
+Passing stops print `{}`. Violations are one line each (first 20 comment/hash
+findings), with the usual single continuation. Approve a rules-only adapter
+with `--adapter-sha` and no `--checker-sha`.
+
+`comments.base` is the full commit id from `git rev-parse HEAD` at adoption.
+It is part of the approved adapter, so Dune never moves it: committing does not
+hide a comment. Move it only by editing the adapter and approving again. File
+blobs are compared directly (index flags, replace refs and diff attributes have
+no effect). A pure rename passes; a renamed and edited file counts as new. A
+shallow clone without the base reports a violation.
+
+**Not checked: JavaScript, TypeScript, JSX, TSX, PowerShell and every other
+language.** Changed files of known unchecked types pass with a `systemMessage`
+naming them. Reliable JS/TS comment detection needs a real parser (TypeScript or
+Babel) from Node dependencies, which the single pinned Core cannot hash or ship;
+use a project `checker` for those languages.
+
+`record --home $DuneHome --agent claude --project $Project` runs the approved
+evidence commands and writes `{completed, exitCode, adapterSha256, command,
+files}`. A record is rejected after any adapter change, even with identical
+sources. Project files named as command arguments are hashed too; list other
+test inputs in `covers`. The record path must be Git-ignored, untracked, and
+either absent or an earlier record. This proves consistency, not authenticity:
+anyone who can write the project can write a record.
+
+## Agent guidance block
+
+With an adapter present, `install`/`update --claude-project` writes a short
+marked block into `CLAUDE.md`; `--codex-project` (repeatable, needs the Codex
+user hook) writes it into `AGENTS.md`. The text is generated from
+`.dune-hook.json`. Other content is preserved; `remove` takes the block out and
+`restore` needs the same project flags. An edited block is refused, and
+`diagnose --home` reports each as `current`, `outdated`, `modified` or `missing`.
+
+If the document is listed in `guidance`, or the adapter changed, the result
+lists `approvalRequired`. Review and `approve` again; Dune never does it for you.
+Removing a user hook does not remove project blocks: pass the project flags.
+
+## Missing adapter and release
+
+A root with a recorded approval (either agent) or a written guidance block is
+governed. If its `.dune-hook.json` disappears, Stop reports acceptance
+incomplete, `diagnose` shows `missing`, and `update` keeps the block
+(`adapterMissing`). Never-governed projects still pass silently. Dune neither
+recreates the file nor approves anything.
+
+`remove` unregisters hooks and blocks but keeps approvals for rollback, so it is
+not a release by itself. To end governance, remove the project registration if
+it has a block, then run `release --home $DuneHome --project $Project`. It drops
+both agents' approvals for that exact root; `restore --backup` undoes it.
+
+A worktree that was never approved or given a block is not governed.
+
 ## Selective legacy migration
 
 Global execution never yields to a legacy declaration. Unknown legacy handlers

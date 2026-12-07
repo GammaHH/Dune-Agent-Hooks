@@ -552,3 +552,37 @@ Daily operations: per new root `install --claude-project`, `diagnose --project`,
 review, `approve`, native review; after a Core upgrade `update --registered`;
 status `diagnose --home`. Approval stays manual. No ignore step on this machine
 (global Git ignore already covers the local settings file).
+
+## Universal rules and agent guidance (2026-12-07)
+
+PR #5 merged. Added optional schema 1 `rules` (comments, sha256, evidence),
+`record`, and the generated CLAUDE.md/AGENTS.md block; custom checkers unchanged.
+Comment rule is ported from the OB-SF checker (read-only inventory) for Python,
+plus a Java/Go lexer; JS/TS and PowerShell stay with project checkers.
+`governance_check.py` stays standalone. Local: 108/108, 10/10 controls
+(`.local/regression-20261207T1313439101713Z/`). Failed earlier run retained:
+`.local/regression-20261207T1312214627664Z/` (a control raised KeyError instead
+of an assertion). No native run for this Core; no live settings or projects changed.
+
+### PR #6 follow-up
+
+Approved comment base (working tree and HEAD compared by blob), evidence bound to
+adapter hash and command, record target safety. JS/TS evaluated, not supported:
+needs an unpinned Node parser; disclosed instead. Local: 116/116, 13/13 controls
+(`.local/regression-20261207T1329158511577Z/`); the preceding failed run (editing
+mistake, SyntaxError) is retained. Open: deleting `.dune-hook.json` still passes
+silently (pre-existing dispatch behaviour).
+
+### Deleted-adapter gap and native acceptance (final PR #6 Core)
+
+Governed (approval or guidance record) roots without an adapter report incomplete;
+`release` ends governance. `update` no longer drops the block of a deleted
+adapter. Two older "unconfigured passes" tests now clear the setUp approval first;
+their assertions are unchanged. Local: 120/120, 14/14 controls
+(`.local/regression-20261207T1352141625279Z/`; the failed precondition run is
+retained). Native Claude Code 2.1.337 headless, Core `e3b04178`: 8/8
+(`.local/claude-pr6-20261207/`): never-governed silent, rules pass silent,
+committed comment blocked with one continuation, deleted adapter incomplete,
+still governed after remove/reinstall, release silent, release restored,
+adapter restored passes. Live settings unchanged. Not covered natively: trust UI,
+interruption, SubagentStop, evidence rule, Codex.

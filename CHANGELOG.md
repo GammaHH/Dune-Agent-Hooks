@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased - built-in rules and agent guidance
+
+- Add optional `rules` (`comments`, `sha256`, `evidence`) to schema 1 adapters,
+  the `record` action, and a generated `CLAUDE.md`/`AGENTS.md` block
+  (`--claude-project`, `--codex-project`). Core hash changes; update and
+  re-review existing installs. Installing on a project with an adapter now
+  writes that document.
+- `comments` requires an approved `base` commit; evidence records bind the
+  adapter hash and command and must be Git-ignored local files. JS/TS are
+  disclosed as unchecked.
+- A deleted adapter in a governed root reports incomplete; add `release` to end
+  governance explicitly.
+
 ## Unreleased - installation overview
 
 - `diagnose --home` alone reports every registered scope, hook integrity, pending

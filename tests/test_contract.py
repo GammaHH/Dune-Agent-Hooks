@@ -168,6 +168,7 @@ class Contract(Fixture):
         self.assertEqual(self.dispatch(hook_event_name='Interrupt'), {})
 
     def test_unconfigured_and_non_git_pass(self):
+        (self.home / 'approvals.json').unlink()
         (self.repo / '.dune-hook.json').unlink()
         self.assertEqual(self.dispatch(), {})
         self.assertEqual(self.dispatch(cwd=str(self.directory)), {})
