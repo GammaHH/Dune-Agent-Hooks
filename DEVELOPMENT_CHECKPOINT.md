@@ -477,3 +477,43 @@ accepted substantive head; retain it for the next authorized publication. Do not
 publish another head solely for this receipt. Work is stopped at phase 1; no
 production baseline approval/root deployment, semantic-integrity attestation or
 enforcement is claimed. Native Lifecycle/Claude/OB-SF remain pending as above.
+
+## Claude Native Lifecycle: observed (2026-12-07)
+
+Unchanged core `f9429d18…` (exported from the committed blob) was installed project-scoped
+into an isolated fixture (`--claude-home <fixture>/.claude`, separate Dune home). A real
+Claude Code 2.1.335 desktop session ran in the fixture; evidence is the native transcript
+(`stop_hook_summary`, `hook_*` attachments) under
+`.local/claude-native-20261207T090214677Z/evidence/native/` with hashes.
+
+| Case | Native observation |
+| --- | --- |
+| N1 unapproved | pinned core ran; `continue:false`, approval-required stop reason; `preventedContinuation:true` |
+| N2 approved, block | `Stop hook feedback: fixture violation`; one continuation; then `continue:false` "remains blocked after continuation" |
+| N3 allow | stdout `{}`; turn ended normally |
+| N4 stale (checker bytes changed) | approval-required `continue:false` |
+| N5 out of scope | stop with only the app's two callbacks; no Dune hook |
+| SubagentStop | subagent transcript: `hook_blocking_error/SubagentStop` from the exact pinned command, reason `fixture violation`. The background subagent had already handed back its result, so no subagent continuation was observed |
+
+Live `~/.claude/settings.json`, legacy Codex hooks/core, OB-SF hook/adapter: hashes unchanged.
+Not observed: manual interruption; native `/hooks` review UI (CLI not on PATH).
+Side finding: a Git checkout with CRLF conversion changes checker bytes and stales approval.
+
+### Legacy Hook Compatibility (global deployment deferred, not abandoned)
+
+A user-scope Claude install conflicts with legacy project hooks such as OB-SF's: hooks from
+all settings levels run in parallel, and Core's `continue:false` (unapproved, stale, or after
+one continuation) overrides the project hook's `block`. OB-SF's regression requires its own
+project hook, so it cannot simply be removed. Global deployment stays the goal; it needs a
+compatibility path for projects with legacy hooks, for example a migration of the project's
+hook or a Core rule for roots that already enforce the same checker.
+
+### Project-scoped installation status
+
+`--claude-home <project>/.claude` reuses the installer unchanged but writes `settings.json`,
+the shared, committable file, with machine-absolute paths. Claude's `.claude/settings.local.json`
+is the documented per-machine, uncommitted scope and is the better home for these paths.
+Formal support would need the installer to (a) target `settings.local.json` and (b) track more
+than one Claude registration per Dune home, since worktrees do not receive untracked local
+files. Until then the `--claude-home` path is a fixture/acceptance technique only. PUB-tool
+deployment waits for its project-owned checker.
