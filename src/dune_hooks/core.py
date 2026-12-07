@@ -1,9 +1,12 @@
 ﻿"""Shared Dune core, derived from verified v1 seed; see docs/migration.md."""
 import argparse
+import ast
 import copy
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 import hashlib
+import io
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -13,11 +16,17 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tokenize
 import tomllib
 
 VERSION = '0.1.0'
 EVENTS = ('Stop', 'SubagentStop')
 AGENTS = ('codex', 'claude')
+BEGIN, END = '<!-- dune-hooks:begin -->', '<!-- dune-hooks:end -->'
+DOCUMENTS = {'claude': 'CLAUDE.md', 'codex': 'AGENTS.md'}
+COMMENTED = ('.py', '.java', '.go')
+C_TOKENS = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`[^`]*`'
+                      r'|(?P<comment>//[^\n]*|/\*.*?\*/)', re.DOTALL)
 
 
 def digest(content):
@@ -161,14 +170,271 @@ def project_file(root, name):
     return path
 
 
+def relative_name(name):
+    windows = PureWindowsPath(name) if isinstance(name, str) else None
+    if not name or windows is None or '\x00' in name or windows.drive or windows.root or '..' in windows.parts:
+        raise ValueError('Expected a project-relative path: ' + str(name))
+    return windows.as_posix()
+
+
+def strings(value):
+    return isinstance(value, list) and bool(value) and all(isinstance(v, str) and v for v in value)
+
+
+def validate_rules(rules):
+    if not isinstance(rules, dict) or not rules or set(rules) - {'comments', 'sha256', 'evidence'}:
+        raise ValueError('rules must name comments, sha256 and/or evidence')
+    if 'comments' in rules:
+        value = rules['comments']
+        if (not isinstance(value, dict) or set(value) - {'include', 'exclude'}
+                or any(not strings(v) for v in value.values())):
+            raise ValueError('rules.comments accepts include/exclude pattern lists')
+    if 'sha256' in rules:
+        value = rules['sha256']
+        if (not isinstance(value, dict) or not value
+                or any(not isinstance(v, str) or not re.fullmatch('[0-9a-f]{64}', v) for v in value.values())):
+            raise ValueError('rules.sha256 maps filenames to full SHA-256')
+        for name in value:
+            relative_name(name)
+    if 'evidence' in rules:
+        value = rules['evidence']
+        if not isinstance(value, list) or not value:
+            raise ValueError('rules.evidence must be a nonempty list')
+        for entry in value:
+            if (not isinstance(entry, dict) or set(entry) != {'record', 'covers', 'command'}
+                    or not strings(entry['covers']) or not strings(entry['command'])):
+                raise ValueError('rules.evidence entries need record, covers and command')
+            relative_name(entry['record'])
+
+
+def git_output(root, *args):
+    result = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', str(root), *args],
+                            capture_output=True, timeout=15, check=True)
+    return result.stdout
+
+
+def git_names(root, *args):
+    return {os.fsdecode(n) for n in git_output(root, *args, '-z').split(b'\0') if n}
+
+
+def matches(name, patterns):
+    return any(fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def comment_lines(name, data):
+    """(first, last) line of every comment or Python docstring-style string."""
+    text = data.decode('utf-8-sig')
+    if not name.endswith('.py'):
+        found = [(text.count('\n', 0, m.start()) + 1, text.count('\n', 0, m.end()) + 1)
+                 for m in C_TOKENS.finditer(text)
+                 if m['comment'] and not (name.endswith('.go') and m['comment'].startswith('//go:'))]
+        return found
+    found = [(n.lineno, n.end_lineno) for n in ast.walk(ast.parse(data))
+             if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)]
+    for token in tokenize.tokenize(io.BytesIO(data).readline):
+        if token.type != tokenize.COMMENT:
+            continue
+        row, column = token.start
+        if (row == 1 and column == 0 and token.string.startswith('#!')) or (
+                row <= 2 and re.match(r'#.*coding[:=]\s*[-\w.]+', token.string)):
+            continue
+        found.append((row, row))
+    return sorted(found)
+
+
+def check_comments(root, rule):
+    """Only lines changed against HEAD, plus untracked files."""
+    untracked = git_names(root, 'ls-files', '--others', '--exclude-standard')
+    head = subprocess.run(['git', '-C', str(root), 'rev-parse', '-q', '--verify', 'HEAD'],
+                          capture_output=True, timeout=15).returncode == 0
+    if head:
+        changed = git_names(root, 'diff', '--no-ext-diff', '--no-renames', '--name-only', 'HEAD')
+    else:
+        changed = git_names(root, 'ls-files', '--cached')
+        untracked |= changed
+    found = []
+    for name in sorted(changed | untracked):
+        if (not name.endswith(COMMENTED) or not matches(name, rule.get('include', ['*']))
+                or matches(name, rule.get('exclude', [])) or not (root / name).is_file()):
+            continue
+        lines = None
+        if name not in untracked:
+            diff = git_output(root, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=0',
+                              'HEAD', '--', ':(literal)' + name).decode('utf-8', 'replace')
+            lines = {line for start, count in re.findall(r'^@@ .*?\+(\d+)(?:,(\d+))? @@', diff, re.MULTILINE)
+                     for line in range(int(start), int(start) + int(count or '1'))}
+        try:
+            comments = comment_lines(name, project_file(root, name).read_bytes())
+        except (SyntaxError, ValueError, tokenize.TokenError) as error:
+            found.append(f'{name}: comments: cannot parse ({error}); fix the file')
+            continue
+        found += [f'{name}:{first}: comments: remove this comment/docstring; express intent in names, types or tests'
+                  for first, last in comments if lines is None or lines.intersection(range(first, last + 1))]
+    return found
+
+
+def check_sha256(root, pins):
+    found = []
+    for name, expected in sorted(pins.items()):
+        try:
+            actual = digest(project_file(root, name).read_bytes())
+        except (OSError, ValueError):
+            found.append(f'{name}: sha256: pinned file missing; restore it')
+            continue
+        if actual != expected:
+            found.append(f'{name}: sha256: got {actual[:12]}, pinned {expected[:12]}; restore the file '
+                         '(changing the pin needs user re-approval)')
+    return found
+
+
+def covered(root, entry):
+    names = git_names(root, 'ls-files', '--cached', '--others', '--exclude-standard')
+    record = relative_name(entry['record'])
+    return {n: digest(project_file(root, n).read_bytes()) for n in sorted(names)
+            if n != record and matches(n, entry['covers']) and (root / n).is_file()}
+
+
+def check_evidence(root, entries):
+    found = []
+    for entry in entries:
+        name = relative_name(entry['record'])
+        try:
+            record = read_json(project_file(root, name))
+            if not isinstance(record, dict) or not isinstance(record.get('files'), dict):
+                raise ValueError('no files map')
+        except (OSError, ValueError) as error:
+            found.append(f'{name}: evidence: missing or unreadable record ({error})')
+            continue
+        current = covered(root, entry)
+        differing = sorted(n for n in current.keys() | record['files'].keys()
+                           if current.get(n) != record['files'].get(n))
+        if record.get('completed') is not True:
+            found.append(f'{name}: evidence: run did not complete')
+        elif type(record.get('exitCode')) is not int or record['exitCode'] != 0:
+            found.append(f'{name}: evidence: recorded run failed (exitCode {record.get("exitCode")})')
+        elif differing:
+            found.append(f'{name}: evidence: stale for {len(differing)} file(s): ' + ', '.join(differing[:5]))
+        elif not current:
+            found.append(f'{name}: evidence: covers patterns match no file')
+    return found
+
+
+def check_rules(root, rules, home, agent):
+    found = []
+    if 'comments' in rules:
+        found += check_comments(root, rules['comments'])
+    if 'sha256' in rules:
+        found += check_sha256(root, rules['sha256'])
+    stale = check_evidence(root, rules['evidence']) if 'evidence' in rules else []
+    if len(found) > 20:
+        found = found[:20] + [f'... and {len(found) - 20} more']
+    if stale:
+        command = [sys.executable, str(Path(__file__)), 'record', '--home', str(home), '--agent', agent,
+                   '--project', str(root)]
+        found += stale + ['Refresh evidence after fixing: ' + ' '.join(f'"{c}"' if ' ' in c else c for c in command)]
+    return found
+
+
+def record_evidence(home, project, agent):
+    """Run the approved evidence commands and bind each result to the covered bytes."""
+    root = project_root(project)
+    if root is None or root != Path(project).resolve():
+        raise ValueError('record requires the exact Git/worktree root')
+    proof = adapter(root)[3]
+    if not approved(home, root, agent, proof):
+        raise ValueError('record requires current Dune approval for ' + agent)
+    entries = read_json(root / '.dune-hook.json').get('rules', {}).get('evidence')
+    if not entries:
+        raise ValueError('No evidence rules configured')
+    results = {}
+    for entry in entries:
+        path = safe_path(root / relative_name(entry['record']))
+        before = covered(root, entry)
+        code = subprocess.run(entry['command'], cwd=root, stdout=sys.stderr, timeout=3600).returncode
+        atomic_bytes(path, encode({'completed': covered(root, entry) == before, 'exitCode': code, 'files': before}))
+        results[entry['record']] = code
+    return {'recorded': results}
+
+
+def guidance_block(root):
+    """Agent instructions generated from the same adapter the Stop hook enforces."""
+    adapter(root)
+    config = read_json(root / '.dune-hook.json')
+    rules = config.get('rules', {})
+    lines = [BEGIN, '## Dune governance (generated; edit .dune-hook.json, not this block)',
+             'Stop/SubagentStop checks this project. Fix reported violations; never edit approvals or this block.']
+    if 'comments' in rules:
+        value = rules['comments']
+        scope = ', '.join(value.get('include', ['*']))
+        skipped = ', '.join(value.get('exclude', []))
+        lines.append(f'- No new comments or docstrings in changed Python/Java/Go lines ({scope}'
+                     + (f'; except {skipped}' if skipped else '') + ').')
+    if 'sha256' in rules:
+        lines.append('- Do not modify pinned files: ' + ', '.join(sorted(rules['sha256'])) + '.')
+    for entry in rules.get('evidence', []):
+        lines.append(f'- After changing {", ".join(entry["covers"])}, refresh {entry["record"]} '
+                     'with the command Stop reports.')
+    if 'checker' in config:
+        lines.append(f'- Project checker: {config["checker"]}.')
+    return '\n'.join([*lines, END])
+
+
+def find_block(text):
+    if text.count(BEGIN) == 0 and text.count(END) == 0:
+        return None
+    start, end = text.find(BEGIN), text.find(END)
+    if text.count(BEGIN) != 1 or text.count(END) != 1 or end < start:
+        raise ValueError('Malformed Dune guidance markers; repair manually')
+    return start, end + len(END)
+
+
+def block_sha(text):
+    return digest(text.replace('\r\n', '\n').encode('utf-8'))
+
+
+def plan_guidance(path, desired, record):
+    """New document bytes and manifest record; text outside the markers is preserved."""
+    before = snapshot(path)
+    text = (before or b'').decode('utf-8')
+    span = find_block(text)
+    newline = '\r\n' if '\r\n' in text else '\n'
+    if span:
+        current = block_sha(text[span[0]:span[1]])
+        wanted = block_sha(desired) if desired else None
+        if current not in ((record or {}).get('sha'), wanted):
+            raise ValueError('Managed guidance block was edited; restore or delete it first: ' + str(path))
+    if desired is None:
+        if not span or not record:
+            return before, before, None
+        start, end = span
+        if text[end:].startswith(newline):
+            end += len(newline)
+        padding = record.get('padding', '')
+        if padding and text[:start].endswith(padding):
+            start -= len(padding)
+        result = text[:start] + text[end:]
+        return before, None if record.get('created') and not result else result.encode('utf-8'), None
+    block = desired.replace('\n', newline)
+    if span:
+        result = text[:span[0]] + block + text[span[1]:]
+        entry = {**(record or {'padding': '', 'created': False}), 'sha': block_sha(desired)}
+    else:
+        padding = '' if not text else newline if text.endswith(newline) else newline * 2
+        result = text + padding + block + newline
+        entry = {'padding': padding, 'created': before is None, 'sha': block_sha(desired)}
+    return before, result.encode('utf-8'), entry
+
+
 def adapter(root):
     config_path = project_file(root, '.dune-hook.json')
     config = read_json(config_path)
     if not isinstance(config, dict) or type(config.get('schemaVersion')) is not int or config['schemaVersion'] != 1:
         raise ValueError('Unsupported Dune project adapter schema')
-    if set(config) - {'schemaVersion', 'checker', 'timeout', 'guidance'}:
+    if set(config) - {'schemaVersion', 'checker', 'timeout', 'guidance', 'rules'}:
         raise ValueError('Unknown Dune adapter fields')
-    checker = project_file(root, config.get('checker'))
+    if 'rules' in config:
+        validate_rules(config['rules'])
+    checker = project_file(root, config.get('checker')) if 'checker' in config or 'rules' not in config else None
     timeout = config.get('timeout', 45)
     if type(timeout) is not int or not 1 <= timeout <= 50:
         raise ValueError('Dune timeout must be between 1 and 50 seconds')
@@ -177,7 +443,7 @@ def adapter(root):
         raise ValueError('Guidance must be a list of unique filenames')
     guidance = [project_file(root, name) for name in names]
     proof = {str(path.relative_to(root)): digest(path.read_bytes())
-             for path in [config_path, checker, *guidance]}
+             for path in [config_path, checker, *guidance] if path is not None}
     return checker, timeout, guidance, proof
 
 
@@ -192,7 +458,8 @@ def approve(home, project, agent, adapter_sha, checker_sha):
     if root is None or root != Path(project).resolve():
         raise ValueError('Approval requires the exact Git/worktree root')
     checker, _, _, proof = adapter(root)
-    if proof['.dune-hook.json'] != adapter_sha or digest(checker.read_bytes()) != checker_sha:
+    if (proof['.dune-hook.json'] != adapter_sha
+            or (digest(checker.read_bytes()) if checker else None) != checker_sha):
         raise ValueError('Review hashes do not match adapter/checker')
     with locked(home):
         path = home / 'approvals.json'
@@ -260,13 +527,20 @@ def dispatch(payload, home, agent='codex', codex_home=None):
     if not approved(home, root, agent, proof):
         return incomplete('Dune project execution requires explicit adapter approval for ' + agent + '.')
     # Global ownership is unconditional: declarations prove neither trust nor execution.
-    result = subprocess.run([sys.executable, '-X', 'utf8', str(checker), '--agent', agent],
-                            cwd=root, capture_output=True, text=True, encoding='utf-8', timeout=timeout)
-    if result.stderr:
-        print(result.stderr, file=sys.stderr, end='')
-    if result.returncode:
-        raise ValueError('Dune checker exited nonzero: ' + str(result.returncode))
-    response = validate_response(strict_json(result.stdout))
+    rules = read_json(config_path).get('rules')
+    violations = check_rules(root, rules, home, agent) if rules else []
+    response = {}
+    if checker is not None:
+        result = subprocess.run([sys.executable, '-X', 'utf8', str(checker), '--agent', agent],
+                                cwd=root, capture_output=True, text=True, encoding='utf-8', timeout=timeout)
+        if result.stderr:
+            print(result.stderr, file=sys.stderr, end='')
+        if result.returncode:
+            raise ValueError('Dune checker exited nonzero: ' + str(result.returncode))
+        response = validate_response(strict_json(result.stdout))
+    if violations:
+        reasons = violations + ([response['reason']] if response.get('decision') == 'block' else [])
+        response = {**response, 'decision': 'block', 'reason': '\n'.join(reasons)}
     if adapter(root)[3] != proof:
         raise ValueError('Project adapter/checker changed during validation')
     if response.get('decision') == 'block':
@@ -347,7 +621,7 @@ def local_root(project, action):
     return root
 
 
-def targets(home, codex_home=None, claude_home=None, projects=(), claude_projects=()):
+def targets(home, codex_home=None, claude_home=None, projects=(), claude_projects=(), codex_projects=()):
     result = {safe_path(home / 'installation.json'), safe_path(home / 'approvals.json')}
     for path, name in ((codex_home, 'hooks.json'), (claude_home, 'settings.json')):
         if path is not None:
@@ -356,6 +630,9 @@ def targets(home, codex_home=None, claude_home=None, projects=(), claude_project
         result.add(safe_path(Path(project) / '.codex/hooks.json'))
     for project in claude_projects:
         result.add(local_settings(Path(project).resolve()))
+        result.add(safe_path(Path(project).resolve() / DOCUMENTS['claude']))
+    for project in codex_projects:
+        result.add(safe_path(Path(project).resolve() / DOCUMENTS['codex']))
     return result
 
 
@@ -369,7 +646,7 @@ def permitted_target(path, home, allowed):
     return path
 
 
-def restore(directory, home, codex_home=None, claude_home=None, projects=(), claude_projects=()):
+def restore(directory, home, codex_home=None, claude_home=None, projects=(), claude_projects=(), codex_projects=()):
     home = safe_path(home)
     directory = safe_path(directory)
     if directory.parent != home / 'backups':
@@ -380,7 +657,7 @@ def restore(directory, home, codex_home=None, claude_home=None, projects=(), cla
                 or journal.get('phase') not in ('prepared', 'complete', 'restored') or not isinstance(journal.get('files'), list)):
             raise ValueError('Invalid restore journal')
         changes = []
-        allowed = targets(home, codex_home, claude_home, projects, claude_projects)
+        allowed = targets(home, codex_home, claude_home, projects, claude_projects, codex_projects)
         for index, entry in enumerate(journal['files']):
             path = permitted_target(Path(entry['path']), home, allowed)
             if entry['backup'] != str(index) + '.bin':
@@ -406,13 +683,13 @@ def restore(directory, home, codex_home=None, claude_home=None, projects=(), cla
     return {'restored': str(directory)}
 
 
-def install(home, action, codex_home=None, claude_home=None, projects=(), legacy_hashes=(), native_review_confirmed=False, claude_projects=()):
+def install(home, action, codex_home=None, claude_home=None, projects=(), legacy_hashes=(), native_review_confirmed=False, claude_projects=(), codex_projects=()):
     if action not in ('install', 'update', 'remove'):
         raise ValueError('Invalid installation action')
     home = safe_path(home)
     homes = {a: safe_path(p) for a, p in [('codex', codex_home), ('claude', claude_home)] if p is not None}
-    if not homes and not claude_projects:
-        raise ValueError('Supply at least one explicit agent home or Claude project')
+    if not homes and not claude_projects and not codex_projects:
+        raise ValueError('Supply at least one explicit agent home or Claude/Codex project')
     roots = list(dict.fromkeys(local_root(p, action) for p in claude_projects))
     with locked(home):
         state_file = home / 'installation.json'
@@ -479,6 +756,39 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
             state['claudeProjects'] = local
         else:
             state.pop('claudeProjects', None)
+        documents = state.get('guidance', {})
+        if not isinstance(documents, dict):
+            raise ValueError('Invalid installation manifest')
+        guided = [('claude', root) for root in roots]
+        for value in dict.fromkeys(codex_projects):
+            root = safe_path(value).resolve()
+            if action != 'remove' or root.exists():
+                if project_root(root) != root:
+                    raise ValueError('Codex guidance requires the exact Git/worktree root: ' + str(root))
+            if action != 'remove' and 'codex' not in state['agents']:
+                raise ValueError('Install the Codex user hook before Codex project guidance')
+            guided.append(('codex', root))
+        affected = []
+        for agent, root in guided:
+            path = safe_path(root / DOCUMENTS[agent])
+            if not root.exists():
+                documents.pop(str(path), None)
+                continue
+            config = root / '.dune-hook.json'
+            desired = guidance_block(root) if action != 'remove' and (config.exists() or config.is_symlink()) else None
+            before, after, entry = plan_guidance(path, desired, documents.get(str(path)))
+            expected_bytes[path] = before
+            if after != before:
+                changes.append((path, after))
+            if entry:
+                documents[str(path)] = entry
+                affected.append((agent, root))
+            else:
+                documents.pop(str(path), None)
+        if documents:
+            state['guidance'] = documents
+        else:
+            state.pop('guidance', None)
         wanted, matched = set(legacy_hashes), set()
         if projects and (not native_review_confirmed or 'codex' not in original['agents']):
             raise ValueError('Install first, review native /hooks, then explicitly confirm native review before migration')
@@ -506,6 +816,10 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
         if state != original:
             changes.append((state_file, encode(state)))
         result = transaction(home, changes, expected_bytes)
+    pending = [{'agent': agent, 'root': str(root), 'approval': status} for agent, root in affected
+               for status in [governance(home, root, agent)['approval']] if status != 'current']
+    if pending:
+        result['approvalRequired'] = pending
     return {**result, 'action': action, 'trustReviewRequired': action != 'remove',
             'ownership': 'global checker never yields to legacy declarations'}
 
@@ -517,7 +831,9 @@ def registered(home):
             or not isinstance(state.get('claudeProjects', {}), dict)):
         raise ValueError('Invalid installation manifest')
     homes = {agent: safe_path(entry['path']).parent for agent, entry in state['agents'].items() if agent in AGENTS}
-    return homes.get('codex'), homes.get('claude'), [Path(root) for root in state.get('claudeProjects', {})]
+    codex_projects = [Path(p).parent for p in state.get('guidance', {}) if Path(p).name == DOCUMENTS['codex']]
+    return (homes.get('codex'), homes.get('claude'), [Path(root) for root in state.get('claudeProjects', {})],
+            codex_projects)
 
 
 def governance(home, root, agent):
@@ -536,6 +852,21 @@ def governance(home, root, agent):
         return {'adapter': 'invalid', 'approval': 'unavailable', 'error': str(error)}
 
 
+def guidance_state(path, entry):
+    try:
+        text = (snapshot(path) or b'').decode('utf-8')
+        span = find_block(text)
+        if not span:
+            return 'missing'
+        current = block_sha(text[span[0]:span[1]])
+        config = path.parent / '.dune-hook.json'
+        if config.exists() and current == block_sha(guidance_block(path.parent)):
+            return 'current'
+        return 'outdated' if current == entry['sha'] else 'modified'
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return 'invalid: ' + str(error)
+
+
 def diagnose(home, codex_home=None, claude_home=None, project=None, claude_projects=()):
     state = read_json(home / 'installation.json', {'agents': {}})
     if not isinstance(state, dict) or not isinstance(state.get('agents'), dict):
@@ -546,7 +877,7 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
               'acceptance': 'incomplete until native lifecycle observed'}
     overview = codex_home is None and claude_home is None and project is None and not claude_projects
     if overview:
-        codex_home, claude_home, claude_projects = registered(home)
+        codex_home, claude_home, claude_projects, _ = registered(home)
         result['home'] = str(home)
         result['currentCoreSha256'] = digest(Path(__file__).read_bytes())
 
@@ -585,6 +916,8 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
     if local:
         result['registeredClaudeProjects'] = sorted(local)
     if overview:
+        result['guidance'] = {path: guidance_state(Path(path), entry)
+                              for path, entry in sorted(state.get('guidance', {}).items())}
         approvals = read_json(home / 'approvals.json', {})
         if not isinstance(approvals, dict):
             raise ValueError('Invalid approvals database')
@@ -611,7 +944,7 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', action='version', version=VERSION)
-    parser.add_argument('action', choices=['run', 'install', 'update', 'remove', 'restore', 'approve', 'diagnose'])
+    parser.add_argument('action', choices=['run', 'install', 'update', 'remove', 'restore', 'approve', 'diagnose', 'record'])
     parser.add_argument('--home', type=Path, required=True, help='Explicit common Dune user state')
     parser.add_argument('--codex-home', type=Path)
     parser.add_argument('--claude-home', type=Path)
@@ -619,6 +952,8 @@ def main(argv=None):
     parser.add_argument('--project', type=Path, action='append', default=[])
     parser.add_argument('--claude-project', type=Path, action='append', default=[],
                         help='Checkout/worktree root for .claude/settings.local.json scope')
+    parser.add_argument('--codex-project', type=Path, action='append', default=[],
+                        help='Checkout root that receives the AGENTS.md governance block')
     parser.add_argument('--registered', action='store_true',
                         help='update: every scope already recorded in this Dune home')
     parser.add_argument('--legacy-handler-sha', action='append', default=[])
@@ -640,15 +975,24 @@ def main(argv=None):
             response = dispatch(strict_json(sys.stdin.read()), home, args.agent, codex_home)
         elif args.action in ('install', 'update', 'remove'):
             if args.registered:
-                if args.action != 'update' or codex_home or claude_home or args.project or args.claude_project:
+                if (args.action != 'update' or codex_home or claude_home or args.project or args.claude_project
+                        or args.codex_project):
                     raise ValueError('--registered applies only to update, without other targets')
-                codex_home, claude_home, args.claude_project = registered(home)
+                codex_home, claude_home, args.claude_project, args.codex_project = registered(home)
             response = install(home, args.action, codex_home, claude_home, args.project, args.legacy_handler_sha, args.native_review_confirmed,
-                               args.claude_project)
+                               args.claude_project, args.codex_project)
         elif args.action == 'restore':
             if not args.backup:
                 raise ValueError('--backup is required')
-            response = restore(args.backup, home, codex_home, claude_home, args.project, args.claude_project)
+            response = restore(args.backup, home, codex_home, claude_home, args.project, args.claude_project,
+                               args.codex_project)
+        elif args.action == 'record':
+            if len(args.project) != 1:
+                raise ValueError('record requires exactly one --project')
+            response = record_evidence(home, args.project[0], args.agent)
+            if any(response['recorded'].values()):
+                print(json.dumps(response, ensure_ascii=False))
+                return 1
         elif args.action == 'approve':
             if len(args.project) != 1:
                 raise ValueError('approve requires exactly one --project')

@@ -39,6 +39,11 @@ MUTATIONS = [
     ('local-scope-ignored', '        if ignored.returncode:',
      '        if False:  # intentionally disable uncommitted-settings guard',
      'test_local_scope.LocalScope.test_unignored_tracked_nested_and_non_git_roots_rejected_without_writes'),
+    ('stale-evidence', '        elif differing:', '        elif False:  # intentionally accept stale evidence',
+     'test_universal.Rules.test_evidence_must_be_complete_successful_and_current'),
+    ('guidance-edit', "        if current not in ((record or {}).get('sha'), wanted):",
+     '        if False:  # intentionally overwrite edited guidance',
+     'test_universal.Guidance.test_edited_block_refused_and_install_rolls_back'),
 ]
 
 

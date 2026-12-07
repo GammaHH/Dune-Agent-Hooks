@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "rules": {
+    "comments": {"include": ["src/*"]},
+    "evidence": [{"record": "acceptance.json", "covers": ["src/*", "tests/*"],
+                  "command": ["python", "-m", "unittest", "discover", "-s", "tests"]}]
+  }
+}

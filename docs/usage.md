@@ -147,6 +147,40 @@ checker and writes nothing; native `/hooks` trust remains outside its view.
 worktree makes it refuse the whole update until `remove` drops that record.
 Approval is never automated: review the files, then `approve` each root.
 
+## Built-in rules (no project checker needed)
+
+`schemaVersion` stays 1. Add `rules`; `checker` then becomes optional, and when
+both exist their violations are reported together. See `examples/rules.json`.
+
+| Rule | Configuration | Violation |
+| --- | --- | --- |
+| `comments` | `include`/`exclude` patterns | New comment or Python docstring on a line changed against `HEAD`, or in an untracked file. Python, Java and Go only |
+| `sha256` | `{"file": "<full sha256>"}` | Pinned file changed or missing (raw bytes, so line-ending conversion counts) |
+| `evidence` | `record`, `covers`, `command` | Record missing, incomplete, failed, or not matching the current covered files |
+
+Patterns are `fnmatch` on `/`-separated project paths; `*` also crosses `/`.
+Passing stops print `{}`. Violations are one line each (first 20 comment/hash
+findings), with the usual single continuation. Approve a rules-only adapter
+with `--adapter-sha` and no `--checker-sha`.
+
+`record --home $DuneHome --agent claude --project $Project` runs the approved
+evidence commands and writes `{completed, exitCode, files}`. Keep records
+Git-ignored. This proves consistency, not authenticity: anyone who can write the
+project can write a record. Comments committed before the stop are not seen.
+
+## Agent guidance block
+
+With an adapter present, `install`/`update --claude-project` writes a short
+marked block into `CLAUDE.md`; `--codex-project` (repeatable, needs the Codex
+user hook) writes it into `AGENTS.md`. The text is generated from
+`.dune-hook.json`. Other content is preserved; `remove` takes the block out and
+`restore` needs the same project flags. An edited block is refused, and
+`diagnose --home` reports each as `current`, `outdated`, `modified` or `missing`.
+
+If the document is listed in `guidance`, or the adapter changed, the result
+lists `approvalRequired`. Review and `approve` again; Dune never does it for you.
+Removing a user hook does not remove project blocks: pass the project flags.
+
 ## Selective legacy migration
 
 Global execution never yields to a legacy declaration. Unknown legacy handlers
