@@ -327,13 +327,35 @@ def handler(core, home, codex_home, agent):
     return {'type': 'command', 'command': sys.executable, 'args': args, 'timeout': 60, 'onFailure': 'block'}
 
 
-def targets(home, codex_home=None, claude_home=None, projects=()):
+def local_settings(root):
+    return safe_path(Path(root) / '.claude/settings.local.json')
+
+
+def local_root(project, action):
+    """Exact checkout/worktree root for a per-machine Claude registration."""
+    root = safe_path(project).resolve()
+    if action == 'remove' and not root.exists():
+        return root
+    if project_root(root) != root:
+        raise ValueError('Local scope requires the exact Git/worktree root: ' + str(root))
+    if action != 'remove':
+        # Tracked files report as not ignored; machine-absolute paths must stay uncommitted.
+        ignored = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', str(root), 'check-ignore', '-q',
+                                  '.claude/settings.local.json'], capture_output=True, timeout=5)
+        if ignored.returncode:
+            raise ValueError('.claude/settings.local.json must be untracked and Git-ignored: ' + str(root))
+    return root
+
+
+def targets(home, codex_home=None, claude_home=None, projects=(), claude_projects=()):
     result = {safe_path(home / 'installation.json'), safe_path(home / 'approvals.json')}
     for path, name in ((codex_home, 'hooks.json'), (claude_home, 'settings.json')):
         if path is not None:
             result.add(safe_path(path / name))
     for project in projects:
         result.add(safe_path(Path(project) / '.codex/hooks.json'))
+    for project in claude_projects:
+        result.add(local_settings(Path(project).resolve()))
     return result
 
 
@@ -347,7 +369,7 @@ def permitted_target(path, home, allowed):
     return path
 
 
-def restore(directory, home, codex_home=None, claude_home=None, projects=()):
+def restore(directory, home, codex_home=None, claude_home=None, projects=(), claude_projects=()):
     home = safe_path(home)
     directory = safe_path(directory)
     if directory.parent != home / 'backups':
@@ -358,7 +380,7 @@ def restore(directory, home, codex_home=None, claude_home=None, projects=()):
                 or journal.get('phase') not in ('prepared', 'complete', 'restored') or not isinstance(journal.get('files'), list)):
             raise ValueError('Invalid restore journal')
         changes = []
-        allowed = targets(home, codex_home, claude_home, projects)
+        allowed = targets(home, codex_home, claude_home, projects, claude_projects)
         for index, entry in enumerate(journal['files']):
             path = permitted_target(Path(entry['path']), home, allowed)
             if entry['backup'] != str(index) + '.bin':
@@ -384,13 +406,14 @@ def restore(directory, home, codex_home=None, claude_home=None, projects=()):
     return {'restored': str(directory)}
 
 
-def install(home, action, codex_home=None, claude_home=None, projects=(), legacy_hashes=(), native_review_confirmed=False):
+def install(home, action, codex_home=None, claude_home=None, projects=(), legacy_hashes=(), native_review_confirmed=False, claude_projects=()):
     if action not in ('install', 'update', 'remove'):
         raise ValueError('Invalid installation action')
     home = safe_path(home)
     homes = {a: safe_path(p) for a, p in [('codex', codex_home), ('claude', claude_home)] if p is not None}
-    if not homes:
-        raise ValueError('Supply at least one explicit agent home')
+    if not homes and not claude_projects:
+        raise ValueError('Supply at least one explicit agent home or Claude project')
+    roots = list(dict.fromkeys(local_root(p, action) for p in claude_projects))
     with locked(home):
         state_file = home / 'installation.json'
         expected_bytes = {state_file: snapshot(state_file)}
@@ -398,6 +421,9 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
         if not isinstance(state, dict) or state.get('schemaVersion') != 1 or not isinstance(state.get('agents'), dict):
             raise ValueError('Invalid installation manifest')
         original = copy.deepcopy(state)
+        local = state.get('claudeProjects', {})
+        if not isinstance(local, dict):
+            raise ValueError('Invalid installation manifest')
         changes = []
         content = Path(__file__).read_bytes()
         core = home / 'releases' / digest(content) / 'core.py'
@@ -411,13 +437,20 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
             if (codex_home is None or not previous_codex
                     or previous_codex['handler'] != handler(core, home, homes.get('codex'), 'codex')):
                 raise ValueError('Update and re-review global definitions before a separate legacy migration')
-        for agent, agent_home in homes.items():
-            path = agent_home / ('hooks.json' if agent == 'codex' else 'settings.json')
+        scopes = [(agent, agent_home / ('hooks.json' if agent == 'codex' else 'settings.json'), state['agents'], agent)
+                  for agent, agent_home in homes.items()]
+        scopes += [('claude', local_settings(root), local, str(root)) for root in roots]
+        if len({path for _, path, _, _ in scopes}) != len(scopes):
+            raise ValueError('Duplicate registration targets')
+        for agent, path, store, key in scopes:
             expected_bytes[path] = snapshot(path)
             config = settings(read_json(path, {}))
             if projects and agent == 'codex' and config.get('disableAllHooks'):
                 raise ValueError('Global hooks are disabled; legacy migration refused')
-            previous = state['agents'].get(agent)
+            previous = store.get(key)
+            if action == 'remove' and store is local and not Path(key).exists():
+                store.pop(key, None)  # Deleted worktree: only the manifest entry remains.
+                continue
             if previous:
                 if previous['path'] != str(path):
                     raise ValueError('Agent home differs from installation manifest')
@@ -431,7 +464,7 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
                             raise ValueError('Owned hook group modified; explicit review required')
                 config = remove_handlers(config, lambda h: h == previous['handler'])
             if action == 'remove':
-                state['agents'].pop(agent, None)
+                store.pop(key, None)
             else:
                 new_handler = handler(core, home, homes.get('codex'), agent)
                 if previous is None and any(h == new_handler for e in EVENTS
@@ -439,9 +472,13 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
                     raise ValueError('Unowned identical Dune definition; restore the manifest or review manually')
                 for event in EVENTS:
                     config.setdefault('hooks', {}).setdefault(event, []).append({'hooks': [new_handler]})
-                state['agents'][agent] = {'path': str(path), 'handler': new_handler, 'core': str(core)}
+                store[key] = {'path': str(path), 'handler': new_handler, 'core': str(core)}
             if previous or action != 'remove':
                 changes.append((path, encode(config)))
+        if local:
+            state['claudeProjects'] = local
+        else:
+            state.pop('claudeProjects', None)
         wanted, matched = set(legacy_hashes), set()
         if projects and (not native_review_confirmed or 'codex' not in original['agents']):
             raise ValueError('Install first, review native /hooks, then explicitly confirm native review before migration')
@@ -473,7 +510,7 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
             'ownership': 'global checker never yields to legacy declarations'}
 
 
-def diagnose(home, codex_home=None, claude_home=None, project=None):
+def diagnose(home, codex_home=None, claude_home=None, project=None, claude_projects=()):
     state = read_json(home / 'installation.json', {'agents': {}})
     if not isinstance(state, dict) or not isinstance(state.get('agents'), dict):
         raise ValueError('Invalid installation manifest')
@@ -481,18 +518,28 @@ def diagnose(home, codex_home=None, claude_home=None, project=None):
               'nativeTrust': 'Inspect native /hooks; Dune cannot attest native enabled/trusted status.',
               'ownership': 'global; legacy declarations never suppress validation',
               'acceptance': 'incomplete until native lifecycle observed'}
-    for agent, agent_home in [('codex', codex_home), ('claude', claude_home)]:
-        if agent_home is None:
-            continue
-        config = settings(read_json(agent_home / ('hooks.json' if agent == 'codex' else 'settings.json'), {}))
-        installed = state.get('agents', {}).get(agent)
+    def inspect(path, installed):
+        config = settings(read_json(path, {}))
         counts = {event: sum(h == installed['handler'] for g in config.get('hooks', {}).get(event, []) for h in g['hooks'])
                   if installed else 0 for event in EVENTS}
         core_ok = bool(installed and Path(installed['core']).is_file()
                        and digest(Path(installed['core']).read_bytes()) == Path(installed['core']).parent.name)
-        result['agents'][agent] = {'registrations': counts, 'coreHashValid': core_ok,
-                                  'disableAllHooks': config.get('disableAllHooks', False),
-                                  'definitionsIntact': core_ok and all(n == 1 for n in counts.values())}
+        return {'registrations': counts, 'coreHashValid': core_ok,
+                'disableAllHooks': config.get('disableAllHooks', False),
+                'definitionsIntact': core_ok and all(n == 1 for n in counts.values())}
+
+    for agent, agent_home in [('codex', codex_home), ('claude', claude_home)]:
+        if agent_home is not None:
+            path = agent_home / ('hooks.json' if agent == 'codex' else 'settings.json')
+            result['agents'][agent] = inspect(path, state.get('agents', {}).get(agent))
+    local = state.get('claudeProjects', {})
+    if not isinstance(local, dict):
+        raise ValueError('Invalid installation manifest')
+    for value in claude_projects:
+        root = safe_path(value).resolve()
+        result.setdefault('claudeProjects', {})[str(root)] = inspect(local_settings(root), local.get(str(root)))
+    if local:
+        result['registeredClaudeProjects'] = sorted(local)
     if project is not None:
         root = project_root(project)
         if root is None:
@@ -515,6 +562,8 @@ def main(argv=None):
     parser.add_argument('--claude-home', type=Path)
     parser.add_argument('--agent', choices=AGENTS, default='codex')
     parser.add_argument('--project', type=Path, action='append', default=[])
+    parser.add_argument('--claude-project', type=Path, action='append', default=[],
+                        help='Checkout/worktree root for .claude/settings.local.json scope')
     parser.add_argument('--legacy-handler-sha', action='append', default=[])
     parser.add_argument('--native-review-confirmed', action='store_true')
     parser.add_argument('--backup', type=Path)
@@ -533,11 +582,12 @@ def main(argv=None):
                 raise ValueError('--codex-home is required for Codex project trust')
             response = dispatch(strict_json(sys.stdin.read()), home, args.agent, codex_home)
         elif args.action in ('install', 'update', 'remove'):
-            response = install(home, args.action, codex_home, claude_home, args.project, args.legacy_handler_sha, args.native_review_confirmed)
+            response = install(home, args.action, codex_home, claude_home, args.project, args.legacy_handler_sha, args.native_review_confirmed,
+                               args.claude_project)
         elif args.action == 'restore':
             if not args.backup:
                 raise ValueError('--backup is required')
-            response = restore(args.backup, home, codex_home, claude_home, args.project)
+            response = restore(args.backup, home, codex_home, claude_home, args.project, args.claude_project)
         elif args.action == 'approve':
             if len(args.project) != 1:
                 raise ValueError('approve requires exactly one --project')
@@ -545,7 +595,7 @@ def main(argv=None):
         else:
             if len(args.project) > 1:
                 raise ValueError('diagnose accepts at most one --project')
-            response = diagnose(home, codex_home, claude_home, next(iter(args.project), None))
+            response = diagnose(home, codex_home, claude_home, next(iter(args.project), None), args.claude_project)
     except KeyboardInterrupt:
         response = incomplete('Dune manually interrupted')
         if args.action != 'run':

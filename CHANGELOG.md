@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased - Claude project-local scope
+
+- Add `--claude-project`: per-machine `.claude/settings.local.json` registration
+  for multiple projects and worktrees from one Dune home, refusing tracked or
+  unignored files. Core hash changes; update and re-review existing installs.
+
 ## Unreleased - governance diagnostics
 
 - Add one read-only standalone byte-integrity checker with external unapproved
