@@ -36,6 +36,9 @@ MUTATIONS = [
     ('lab-native-evidence', "            'definitions': diagnostics['agents'], 'nativeLifecycle': 'unverified',",
      "            'definitions': diagnostics['agents'], 'nativeLifecycle': manifest.get('nativeLifecycle', 'unverified'),",
      'test_native_lab.NativeLab.test_manifest_cannot_claim_native_execution_or_forge_dune_approval'),
+    ('local-scope-ignored', '        if ignored.returncode:',
+     '        if False:  # intentionally disable uncommitted-settings guard',
+     'test_local_scope.LocalScope.test_unignored_tracked_nested_and_non_git_roots_rejected_without_writes'),
 ]
 
 

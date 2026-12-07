@@ -97,6 +97,39 @@ delete old artifacts to make an operation appear fresh. Filesystem crash
 durability depends on the OS/filesystem; this is recoverable multi-file updating,
 not a filesystem-wide atomic transaction.
 
+## Claude project-local scope, multiple projects and worktrees
+
+`--claude-project` (repeatable) registers the hook in that root's
+`.claude/settings.local.json`, the per-machine file, instead of a user home. One
+Dune home tracks any number of projects and worktrees, alone or alongside
+`--codex-home`/`--claude-home`.
+
+```powershell
+python -X utf8 $Core install  --home $DuneHome --claude-project $Project --claude-project $Worktree
+python -X utf8 $Core diagnose --home $DuneHome --claude-project $Project --claude-project $Worktree
+python -X utf8 $Core update   --home $DuneHome --claude-project $Project --claude-project $Worktree
+python -X utf8 $Core remove   --home $DuneHome --claude-project $Worktree
+```
+
+- Each value must be the exact Git or worktree root, and Git must ignore its
+  `.claude/settings.local.json`. Tracked or unignored files are refused; the
+  installer never edits ignore rules.
+- Only the listed roots change. `diagnose` lists every registered root under
+  `registeredClaudeProjects`; pass those to `update`. `restore` needs every root
+  that the backup touched.
+- Where Claude Code reads the file depends on how a worktree session starts:
+  desktop app worktree sessions read the main checkout, while a Windows CLI
+  session reads the directory it starts in (see the Claude Code worktrees and
+  settings documentation). Register the main checkout and each worktree you
+  start sessions in.
+- Approval stays per exact root and follows the hook's `cwd`, so approve every
+  worktree separately.
+- After deleting a worktree, `remove` with its former path drops the record.
+- Native `/hooks` review still applies. A project whose own Stop hooks must keep
+  control has the same conflict as with user scope: Dune's `continue:false`
+  overrides their `block`.
+- Codex has no per-machine project file here; it stays user scope.
+
 ## Selective legacy migration
 
 Global execution never yields to a legacy declaration. Unknown legacy handlers

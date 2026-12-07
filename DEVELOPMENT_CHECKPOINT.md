@@ -517,3 +517,15 @@ Formal support would need the installer to (a) target `settings.local.json` and 
 than one Claude registration per Dune home, since worktrees do not receive untracked local
 files. Until then the `--claude-home` path is a fixture/acceptance technique only. PUB-tool
 deployment waits for its project-owned checker.
+
+## Claude project-local scope (2026-12-07, scheduled session)
+
+`--claude-project` now registers `.claude/settings.local.json` for any number of
+projects/worktrees from one Dune home (`installation.json` key `claudeProjects`),
+superseding the "Project-scoped installation status" gap above. Local regression:
+93 tests pass, 8 negative controls detected
+(`.local/regression-20261207T*/`; the first run's fixture failure, an invalid
+auto-derived branch name from `git worktree add`, is retained). The Core hash
+changed from f9429d18, so earlier native observations apply to the old Core;
+native observation of local-scope registration is not yet done. Legacy Hook
+Compatibility and OB-SF integration remain deferred. Merge is the user's.
