@@ -456,3 +456,24 @@ authenticated. Formal external root approval/deployment, ACLs and GitHub policy
 changes need separate authorization. Native Lifecycle remains waiting for user
 login/trust review as above; Claude Runtime and OB-SF integration remain pending.
 Stop after this increment's acceptance; do not begin another phase automatically.
+
+### Terminal acceptance receipt (owned deferred L0 note)
+
+Governance phase 1 accepted by actual regression/CI evidence at PR #3 head
+`5d88dc69701898dfdf76b036cf9c71a22734b36c`, branch `codex/portable-core`.
+PR remains open: https://github.com/GammaHH/Dune-Agent-Hooks/pull/3 . No merge.
+Run: https://github.com/GammaHH/Dune-Agent-Hooks/actions/runs/47384729955 .
+All four Ubuntu/Windows Python 3.11/3.12 jobs passed **87 tests each**, with
+all 16 new test names confirmed executed, three governance controls detected
+(source unchanged), and all seven existing controls detected/source restored.
+Core SHA-256 in all CI summaries remains f9429d18227f08c3040c96f4d773045f968e3fb758ff83069b9213fd4de8e3bc.
+Exact-SHA results/counts/test names/control summaries only:
+`.local/governance-publication-20261204T1659012991699Z/final-ci-summary.json`.
+Full successful logs were not saved. Earlier failed evidence is retained.
+Polling checks were at least 300 seconds apart, within the original deadline.
+
+This terminal receipt is an owned, uncommitted L0 checkpoint update after the
+accepted substantive head; retain it for the next authorized publication. Do not
+publish another head solely for this receipt. Work is stopped at phase 1; no
+production baseline approval/root deployment, semantic-integrity attestation or
+enforcement is claimed. Native Lifecycle/Claude/OB-SF remain pending as above.
