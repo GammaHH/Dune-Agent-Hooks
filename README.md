@@ -1,6 +1,6 @@
 # Dune Agent Hooks
 
-Private Python 3.11+ package for shared user-level Codex and Claude Code lifecycle
+Python 3.11+ package for shared user-level Codex and Claude Code lifecycle
 hooks. Version **0.1.0**. Migrated from the hash-verified Dune seed; project
 checkers stay in their own repositories. This candidate requires native lifecycle
 validation before deployment. See [development status](DEVELOPMENT_CHECKPOINT.md).
