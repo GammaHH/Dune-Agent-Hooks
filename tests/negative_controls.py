@@ -7,6 +7,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -56,7 +57,30 @@ MUTATIONS = [
     ('deleted-adapter', '        if governed(home, root):\n            return incomplete(',
      '        if False:\n            return incomplete(',
      'test_universal.Release.test_deleted_adapter_is_incomplete_for_every_agent_and_diagnosed'),
+    ('cli-init-overwrite',
+     "    if core.adapter_present(root):\n        raise ValueError('A Dune adapter already exists in this project; init never overwrites it')",
+     "    if False:\n        raise ValueError('intentionally overwrite')",
+     'test_dune_cli.Init.test_existing_adapter_is_never_overwritten_and_wrong_confirmation_writes_nothing'),
+    ('cli-circular-pin', "            if name in MANAGED:\n                raise ValueError(f'Pinning",
+     "            if False:\n                raise ValueError(f'Pinning",
+     'test_dune_cli.Init.test_managed_and_circular_files_are_never_pinned'),
+    ('cli-approve-confirmation', "    if ask('Type \"approve\" to approve: ').strip() != 'approve':",
+     "    if False:", 'test_dune_cli.Approval.test_no_terminal_or_wrong_answer_never_approves'),
+    ('cli-approve-terminal', "    if not tty:\n        raise ValueError('Approval needs",
+     "    if False:\n        raise ValueError('Approval needs",
+     'test_dune_cli.Approval.test_no_terminal_or_wrong_answer_never_approves'),
+    ('cli-implicit-agent', "    if not args.agent:\n", "    if False:\n",
+     'test_dune_cli.Scope.test_scope_must_be_explicit_and_never_registers_both_agents'),
+    ('cli-crlf-diagnosis', "    if pinned in (core.digest(unix), core.digest(unix.replace(b'\\n', b'\\r\\n'))):",
+     "    if False:", 'test_dune_cli.CrossMachine.test_crlf_changed_and_missing_pins_are_distinguished'),
+    ('cli-shallow-history', "    if 'comments' in rules and not core.has_commit(root, rules['comments']['base']):",
+     "    if False:", 'test_dune_cli.CrossMachine.test_shallow_history_is_diagnosed_and_blocks_approval'),
 ]
+if os.name == 'nt':
+    MUTATIONS.append(('evidence-command-resolution',
+                      "        argv = [shutil.which(entry['command'][0]) or entry['command'][0], *entry['command'][1:]]",
+                      "        argv = entry['command']",
+                      'test_dune_cli.Entrypoints.test_evidence_command_resolves_like_a_shell_would'))
 
 
 def main():
@@ -74,7 +98,8 @@ def main():
             shutil.copytree(ROOT / directory, isolated / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         for name, old, new, test in MUTATIONS:
-            source = isolated / ('tools/native_acceptance_lab.py' if name.startswith('lab-') else 'src/dune_hooks/core.py')
+            source = isolated / ('tools/native_acceptance_lab.py' if name.startswith('lab-')
+                                 else 'src/dune_hooks/cli.py' if name.startswith('cli-') else 'src/dune_hooks/core.py')
             original = source.read_bytes()
             text = original.decode('utf-8-sig')
             expected = 2 if name == 'rollback-integrity' else 1

@@ -12,6 +12,7 @@ dependencies = []
 
 [project.scripts]
 dune-hooks = "dune_hooks.core:main"
+dune = "dune_hooks.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

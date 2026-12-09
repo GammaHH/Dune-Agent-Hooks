@@ -13,6 +13,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -445,7 +446,8 @@ def record_evidence(home, project, agent):
     results = {}
     for entry in entries:
         before = covered(root, entry)
-        code = subprocess.run(entry['command'], cwd=root, stdout=sys.stderr, timeout=3600).returncode
+        argv = [shutil.which(entry['command'][0]) or entry['command'][0], *entry['command'][1:]]
+        code = subprocess.run(argv, cwd=root, stdout=sys.stderr, timeout=3600).returncode
         unchanged = covered(root, entry) == before and adapter(root)[3] == proof
         atomic_bytes(writable_record(root, entry['record']), encode(
             {'completed': unchanged, 'exitCode': code, 'adapterSha256': proof['.dune-hook.json'],

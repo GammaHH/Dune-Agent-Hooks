@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased - `dune` CLI and project initialization
+
+- Add the `dune` command (`dune_hooks.cli`, `tools/Install-Dune.ps1`): default home
+  `~/.dune-hooks`, automatic Git/worktree root, explicit `--agent` plus `--global` or
+  `--project` for install/update/remove/restore, `update --all`, `diagnose --all`.
+  `dune-hooks` is unchanged.
+- `dune init` drafts comments/sha256/evidence rules deterministically, previews first,
+  never overwrites an adapter, discloses unsupported languages and leaves unreliable
+  rules pending. `dune approve` shows hashes, rules and commands and needs a typed
+  confirmation on a terminal.
+- `dune diagnose` adds a deployment section: missing Git history, CRLF-only pin
+  mismatches, missing executables/`node_modules`, stale evidence, next commands.
+- Core change: evidence commands resolve through `PATH` lookup (`npm` -> `npm.cmd`
+  on Windows). Core hash changes; update and re-review existing installs.
+
 ## Unreleased - built-in rules and agent guidance
 
 - Add optional `rules` (`comments`, `sha256`, `evidence`) to schema 1 adapters,
