@@ -136,8 +136,11 @@ def evidence_rule(root, names):
         return None, ['evidence: no source files to cover; not enabled']
 
     def add(record, command):
-        if len(entries) < ENTRY_CAP and all(e['command'] != command for e in entries):
-            entries.append({'record': f'{RECORDS}/{record}.json', 'covers': covers, 'command': command})
+        if all(e['command'] != command for e in entries):
+            if len(entries) < ENTRY_CAP:
+                entries.append({'record': f'{RECORDS}/{record}.json', 'covers': covers, 'command': command})
+            else:
+                pending.append(f"evidence: more than {ENTRY_CAP} commands; not proposed: {' '.join(command)}")
 
     py_tests = [n for n in names if re.search(r'(^|/)test_[^/]*\.py$', n)]
     if py_tests:
@@ -154,21 +157,19 @@ def evidence_rule(root, names):
         else:
             pending.append('evidence: Python test runner is ambiguous (' + ', '.join(directories[:3])
                            + '); configure covers/command by hand')
-    package = root / 'package.json'
-    if package.is_file():
+    for package in (n for n in names if basename(n) == 'package.json' and 'node_modules/' not in n):
+        folder = str(PurePosixPath(package).parent)
         try:
-            scripts = json.loads(package.read_text(encoding='utf-8-sig')).get('scripts', {})
-        except (OSError, ValueError, AttributeError):
+            scripts = json.loads(read_text(root, package)).get('scripts', {})
+        except (ValueError, AttributeError):
             scripts = {}
-        if not isinstance(scripts, dict):
-            scripts = {}
+        scripts = scripts if isinstance(scripts, dict) else {}
+        prefix = ['npm'] if folder == '.' else ['npm', '--prefix', folder]
+        slug = 'npm' if folder == '.' else 'npm-' + re.sub(r'\W+', '-', folder)
         if isinstance(scripts.get('test'), str) and 'no test specified' not in scripts['test']:
-            add('npm-test', ['npm', 'test'])
+            add(slug + '-test', prefix + ['test'])
         if isinstance(scripts.get('build'), str):
-            add('npm-build', ['npm', 'run', 'build'])
-    nested = [n for n in names if n.endswith('/package.json') and 'node_modules/' not in n]
-    if nested:
-        pending.append('evidence: nested package.json not auto-configured: ' + ', '.join(nested[:4]))
+            add(slug + '-build', prefix + ['run', 'build'])
     others = []
     for name in names:
         if ACCEPT_NAME.search(name):
@@ -295,21 +296,103 @@ def scope(args, action):
     return (None, None, (), (root,)) if args.agent == 'codex' else (None, None, (root,), ())
 
 
-def cmd_install(args, home, ask, tty):
+def targets(args, home, action):
     if getattr(args, 'all', False):
         if args.agent or args.global_scope or args.project is not None or args.agent_home:
             raise ValueError('--all takes no other target')
-        codex, claude, claude_projects, codex_projects = core.registered(home)
-    else:
-        codex, claude, claude_projects, codex_projects = scope(args, args.command)
-    emit(core.install(home, args.command, codex, claude, (), (), False, claude_projects, codex_projects))
+        return core.registered(home)
+    return scope(args, action)
+
+
+def versions():
+    return {'cli': core.VERSION, 'core': core.VERSION, 'coreSha256': core.digest(Path(core.__file__).read_bytes()),
+            'adapterSchema': core.ADAPTER_SCHEMA, 'ruleContracts': {n: r['contract'] for n, r in core.RULES.items()}}
+
+
+def cmd_install(args, home, ask, tty):
+    codex, claude, claude_projects, codex_projects = targets(args, home, args.command)
+    if getattr(args, 'check', False):
+        emit(update_check(home, codex, claude, claude_projects, codex_projects))
+        return 0
+    result = core.install(home, args.command, codex, claude, (), (), False, claude_projects, codex_projects)
+    if result.get('backup'):
+        if getattr(args, 'all', False):
+            flags = '--all'
+        elif args.global_scope:
+            flags = f'--agent {args.agent} --global' + (f' --agent-home "{args.agent_home}"' if args.agent_home else '')
+        else:
+            flags = f'--agent {args.agent} --project "{(claude_projects or codex_projects)[0]}"'
+        result['rollback'] = f"dune restore {flags} --backup \"{result['backup']}\""
+    emit(result)
     return 0
 
 
 def cmd_restore(args, home, ask, tty):
-    codex, claude, claude_projects, codex_projects = scope(args, 'restore')
+    codex, claude, claude_projects, codex_projects = targets(args, home, 'restore')
     emit(core.restore(args.backup, home, codex, claude, (), claude_projects, codex_projects))
     return 0
+
+
+def cmd_rules(args, home, ask, tty):
+    summary = {'comments': 'no new comments/docstrings relative to an approved base commit',
+               'sha256': 'listed files must match their pinned SHA-256', 'evidence': 'a current, successful local record of an approved command over the covered files'}
+    emit({'versions': versions(), 'rules': {
+        name: {'contract': rule['contract'], 'summary': summary[name],
+               **({'enforced': list(rule['enforced']), 'reportedOnly': list(rule['reported'])} if 'enforced' in rule else {})}
+        for name, rule in core.RULES.items()},
+        'changePolicy': 'A rule contract bump changes the approval proof of adapters that use it: re-approval is required.'})
+    return 0
+
+
+def adapter_compat(root):
+    try:
+        core.adapter(root)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return 'incompatible: ' + str(error)
+    return 'compatible'
+
+
+def approval_reason(home, root, agent, proof):
+    recorded = core.read_json(home / 'approvals.json', {}).get(core.approval_key(root, agent))
+    if recorded is None:
+        return 'missing'
+    if recorded == proof:
+        return 'current'
+    same = {k: v for k, v in recorded.items() if k != 'dune:rule-contracts'} == \
+           {k: v for k, v in proof.items() if k != 'dune:rule-contracts'}
+    return 'stale: rule contract changed' if same else 'stale: adapter, checker or guidance changed'
+
+
+def update_check(home, codex, claude, claude_projects, codex_projects):
+    """Read-only preview: nothing is written, locked or approved."""
+    state = core.read_json(home / 'installation.json', {'agents': {}})
+    current = core.digest(Path(core.__file__).read_bytes())
+    scopes = []
+    for agent, entry in sorted(state.get('agents', {}).items()):
+        if (agent == 'codex' and codex) or (agent == 'claude' and claude):
+            scopes.append({'scope': 'global ' + agent, 'installedCore': Path(entry['core']).parent.name})
+    for root in claude_projects:
+        entry = state.get('claudeProjects', {}).get(str(Path(root)))
+        scopes.append({'scope': f'claude project {root}', 'installedCore': Path(entry['core']).parent.name if entry else None})
+    for root in codex_projects:
+        scopes.append({'scope': f'codex guidance {root}', 'installedCore': None})
+    for item in scopes:
+        item['updateAvailable'] = item['installedCore'] is not None and item['installedCore'] != current
+    roots = {Path(r) for r in claude_projects} | {Path(r) for r in codex_projects}
+    roots |= {Path(k.partition(':')[2]) for k in core.read_json(home / 'approvals.json', {})}
+    projects = []
+    for root in sorted(roots):
+        if not root.is_dir() or core.project_root(root) != root or not core.adapter_present(root):
+            continue
+        compat = adapter_compat(root)
+        item = {'root': str(root), 'adapter': compat}
+        if compat == 'compatible':
+            proof = core.adapter(root)[3]
+            item['approval'] = {a: approval_reason(home, root, a, proof) for a in core.AGENTS}
+            item['reapprovalRequired'] = [a for a, s in item['approval'].items() if s.startswith('stale')]
+        projects.append(item)
+    return {'versions': versions(), 'availableCore': current, 'scopes': scopes, 'projects': projects,
+            'nativeReviewRequired': any(s['updateAvailable'] for s in scopes), 'writes': 'none (read-only preview)'}
 
 
 def describe(root, agent, home):
@@ -318,6 +401,8 @@ def describe(root, agent, home):
     lines = [f'Approve {agent} hook execution for {root}',
              f'status now: {core.governance(home, root, agent)["approval"]}', 'files covered by this approval:']
     lines += [f'  {name}  sha256 {sha}' for name, sha in proof.items()]
+    contracts = {n: core.RULES[n]['contract'] for n in config.get('rules', {})}
+    lines.append(f'rule contracts: {contracts or "none"}')
     lines.append(f'checker: {checker.name if checker else "none (built-in rules only)"}; timeout {timeout}s')
     rules = config.get('rules', {})
     if 'comments' in rules:
@@ -345,7 +430,7 @@ def cmd_approve(args, home, ask, tty):
         print('Not approved.')
         return 1
     emit(core.approve(home, root, args.agent, proof['.dune-hook.json'],
-                      core.digest(checker.read_bytes()) if checker else None))
+                      core.digest(checker.read_bytes()) if checker else None, expected=proof))
     return 0
 
 
@@ -382,6 +467,12 @@ def pin_problem(root, name, pinned):
     return 'changed'
 
 
+def npm_folder(root, command):
+    if command[0] not in ('npm', 'npx', 'node'):
+        return None
+    return (root / command[command.index('--prefix') + 1]) if '--prefix' in command[:-1] else root
+
+
 def deployment(home, root):
     """Read-only cross-machine view: governance baseline, local trust and missing prerequisites."""
     state = core.read_json(home / 'installation.json', {'agents': {}})
@@ -412,11 +503,15 @@ def deployment(home, root):
             issues.append(f'{name}: sha256 {problem}; restore it (changing the pin needs re-approval)')
     entries = rules.get('evidence', [])
     for entry in entries:
-        if shutil.which(entry['command'][0]) is None:
-            issues.append(f"dependency missing: `{entry['command'][0]}` is not on PATH (needed by {entry['record']})")
-    if entries and (root / 'package.json').is_file() and not (root / 'node_modules').is_dir() \
-            and any(e['command'][0] in ('npm', 'npx', 'node') for e in entries):
-        issues.append('dependency missing: node_modules is absent; install the project dependencies (e.g. npm ci)')
+        program = entry['command'][0]
+        if core.find_program(root, program) is None:
+            where = 'under the project' if '/' in program or '\\' in program else 'on PATH'
+            issues.append(f"dependency missing: `{program}` is not found {where} (needed by {entry['record']})")
+        folder = npm_folder(root, entry['command'])
+        if folder and (folder / 'package.json').is_file() and not (folder / 'node_modules').is_dir():
+            relative = folder.relative_to(root).as_posix()
+            issues.append(f"dependency missing: {'' if relative == '.' else relative + '/'}node_modules is absent; "
+                          'install the project dependencies (e.g. npm ci)')
     if entries:
         issues += core.check_evidence(root, entries)
     for agent in active:
@@ -437,6 +532,7 @@ def cmd_diagnose(args, home, ask, tty):
         result = core.diagnose(home, codex, claude, root, local)
         result['deployment'] = deployment(home, root)
     result['cli'] = path_report()
+    result['versions'] = versions()
     emit(result)
     return 0
 
@@ -465,8 +561,11 @@ def parser():
         item = sub.add_parser(name, parents=[common, where])
         if name == 'update':
             item.add_argument('--all', action='store_true', help='every scope recorded in this Dune home')
+            item.add_argument('--check', action='store_true', help='read-only preview of the update')
     restore = sub.add_parser('restore', parents=[common, where], help='roll back one backup')
     restore.add_argument('--backup', type=Path, required=True)
+    restore.add_argument('--all', action='store_true', help='the scopes recorded in this Dune home (batch update)')
+    sub.add_parser('rules', parents=[common], help='built-in rules, supported scope and contract versions')
     for name in ('approve', 'record'):
         item = sub.add_parser(name, parents=[common, current])
         item.add_argument('--agent', choices=core.AGENTS, required=True)
@@ -477,7 +576,7 @@ def parser():
 
 
 COMMANDS = {'init': cmd_init, 'install': cmd_install, 'update': cmd_install, 'remove': cmd_install,
-            'restore': cmd_restore, 'approve': cmd_approve, 'record': cmd_record, 'release': cmd_release,
+            'restore': cmd_restore, 'rules': cmd_rules, 'approve': cmd_approve, 'record': cmd_record, 'release': cmd_release,
             'diagnose': cmd_diagnose}
 
 

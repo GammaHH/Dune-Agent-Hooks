@@ -29,6 +29,9 @@ DOCUMENTS = {'claude': 'CLAUDE.md', 'codex': 'AGENTS.md'}
 COMMENTED = ('.py', '.java', '.go')
 UNCHECKED = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx', '.ps1', '.psm1', '.c', '.h', '.cc',
              '.cpp', '.hpp', '.cs', '.rs', '.rb', '.sh', '.kt', '.swift', '.php', '.lua', '.sql', '.bat', '.cmd')
+ADAPTER_SCHEMA = 1
+RULES = {'comments': {'contract': 1, 'enforced': COMMENTED, 'reported': UNCHECKED},
+         'sha256': {'contract': 1}, 'evidence': {'contract': 1}}
 C_TOKENS = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`[^`]*`'
                       r'|(?P<comment>//[^\n]*|/\*.*?\*/)', re.DOTALL)
 
@@ -187,7 +190,7 @@ def strings(value):
 
 
 def validate_rules(rules):
-    if not isinstance(rules, dict) or not rules or set(rules) - {'comments', 'sha256', 'evidence'}:
+    if not isinstance(rules, dict) or not rules or set(rules) - set(RULES):
         raise ValueError('rules must name comments, sha256 and/or evidence')
     if 'comments' in rules:
         value = rules['comments']
@@ -430,6 +433,17 @@ def writable_record(root, name):
     return path
 
 
+def find_program(root, program):
+    """PATH lookup for bare names; names with a separator are relative to the project, never the caller's cwd."""
+    pathlike = '/' in program or '\\' in program
+    return shutil.which(str(root / program) if pathlike else program)
+
+
+def resolve_command(root, command):
+    pathlike = '/' in command[0] or '\\' in command[0]
+    return [find_program(root, command[0]) or (str(root / command[0]) if pathlike else command[0]), *command[1:]]
+
+
 def record_evidence(home, project, agent):
     """Run the approved evidence commands and bind each result to rules, command and bytes."""
     root = project_root(project)
@@ -446,8 +460,8 @@ def record_evidence(home, project, agent):
     results = {}
     for entry in entries:
         before = covered(root, entry)
-        argv = [shutil.which(entry['command'][0]) or entry['command'][0], *entry['command'][1:]]
-        code = subprocess.run(argv, cwd=root, stdout=sys.stderr, timeout=3600).returncode
+        code = subprocess.run(resolve_command(root, entry['command']), cwd=root, stdout=sys.stderr,
+                              timeout=3600).returncode
         unchanged = covered(root, entry) == before and adapter(root)[3] == proof
         atomic_bytes(writable_record(root, entry['record']), encode(
             {'completed': unchanged, 'exitCode': code, 'adapterSha256': proof['.dune-hook.json'],
@@ -529,7 +543,7 @@ def plan_guidance(path, desired, record):
 def adapter(root):
     config_path = project_file(root, '.dune-hook.json')
     config = read_json(config_path)
-    if not isinstance(config, dict) or type(config.get('schemaVersion')) is not int or config['schemaVersion'] != 1:
+    if not isinstance(config, dict) or type(config.get('schemaVersion')) is not int or config['schemaVersion'] != ADAPTER_SCHEMA:
         raise ValueError('Unsupported Dune project adapter schema')
     if set(config) - {'schemaVersion', 'checker', 'timeout', 'guidance', 'rules'}:
         raise ValueError('Unknown Dune adapter fields')
@@ -545,6 +559,9 @@ def adapter(root):
     guidance = [project_file(root, name) for name in names]
     proof = {str(path.relative_to(root)): digest(path.read_bytes())
              for path in [config_path, checker, *guidance] if path is not None}
+    advanced = {name: RULES[name]['contract'] for name in config.get('rules', {}) if RULES[name]['contract'] > 1}
+    if advanced:
+        proof['dune:rule-contracts'] = digest(encode(advanced))
     return checker, timeout, guidance, proof
 
 
@@ -594,11 +611,13 @@ def release(home, project):
     return {**result, 'project': str(root), 'released': released}
 
 
-def approve(home, project, agent, adapter_sha, checker_sha):
+def approve(home, project, agent, adapter_sha, checker_sha, expected=None):
     root = project_root(project)
     if root is None or root != Path(project).resolve():
         raise ValueError('Approval requires the exact Git/worktree root')
     checker, _, _, proof = adapter(root)
+    if expected is not None and proof != expected:
+        raise ValueError('Adapter, checker or guidance changed after the review; nothing approved')
     comments = read_json(root / '.dune-hook.json').get('rules', {}).get('comments')
     if comments and not has_commit(root, comments['base']):
         raise ValueError('rules.comments.base is not a commit in this repository')

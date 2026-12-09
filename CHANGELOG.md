@@ -12,8 +12,15 @@
   confirmation on a terminal.
 - `dune diagnose` adds a deployment section: missing Git history, CRLF-only pin
   mismatches, missing executables/`node_modules`, stale evidence, next commands.
-- Core change: evidence commands resolve through `PATH` lookup (`npm` -> `npm.cmd`
-  on Windows). Core hash changes; update and re-review existing installs.
+- `dune rules`, `dune update --check`, `dune restore --all`, version reporting, and
+  nested `package.json` drafts (`npm --prefix frontend ...`).
+- Core changes (hash changes; update and re-review existing installs): evidence commands
+  resolve through `PATH` (`npm` -> `npm.cmd`) and path-like programs against the project
+  root; `RULES`/`ADAPTER_SCHEMA` registry whose contract numbers above 1 enter the
+  approval proof; `approve(expected=...)` rejects a proof that differs from the review.
+- Tests and negative controls run with `HOME`, `USERPROFILE`, `CODEX_HOME` and
+  `CLAUDE_CONFIG_DIR` pointed at a sandbox. (A mutated control had previously been able
+  to register hooks in the real `~/.claude` through the default agent home.)
 
 ## Unreleased - built-in rules and agent guidance
 

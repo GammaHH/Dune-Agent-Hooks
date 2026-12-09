@@ -27,6 +27,12 @@ class Dune(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix='dune-cli-')
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name).resolve()
+        sandbox = self.directory / 'user profile'
+        environment = patch.dict(os.environ, {'HOME': str(sandbox), 'USERPROFILE': str(sandbox),
+                                              'CODEX_HOME': str(sandbox / '.codex'),
+                                              'CLAUDE_CONFIG_DIR': str(sandbox / '.claude')})
+        environment.start()
+        self.addCleanup(environment.stop)
         self.home = self.directory / 'dune home'
         self.codex = self.directory / 'codex home'
         self.claude = self.directory / 'claude home'
@@ -71,9 +77,9 @@ class Dune(unittest.TestCase):
         self.assertEqual(queue, [], 'unused answers')
         return code, out.getvalue(), err.getvalue()
 
-    def record(self, root, agent='claude', home=None):
+    def record(self, root, agent='claude', home=None, cwd=None):
         result = subprocess.run([sys.executable, '-I', '-c', ENTRY, str(ROOT / 'src'), 'record', '--agent', agent,
-                                 '--project', str(root), '--home', str(home or self.home)],
+                                 '--project', str(root), '--home', str(home or self.home)], cwd=cwd,
                                 capture_output=True, text=True, encoding='utf-8', timeout=120, stdin=subprocess.DEVNULL)
         return result.returncode, result.stdout, result.stderr
 
@@ -206,11 +212,10 @@ class Init(Dune):
         project = self.make_repo(self.directory / 'node', commit=False)
         shutil.rmtree(project / 'tests')
         self.write('package.json', json.dumps({'scripts': {'test': 'echo "Error: no test specified" && exit 1'}}), project)
-        self.write('frontend/package.json', json.dumps({'scripts': {'build': 'vite build'}}), project)
-        self.write('frontend/src/main.js', 'export {}\n', project)
+        self.write('src/main.js', 'export {}\n', project)
         self.commit('node', project)
         out = self.ok('init', '--project', project, '--write')
-        self.assertIn('nested package.json not auto-configured: frontend/package.json', out)
+        self.assertIn('no reliable acceptance command found', out)
         self.assertNotIn('evidence', self.adapter(project)['rules'])
         self.write('package.json', json.dumps({'scripts': {'test': 'vitest run', 'build': 'vite build'}}), project)
         self.commit('scripts', project)
@@ -218,6 +223,33 @@ class Init(Dune):
         self.ok('init', '--project', project, '--write')
         commands = [e['command'] for e in self.adapter(project)['rules']['evidence']]
         self.assertEqual(commands, [['npm', 'test'], ['npm', 'run', 'build']])
+
+    def test_nested_package_json_yields_prefixed_drafts_that_are_never_run(self):
+        project = self.make_repo(self.directory / 'pub', commit=False)
+        self.write('frontend/package.json', json.dumps({'scripts': {'test': 'vitest run', 'build': 'vite build', 'dev': 'x'}}), project)
+        self.write('frontend/src/main.js', 'export {}\n', project)
+        self.write('frontend/node_modules/dep/package.json', '{"scripts": {"test": "x"}}', project)
+        self.write('.gitignore', IGNORE + 'node_modules/\n', project)
+        self.commit('pub', project)
+        out = self.ok('init', '--project', project, '--write')
+        entries = self.adapter(project)['rules']['evidence']
+        self.assertEqual([e['command'] for e in entries],
+                         [['python', '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_*.py'],
+                          ['npm', '--prefix', 'frontend', 'test'], ['npm', '--prefix', 'frontend', 'run', 'build']])
+        self.assertIn('frontend/*', entries[0]['covers'])
+        self.assertIn('npm --prefix frontend run build', out)
+        self.assertFalse((project / 'ran.txt').exists())
+        self.assertFalse((project / '.dune-evidence').exists())
+
+    def test_command_count_boundary_is_disclosed(self):
+        project = self.make_repo(self.directory / 'many', commit=False)
+        for index in range(4):
+            self.write(f'app{index}/package.json', json.dumps({'scripts': {'test': 't', 'build': 'b'}}), project)
+            self.write(f'app{index}/src/a.js', 'export {}\n', project)
+        self.commit('many', project)
+        out = self.ok('init', '--project', project, '--write')
+        self.assertEqual(len(self.adapter(project)['rules']['evidence']), 6)
+        self.assertIn('more than 6 commands; not proposed', out)
 
     def test_ambiguous_python_runner_and_acceptance_scripts(self):
         project = self.make_repo(self.directory / 'ambiguous', commit=False)
@@ -317,6 +349,29 @@ class Approval(Dune):
         self.assertEqual([item for item in found if not item.startswith('.dune-hook.json')], [])
         self.assertEqual(self.record(self.repo, 'codex')[0], 1)
 
+    def test_every_proof_file_must_still_match_the_review_after_confirmation(self):
+        project = self.make_repo(self.directory / 'reviewed')
+        self.write('checker.py', 'import json\nprint(json.dumps({}))\n', project)
+        self.write('GUIDE.md', 'guide\n', project)
+        CORE.save(project / '.dune-hook.json', {'schemaVersion': 1, 'checker': 'checker.py', 'guidance': ['GUIDE.md']})
+        self.commit('reviewed', project)
+        edits = {'guidance': ('GUIDE.md', 'edited guidance\n'), 'checker': ('checker.py', 'raise SystemExit(0)\n'),
+                 'adapter': ('.dune-hook.json', '{"schemaVersion": 1, "checker": "checker.py", "guidance": ["GUIDE.md"], "timeout": 9}\n')}
+        for label, (name, text) in edits.items():
+            def swap(prompt, name=name, text=text):
+                (project / name).write_text(text, encoding='utf-8')
+                return 'approve'
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(['approve', '--agent', 'claude', '--project', str(project), '--home', str(self.home)],
+                                ask=swap, interactive=True)
+            self.assertEqual(code, 1, label)
+            self.assertIn('changed after the review', err.getvalue(), label)
+            self.assertFalse((self.home / 'approvals.json').exists(), label)
+            self.git('checkout', '--', '.', root=project)
+        self.ok('approve', '--agent', 'claude', '--project', project, answers=['approve'])
+        self.assertEqual(CORE.governance(self.home, project, 'claude')['approval'], 'current')
+
     def test_release_ends_governance_explicitly(self):
         self.ok('approve', '--agent', 'claude', '--project', self.repo, answers=['approve'])
         self.assertEqual(json.loads(self.ok('release', '--project', self.repo))['released'], ['claude'])
@@ -335,6 +390,8 @@ class Scope(Dune):
         with self.assertRaises(SystemExit):
             self.dune('install', '--agent', 'claude', '--global', '--project', self.repo)
         self.assertFalse((self.home / 'installation.json').exists())
+        self.assertTrue(str(cli.agent_home('claude')).startswith(str(self.directory)))
+        self.assertFalse(cli.agent_home('claude').exists() or cli.agent_home('codex').exists())
 
     def test_claude_project_scope_touches_only_that_project(self):
         other = self.make_repo(self.directory / 'other')
@@ -450,7 +507,7 @@ class CrossMachine(Dune):
         config['rules']['evidence'][0]['command'] = ['dune-no-such-tool']
         CORE.save(self.repo / '.dune-hook.json', config)
         issues = '\n'.join(self.diagnose(self.repo)['issues'])
-        self.assertIn('dependency missing: `dune-no-such-tool` is not on PATH', issues)
+        self.assertIn('dependency missing: `dune-no-such-tool` is not found on PATH', issues)
         config['rules']['evidence'][0]['command'] = ['npm', 'test']
         CORE.save(self.repo / '.dune-hook.json', config)
         self.write('package.json', '{}')
@@ -529,6 +586,218 @@ class Entrypoints(Dune):
         self.assertEqual(set(report), {'python', 'pythonVersion', 'scriptsDirectory', 'scriptsDirectoryOnPath',
                                        'dune', 'fix'})
         self.assertTrue(report['scriptsDirectory'])
+
+
+class Updates(Dune):
+    def newer_core(self):
+        path = self.directory / 'newer-core.py'
+        path.write_bytes(Path(CORE.__file__).read_bytes() + b'\n# fixture upgrade\n')
+        return patch.object(cli.core, '__file__', str(path))
+
+    def snapshot(self, *paths):
+        return {str(p): (p.read_bytes() if p.exists() else None) for p in paths}
+
+    def test_rules_lists_scope_and_contract_versions(self):
+        report = json.loads(self.ok('rules'))
+        self.assertEqual(report['versions']['adapterSchema'], 1)
+        self.assertEqual(report['versions']['ruleContracts'], {'comments': 1, 'sha256': 1, 'evidence': 1})
+        self.assertEqual(report['versions']['core'], CORE.VERSION)
+        self.assertEqual(report['versions']['coreSha256'], CORE.digest(Path(CORE.__file__).read_bytes()))
+        self.assertEqual(set(report['rules']), {'comments', 'sha256', 'evidence'})
+        self.assertIn('.py', report['rules']['comments']['enforced'])
+        self.assertIn('.ts', report['rules']['comments']['reportedOnly'])
+        self.assertIn('re-approval', report['changePolicy'])
+        self.assertEqual(json.loads(self.ok('diagnose', '--all'))['versions'], report['versions'])
+
+    def test_update_check_is_read_only_and_reports_affected_scope(self):
+        self.init()
+        self.ok('install', '--agent', 'claude', '--global', '--agent-home', self.claude)
+        self.ok('install', '--agent', 'claude', '--project', self.repo)
+        self.ok('approve', '--agent', 'claude', '--project', self.repo, answers=['approve'])
+        watched = [self.home / 'installation.json', self.home / 'approvals.json', self.claude / 'settings.json',
+                   self.repo / '.claude/settings.local.json', self.repo / 'CLAUDE.md']
+        before, backups = self.snapshot(*watched), sorted(p.name for p in (self.home / 'backups').iterdir())
+        current = json.loads(self.ok('update', '--check', '--all'))
+        self.assertIs(current.get('nativeReviewRequired'), False, current)
+        with self.newer_core():
+            preview = json.loads(self.ok('update', '--check', '--all'))
+        self.assertTrue(preview['nativeReviewRequired'])
+        self.assertTrue(all(s['updateAvailable'] for s in preview['scopes']), preview['scopes'])
+        self.assertEqual(len(preview['scopes']), 2)
+        project = preview['projects'][0]
+        self.assertEqual((project['adapter'], project['approval']['claude'], project['reapprovalRequired']),
+                         ('compatible', 'current', []))
+        self.assertEqual(preview['writes'], 'none (read-only preview)')
+        self.assertEqual(self.snapshot(*watched), before)
+        self.assertEqual(sorted(p.name for p in (self.home / 'backups').iterdir()), backups)
+        self.assertFalse((self.home / 'operation.lock').exists())
+        code, _, err = self.dune('update', '--check')
+        self.assertEqual(code, 1)
+
+    def test_batch_update_has_one_backup_and_a_complete_rollback(self):
+        self.init()
+        self.ok('install', '--agent', 'claude', '--global', '--agent-home', self.claude)
+        self.ok('install', '--agent', 'claude', '--project', self.repo)
+        watched = [self.home / 'installation.json', self.claude / 'settings.json',
+                   self.repo / '.claude/settings.local.json', self.repo / 'CLAUDE.md']
+        before = self.snapshot(*watched)
+        with self.newer_core():
+            result = json.loads(self.ok('update', '--all'))
+        self.assertTrue(result['changed'])
+        self.assertTrue(result['rollback'].startswith('dune restore --all --backup'))
+        changed = self.snapshot(*watched)
+        self.assertNotEqual(changed[str(watched[1])], before[str(watched[1])])
+        self.assertNotEqual(changed[str(watched[2])], before[str(watched[2])])
+        self.ok('restore', '--all', '--backup', result['backup'])
+        self.assertEqual(self.snapshot(*watched), before)
+        code, _, err = self.dune('restore', '--all', '--backup', result['backup'], '--agent', 'claude')
+        self.assertEqual(code, 1)
+
+    def test_rule_contract_change_requires_reapproval_only_for_adapters_using_it(self):
+        self.init()
+        self.ok('install', '--agent', 'claude', '--project', self.repo)
+        self.ok('approve', '--agent', 'claude', '--project', self.repo, answers=['approve'])
+        baseline = CORE.adapter(self.repo)[3]
+        self.assertNotIn('dune:rule-contracts', baseline)
+        self.assertEqual(self.approvals()[f'claude:{self.repo}'], baseline)
+        with patch.dict(CORE.RULES['comments'], {'contract': 2}), patch.dict(cli.core.RULES['comments'], {'contract': 2}):
+            self.assertIn('dune:rule-contracts', CORE.adapter(self.repo)[3])
+            self.assertEqual(CORE.governance(self.home, self.repo, 'claude')['approval'], 'stale')
+            preview = json.loads(self.ok('update', '--check', '--all'))
+            self.assertEqual(preview['projects'][0]['reapprovalRequired'], ['claude'])
+            self.assertEqual(preview['projects'][0]['approval']['claude'], 'stale: rule contract changed')
+            self.assertIn('rule contracts: {\'comments\': 2', self.ok('approve', '--agent', 'claude', '--project', self.repo, answers=['approve']))
+            self.assertEqual(CORE.governance(self.home, self.repo, 'claude')['approval'], 'current')
+        self.assertEqual(CORE.governance(self.home, self.repo, 'claude')['approval'], 'stale')
+        other = self.make_repo(self.directory / 'pins-only')
+        self.ok('init', '--project', other, '--write', '--skip', 'comments', '--skip', 'evidence')
+        self.ok('approve', '--agent', 'claude', '--project', other, answers=['approve'])
+        with patch.dict(CORE.RULES['comments'], {'contract': 3}):
+            self.assertEqual(CORE.governance(self.home, other, 'claude')['approval'], 'current')
+
+    def test_adapter_compatibility_is_diagnosed_before_updating(self):
+        self.init()
+        self.ok('install', '--agent', 'claude', '--project', self.repo)
+        config = self.adapter()
+        for label, change in (('schema', {'schemaVersion': 2}), ('rule', {'rules': {'future': {}}})):
+            CORE.save(self.repo / '.dune-hook.json', {**config, **change})
+            project = json.loads(self.ok('update', '--check', '--all'))['projects'][0]
+            self.assertTrue(project['adapter'].startswith('incompatible:'), label)
+            self.assertNotIn('approval', project)
+        CORE.save(self.repo / '.dune-hook.json', config)
+        self.assertEqual(json.loads(self.ok('update', '--check', '--all'))['projects'][0]['adapter'], 'compatible')
+
+
+class Executables(Dune):
+    def setUp(self):
+        super().setUp()
+        self.bin = '.venv/Scripts' if os.name == 'nt' else '.venv/bin'
+        self.command = [f'{self.bin}/fixturetool']
+        self.script = self.repo / self.bin / ('fixturetool.cmd' if os.name == 'nt' else 'fixturetool')
+        self.script.parent.mkdir(parents=True)
+        self.script.write_text('@echo off\r\necho project > tool-ran.txt\r\n' if os.name == 'nt'
+                               else '#!/bin/sh\necho project > tool-ran.txt\n')
+        self.script.chmod(0o755)
+        self.write('.gitignore', IGNORE + '.venv/\n.dune-evidence/\ntool-ran.txt\n')
+        CORE.save(self.repo / '.dune-hook.json', {'schemaVersion': 1, 'rules': {'evidence': [
+            {'record': '.dune-evidence/t.json', 'covers': ['src/*'], 'command': self.command}]}})
+        self.commit('adapter')
+        self.elsewhere = self.directory / 'elsewhere'
+        (self.elsewhere / self.bin).mkdir(parents=True)
+
+    def test_project_relative_executable_is_found_from_any_directory(self):
+        previous = Path.cwd()
+        self.addCleanup(os.chdir, previous)
+        os.chdir(self.elsewhere)
+        issues = json.loads(self.ok('diagnose', '--project', self.repo))['deployment']['issues']
+        self.assertFalse([i for i in issues if 'dependency' in i], issues)
+
+    def test_missing_project_executable_is_named_with_its_location(self):
+        self.script.unlink()
+        issues = '\n'.join(json.loads(self.ok('diagnose', '--project', self.repo))['deployment']['issues'])
+        self.assertIn(f'dependency missing: `{self.command[0]}` is not found under the project', issues)
+
+    def test_record_runs_the_project_executable_never_one_in_the_callers_directory(self):
+        decoy = self.elsewhere / self.bin / self.script.name
+        decoy.write_text(self.script.read_text().replace('project', 'decoy').replace('tool-ran', 'decoy-ran'))
+        decoy.chmod(0o755)
+        CORE.approve(self.home, self.repo, 'claude', CORE.digest((self.repo / '.dune-hook.json').read_bytes()), None)
+        code, out, err = self.record(self.repo, cwd=self.elsewhere)
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.repo / 'tool-ran.txt').is_file())
+        self.assertFalse((self.elsewhere / 'decoy-ran.txt').exists() or (self.repo / 'decoy-ran.txt').exists())
+
+    def test_nested_package_dependencies_are_checked_in_their_own_folder(self):
+        config = self.adapter()
+        config['rules']['evidence'][0]['command'] = ['npm', '--prefix', 'frontend', 'run', 'build']
+        CORE.save(self.repo / '.dune-hook.json', config)
+        self.write('frontend/package.json', '{}')
+        with patch('dune_hooks.cli.core.shutil.which', return_value='npm'):
+            issues = '\n'.join(json.loads(self.ok('diagnose', '--project', self.repo))['deployment']['issues'])
+            self.assertIn('dependency missing: frontend/node_modules is absent', issues)
+            (self.repo / 'frontend/node_modules').mkdir()
+            issues = '\n'.join(json.loads(self.ok('diagnose', '--project', self.repo))['deployment']['issues'])
+            self.assertNotIn('node_modules', issues)
+
+
+class Packaging(Dune):
+    def run_tool(self, args, cwd, env=None, check=True):
+        result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, encoding='utf-8', timeout=300,
+                                stdin=subprocess.DEVNULL)
+        if check:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
+
+    def test_pip_installed_dune_runs_outside_the_checkout_in_an_isolated_venv(self):
+        source = self.directory / 'package source'
+        source.mkdir()
+        shutil.copy(ROOT / 'pyproject.toml', source / 'pyproject.toml')
+        shutil.copy(ROOT / 'README.md', source / 'README.md')
+        shutil.copytree(ROOT / 'src', source / 'src', ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        venv = self.directory / 'isolated venv'
+        windows = os.name == 'nt'
+        self.run_tool([sys.executable, '-m', 'venv', str(venv)], self.directory)
+        bindir = venv / ('Scripts' if windows else 'bin')
+        python = bindir / ('python.exe' if windows else 'python')
+        self.run_tool([str(python), '-m', 'pip', 'install', '--disable-pip-version-check', '--quiet', str(source)],
+                      self.directory)
+        shutil.rmtree(source)
+        dune = bindir / ('dune.exe' if windows else 'dune')
+        self.assertTrue(dune.is_file())
+        elsewhere = self.directory / 'elsewhere'
+        elsewhere.mkdir()
+        plain = [p for p in os.environ['PATH'].split(os.pathsep) if p and not shutil.which('dune', path=p)]
+        outside = {**os.environ, 'PATH': os.pathsep.join(plain)}
+        inside = {**os.environ, 'PATH': os.pathsep.join([str(bindir), *plain])}
+        home = ['--home', str(self.home)]
+
+        def dune_json(*args, env=outside):
+            return json.loads(self.run_tool([str(dune), *args, *home], elsewhere, env).stdout)
+
+        self.assertEqual(self.run_tool([str(dune), '--version'], elsewhere, outside).stdout.strip(), CORE.VERSION)
+        location = self.run_tool([str(python), '-c', 'import dune_hooks.cli as c; print(c.__file__)'], elsewhere).stdout
+        self.assertTrue(Path(location.strip()).is_relative_to(venv))
+        self.assertFalse(Path(location.strip()).is_relative_to(ROOT))
+        report = dune_json('diagnose', '--all')
+        self.assertFalse(report['cli']['onPath'])
+        self.assertIn(str(bindir), report['cli']['scriptsDirectories'])
+        self.assertTrue(dune_json('diagnose', '--all', env=inside)['cli']['onPath'])
+        self.assertEqual(json.loads(self.run_tool([str(dune), 'diagnose', '--all', *home], elsewhere, inside).stdout)['cli']['command'],
+                         shutil.which('dune', path=str(bindir)))
+        self.assertEqual(dune_json('rules')['versions']['ruleContracts']['comments'], 1)
+        agent = ['--agent', 'claude', '--global', '--agent-home', str(self.claude)]
+        installed = dune_json('install', *agent)
+        self.assertTrue(installed['changed'])
+        state = CORE.read_json(self.home / 'installation.json')
+        self.assertEqual(Path(state['agents']['claude']['core']).parent.parent.parent, self.home)
+        self.assertFalse(dune_json('update', *agent)['changed'])
+        self.assertFalse(dune_json('update', '--all')['changed'])
+        self.assertFalse(dune_json('update', '--check', '--all')['nativeReviewRequired'])
+        self.assertTrue(dune_json('diagnose', '--all')['agents']['claude']['definitionsIntact'])
+        self.assertEqual(dune_json('diagnose', '--project', str(self.repo))['deployment']['adapter'], 'absent')
+        self.assertTrue(dune_json('remove', *agent)['changed'])
+        self.assertEqual(CORE.read_json(self.home / 'installation.json')['agents'], {})
+        self.assertFalse(Path.home().joinpath('.dune-hooks').exists())
 
 
 if __name__ == '__main__':

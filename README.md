@@ -22,7 +22,8 @@ install the package with `python -m pip install .` and use `dune-hooks`.
 The shorter `dune` command wraps the same Core with defaults (`~/.dune-hooks`, the current
 Git/worktree root): `dune init` drafts a project adapter, `dune approve` shows and confirms
 what is approved, and `dune install|update|remove|record|diagnose|release|restore` cover
-daily use and new-machine deployment. Windows: `& '.\tools\Install-Dune.ps1'`. See
+daily use and new-machine deployment; `dune rules` and `dune update --check` show rule
+contracts and a read-only update preview. Windows: `& '.\tools\Install-Dune.ps1'`. See
 [the `dune` command](docs/cli.md).
 Runtime dependencies are Python's standard library and Git; shell-contract tests
 also require `pwsh`. No model runtime is used by tests.

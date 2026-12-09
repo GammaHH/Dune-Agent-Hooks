@@ -76,10 +76,23 @@ MUTATIONS = [
     ('cli-shallow-history', "    if 'comments' in rules and not core.has_commit(root, rules['comments']['base']):",
      "    if False:", 'test_dune_cli.CrossMachine.test_shallow_history_is_diagnosed_and_blocks_approval'),
 ]
+MUTATIONS += [
+    ('approve-expected-proof', '    if expected is not None and proof != expected:', '    if False:',
+     'test_dune_cli.Approval.test_every_proof_file_must_still_match_the_review_after_confirmation'),
+    ('rule-contract-proof', "    if advanced:\n        proof['dune:rule-contracts']", "    if False:\n        proof['dune:rule-contracts']",
+     'test_dune_cli.Updates.test_rule_contract_change_requires_reapproval_only_for_adapters_using_it'),
+    ('project-relative-program', '    return shutil.which(str(root / program) if pathlike else program)',
+     '    return shutil.which(program)',
+     'test_dune_cli.Executables.test_project_relative_executable_is_found_from_any_directory'),
+    ('cli-update-check-writes', "    if getattr(args, 'check', False):", '    if False:',
+     'test_dune_cli.Updates.test_update_check_is_read_only_and_reports_affected_scope'),
+    ('cli-nested-npm-prefix', "        prefix = ['npm'] if folder == '.' else ['npm', '--prefix', folder]", "        prefix = ['npm']",
+     'test_dune_cli.Init.test_nested_package_json_yields_prefixed_drafts_that_are_never_run'),
+]
 if os.name == 'nt':
     MUTATIONS.append(('evidence-command-resolution',
-                      "        argv = [shutil.which(entry['command'][0]) or entry['command'][0], *entry['command'][1:]]",
-                      "        argv = entry['command']",
+                      "    return [find_program(root, command[0]) or (str(root / command[0]) if pathlike else command[0]), *command[1:]]",
+                      "    return command",
                       'test_dune_cli.Entrypoints.test_evidence_command_resolves_like_a_shell_would'))
 
 
@@ -94,6 +107,9 @@ def main():
     records = []
     with tempfile.TemporaryDirectory(prefix='dune-negative-') as temporary:
         isolated = Path(temporary)
+        profile = isolated / 'profile'
+        sandbox = {**os.environ, 'HOME': str(profile), 'USERPROFILE': str(profile),
+                   'CODEX_HOME': str(profile / '.codex'), 'CLAUDE_CONFIG_DIR': str(profile / '.claude')}
         for directory in ['src', 'tests', 'tools']:
             shutil.copytree(ROOT / directory, isolated / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
@@ -108,7 +124,7 @@ def main():
             try:
                 source.write_text(text.replace(old, new), encoding='utf-8')
                 result = subprocess.run([sys.executable, '-B', '-X', 'utf8', '-m', 'unittest', test, '-v'],
-                                        cwd=isolated / 'tests', text=True, encoding='utf-8',
+                                        cwd=isolated / 'tests', text=True, encoding='utf-8', env=sandbox,
                                         capture_output=True, timeout=90)
                 output = result.stdout + result.stderr
                 detected = (result.returncode != 0 and 'AssertionError' in output
