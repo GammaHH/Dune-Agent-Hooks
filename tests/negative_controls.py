@@ -104,6 +104,9 @@ def main():
     if evidence:
         evidence.mkdir(parents=True, exist_ok=False)
     records = []
+    live = [Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / 'settings.json',
+            Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'hooks.json']
+    live_before = [p.read_bytes() if p.exists() else None for p in live]
     with tempfile.TemporaryDirectory(prefix='dune-negative-') as temporary:
         isolated = Path(temporary)
         profile = isolated / 'profile'
@@ -141,7 +144,9 @@ def main():
                     shutil.rmtree(cache)
             if source.read_bytes() != original:
                 raise RuntimeError('Source restoration failed')
-    summary = {'controls': records, 'sourceRestored': True,
+    if [p.read_bytes() if p.exists() else None for p in live] != live_before:
+        raise RuntimeError('A control modified live agent hook settings: ' + ', '.join(map(str, live)))
+    summary = {'controls': records, 'sourceRestored': True, 'liveSettingsUnchanged': True,
                'originalCoreSha256': hashlib.sha256((ROOT / 'src/dune_hooks/core.py').read_bytes()).hexdigest()}
     if evidence:
         (evidence / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')

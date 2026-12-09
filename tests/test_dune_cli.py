@@ -393,6 +393,17 @@ class Scope(Dune):
         self.assertTrue(str(cli.agent_home('claude')).startswith(str(self.directory)))
         self.assertFalse(cli.agent_home('claude').exists() or cli.agent_home('codex').exists())
 
+    def test_default_agent_homes_resolve_inside_the_sandbox_never_the_real_profile(self):
+        self.install('--agent', 'claude', '--global')
+        self.install('--agent', 'codex', '--global')
+        for agent, name in (('claude', 'settings.json'), ('codex', 'hooks.json')):
+            written = cli.agent_home(agent) / name
+            self.assertTrue(written.is_relative_to(self.directory / 'user profile'))
+            self.assertIn(json.dumps(str(self.home))[1:-1], written.read_text(encoding='utf-8'))
+        state = CORE.read_json(self.home / 'installation.json')
+        for entry in state['agents'].values():
+            self.assertTrue(Path(entry['path']).is_relative_to(self.directory))
+
     def test_claude_project_scope_touches_only_that_project(self):
         other = self.make_repo(self.directory / 'other')
         self.install('--agent', 'claude', '--project', self.repo)
