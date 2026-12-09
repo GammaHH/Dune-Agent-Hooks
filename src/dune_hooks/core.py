@@ -435,8 +435,11 @@ def writable_record(root, name):
 
 def find_program(root, program):
     """PATH lookup for bare names; names with a separator are relative to the project, never the caller's cwd."""
-    pathlike = '/' in program or '\\' in program
-    return shutil.which(str(root / program) if pathlike else program)
+    if '/' not in program and '\\' not in program:
+        return shutil.which(program)
+    path = str(root / program)
+    extensions = os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').split(';') if os.name == 'nt' and not Path(path).suffix else []
+    return next((c for c in [path, *(path + e for e in extensions if e)] if os.path.isfile(c) and os.access(c, os.X_OK)), None)
 
 
 def resolve_command(root, command):
