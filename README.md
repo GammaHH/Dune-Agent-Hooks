@@ -1,42 +1,225 @@
 # Dune Agent Hooks
 
-Python 3.11+ package for shared user-level Codex and Claude Code lifecycle
-hooks. Version **0.1.0**. Migrated from the hash-verified Dune seed; project
-checkers stay in their own repositories. This candidate requires native lifecycle
-validation before deployment. See [development status](DEVELOPMENT_CHECKPOINT.md).
+Dune makes Claude Code and Codex check their own work before they stop. When an agent
+finishes a turn, Dune runs your project's rules; if one fails, the agent gets the
+violations once to fix, and a repeated failure ends the loop with an "incomplete
+acceptance" message instead of looping forever. Nothing runs until **you** approve it.
 
-Stop/SubagentStop dispatch from the current Git or worktree root to
-`.dune-hook.json`. Unconfigured repositories pass. Configured projects require
-explicit, agent-specific Dune approval; Codex additionally requires native project
-trust. A checker runs as `python checker.py --agent codex|claude` and writes one
-JSON object. A blocking result gets one continuation; a repeated block stops the
-loop and retains an incomplete-acceptance diagnostic. Interrupt remains manual.
+One Dune install serves every project. Rules live in a small `.dune-hook.json` in each
+repository, and the hook runs from an immutable, SHA-256-pinned copy of Dune's core, so a
+project can never change the code that judges it.
 
-Both agents refer to one immutable core under `<dune-home>/releases/<full-sha>/`.
-Changing core bytes invalidates the pinned full hash. Update changes the hook
-definition, requiring normal native review. Dune never creates native trust
-records. Legacy declarations cannot suppress the global checker.
+## Three Universal Rules
 
-From this checkout, use `python -X utf8 src/dune_hooks/core.py --version`, or
-install the package with `python -m pip install .` and use `dune-hooks`.
-The shorter `dune` command wraps the same Core with defaults (`~/.dune-hooks`, the current
-Git/worktree root): `dune init` drafts a project adapter, `dune approve` shows and confirms
-what is approved, and `dune install|update|remove|record|diagnose|release|restore` cover
-daily use and new-machine deployment; `dune rules` and `dune update --check` show rule
-contracts and a read-only update preview. Windows: `& '.\tools\Install-Dune.ps1'`. See
-[the `dune` command](docs/cli.md).
-Runtime dependencies are Python's standard library and Git; shell-contract tests
-also require `pwsh`. No model runtime is used by tests.
+| Rule | What it enforces |
+| --- | --- |
+| **comments** | No new comments or docstrings in lines changed since an approved base commit. |
+| **sha256** | Protected files (governance docs, tests, build config, acceptance scripts) must keep their approved SHA-256. |
+| **evidence** | After changing covered files, an approved command (tests, build) must have a current, successful, locally recorded run. |
 
-- [`dune` command: init, approval UX, new-machine deployment](docs/cli.md)
-- [Isolated installation, approval, update, diagnose, uninstall and rollback](docs/usage.md)
+`dune init` drafts all three from your project; you review and approve them. Projects that
+need more can still provide their own checker (see [docs/contracts.md](docs/contracts.md)).
+
+## Requirements
+
+- Python 3.11 or newer and Git. Dune uses only Python's standard library; no model or
+  network service is involved.
+- Claude Code and/or Codex CLI.
+- Windows: PowerShell 7 for the installer script. Tested on Windows and Linux.
+- Optional: Node.js/npm if your evidence commands use `npm`.
+
+## Install the `dune` command (Windows)
+
+From a checkout of this repository, in PowerShell 7:
+
+```powershell
+& '.\tools\Install-Dune.ps1'              # pip install --user, then a PATH report
+dune --version
+```
+
+If `dune` is not found, the report names the user Scripts folder and the exact fix. Either
+run the installer again with `-AddToPath` (it edits your *user* PATH only when you pass
+that switch) or add the folder yourself, then open a new terminal:
+
+```powershell
+& '.\tools\Install-Dune.ps1' -CheckOnly   # report only, installs nothing
+& '.\tools\Install-Dune.ps1' -AddToPath
+```
+
+Other systems: `python -m pip install --user .` and make sure the printed Scripts folder is
+on `PATH`. `dune diagnose --all` reports `cli.onPath` at any time.
+
+Dune keeps its state in `~/.dune-hooks` (override with `--home`). Agent homes default to
+`$CODEX_HOME` or `~/.codex`, and `$CLAUDE_CONFIG_DIR` or `~/.claude` (override with
+`--agent-home`). The checkout is only a pip source; you can move or delete it afterwards.
+
+## Quick start
+
+In the project's Git root (a worktree root works too):
+
+```powershell
+dune init                     # preview the three rules; type "write" to create .dune-hook.json
+git add .dune-hook.json .gitignore
+git commit -m "Add Dune governance"
+```
+
+Then register the hook for your agent and approve (next two sections). `dune init` never
+overwrites an existing adapter, never runs a command and never approves anything. Rules it
+cannot configure reliably are listed as *pending* and left out, not silently enabled.
+
+What the draft contains:
+
+- **comments**: base is the current `HEAD`; Python, Java and Go are enforced, and other
+  languages found in the project are listed as reported-only.
+- **sha256**: governance docs, workflows, acceptance scripts, build configuration and test
+  files, with their hashes. `AGENTS.md`, `CLAUDE.md` and `.gitignore` are never pinned
+  because Dune writes them. Adjust with `--pin GLOB`, `--unpin GLOB`, `--skip RULE`.
+- **evidence**: existing `unittest`/`pytest` tests, `npm test` / `npm run build` (nested
+  folders become `npm --prefix frontend test` / `run build`) and `*accept*.py` scripts.
+  Records go to `.dune-evidence/`, which `init` adds to `.gitignore`.
+
+## Claude Code: project-local install
+
+Registers the hook only for this project, in `.claude/settings.local.json` (per machine,
+never committed):
+
+```powershell
+Add-Content .gitignore '.claude/settings.local.json'   # required: the file must be git-ignored
+dune install --agent claude --project                  # also writes the CLAUDE.md guidance block
+dune approve --agent claude                            # shows hashes, rules and commands; type "approve"
+dune record --agent claude                             # runs the approved evidence commands
+dune diagnose                                          # confirm everything is current
+```
+
+Then review the new hook in Claude Code with `/hooks`; Dune never grants native trust. For
+every project at once use `dune install --agent claude --global` instead (user-level
+`settings.json`).
+
+## Codex: global hook and project guidance
+
+Codex needs the user-level hook first, then a per-project guidance block in `AGENTS.md`:
+
+```powershell
+dune install --agent codex --global     # user hook in $CODEX_HOME/hooks.json
+dune install --agent codex --project    # AGENTS.md guidance block for this project
+dune approve --agent codex
+dune record --agent codex
+```
+
+Codex also requires the project to be trusted natively (`trust_level = "trusted"` for the
+project in its `config.toml`) and the new hook to be reviewed in Codex's `/hooks`. Until
+then the Stop hook reports the project as incomplete rather than skipping it.
+
+## Deploy an existing project on another computer
+
+The committed `.dune-hook.json` carries the governance baseline (comments base, pins,
+commands). Approval, evidence records and native trust are local to each machine and are
+never copied.
+
+```powershell
+git clone <repo-url>; cd <repo>
+dune install --agent claude --project    # or: --agent codex --global, then --agent codex --project
+dune diagnose                            # lists what is missing and the next command
+dune approve --agent claude
+dune record --agent claude
+```
+
+`dune diagnose` names the usual problems: the comments base missing from a shallow clone
+(`git fetch --unshallow`), files that differ only by CRLF/LF line endings (fix the checkout's
+line-ending settings; do not re-pin), changed or missing pinned files, missing executables or
+`node_modules` (for example `npm ci`), and stale evidence. Executables written as paths
+(`.venv/Scripts/python`) are resolved from the project root.
+
+## Everyday commands
+
+Project commands act on the Git root containing the current directory, or on `--project PATH`.
+
+| Command | What it does |
+| --- | --- |
+| `dune init` | Preview and create `.dune-hook.json` (`--write` skips the prompt; `--skip`, `--pin`, `--unpin`, `--comments-exclude` adjust it). |
+| `dune install --agent A (--global \| --project)` | Register the hook (or project guidance) for one explicit agent and scope. `A` is `claude` or `codex`. |
+| `dune approve --agent A` | Review and approve the adapter, checker and guidance; needs a terminal and the word `approve`. |
+| `dune record --agent A` | Run the approved evidence commands and store local records. |
+| `dune diagnose` | Project state, approval, deployment problems and next commands. `--all` shows every registered scope. |
+| `dune rules` | Built-in rules, enforced languages, and Core, adapter-schema and rule-contract versions. |
+| `dune update --check` | Read-only update preview (scope flags or `--all`). |
+| `dune update` | Refresh the registered hook to the installed Core (scope flags, or `--all`). |
+| `dune remove --agent A (--global \| --project)` | Unregister the hook or remove the guidance block. |
+| `dune release` | End governance of this project (removes its approvals). |
+| `dune restore --backup DIR` | Roll back one operation (same scope flags as the original, or `--all`). |
+| `dune --version` | Print the version. |
+
+Install, update and remove always need `--agent` plus exactly one of `--global` or
+`--project [PATH]`; nothing registers both agents or changes another project by default.
+
+## Updating
+
+There are two separate things to update.
+
+**The `dune` command.** Pull a newer checkout and run `& '.\tools\Install-Dune.ps1'` again
+(`pip install --user --upgrade`). This changes only the command you type. Hooks that are
+already deployed keep running their own pinned Core copy under `~/.dune-hooks/releases/`.
+
+**The deployed Core.** The hooks only move to the new Core when you update them:
+
+```powershell
+dune update --check --all     # read-only: installed vs available Core, adapter compatibility,
+                              # which projects need re-approval and why
+dune update --all             # one transaction; prints a "rollback" command
+```
+
+Then review the changed hook definition natively (`/hooks`) as with a first install. If
+a rule's contract changed incompatibly, affected projects show `reapprovalRequired` and
+are reported as incomplete by the Stop hook until you run `dune approve --agent A` again; updating never approves. Rules
+whose contract did not change keep their existing approval.
+
+**Roll back.** Every write has a backup. Use the printed command, for example
+`dune restore --all --backup <dir>`, or the explicit scope form
+`dune restore --agent claude --project --backup <dir>`. A rollback refuses to run if the
+files were edited since.
+
+**Stop governing.**
+
+```powershell
+dune remove --agent claude --project     # unregister and remove the guidance block (A=codex: --project, then --global)
+dune release                             # end governance: delete this project's approvals
+```
+
+Removing the adapter file alone is reported as incomplete, not as a release.
+
+## Supported languages and known limits
+
+- **comments** is enforced for Python (`.py`), Java (`.java`) and Go (`.go`). JavaScript,
+  TypeScript, PowerShell, shell, C/C++, C#, Rust, Ruby, PHP, Kotlin, Swift, Lua, SQL and
+  batch files are only reported as unchecked; other languages are not examined.
+- The comments base is fixed when you approve it; commits never move it. Refreshing it means
+  editing the adapter and approving again, which also needs the base commit in your clone.
+- sha256 compares exact bytes, so line-ending conversion changes a hash.
+- Only Stop and SubagentStop are governed; interrupting an agent stays manual.
+- Dune cannot see native trust. Codex project trust and the `/hooks` review of both agents
+  are yours to confirm.
+- `dune` has no GUI, background service, remote auto-update or session-start hook. Legacy
+  hook migration is available only through the explicit `dune-hooks` interface
+  ([docs/usage.md](docs/usage.md)).
+- This is a private 0.1.0 candidate. A clean native lifecycle run is still part of
+  [development status](DEVELOPMENT_CHECKPOINT.md).
+
+## More documentation
+
+- [`dune` command reference](docs/cli.md): init, approval, versions, deployment details
+- [Isolated installation, legacy migration, rollback](docs/usage.md)
 - [Adapter and JSON contract; native lifecycle limitations](docs/contracts.md)
 - [Source provenance and migration policy](docs/migration.md)
 - [Changelog](CHANGELOG.md)
 
-Run permanent tests explicitly with
-`python -X utf8 -m unittest discover -s tests -p "test_*.py" -v`, then
-`python -X utf8 tests/negative_controls.py --evidence .local/negative-controls`.
-Windows users can run `& '.\tools\Invoke-Regression.ps1'` in PowerShell 7 for
-foreground execution and fresh stdout/stderr/completion/exit-code records.
-The PR workflow runs the same suite on Windows/Linux, Python 3.11/3.12.
+## Development
+
+Run the permanent tests and negative controls from the repository root:
+
+```powershell
+python -X utf8 -m unittest discover -s tests -p "test_*.py" -v
+python -X utf8 tests/negative_controls.py --evidence .local/negative-controls
+& '.\tools\Invoke-Regression.ps1'     # both, in foreground with fresh evidence records (PowerShell 7)
+```
+
+CI runs the same suite on Windows and Linux with Python 3.11 and 3.12.
