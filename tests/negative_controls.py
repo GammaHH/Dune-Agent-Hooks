@@ -7,6 +7,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -56,7 +57,42 @@ MUTATIONS = [
     ('deleted-adapter', '        if governed(home, root):\n            return incomplete(',
      '        if False:\n            return incomplete(',
      'test_universal.Release.test_deleted_adapter_is_incomplete_for_every_agent_and_diagnosed'),
+    ('cli-init-overwrite',
+     "    if core.adapter_present(root):\n        raise ValueError('A Dune adapter already exists in this project; init never overwrites it')",
+     "    if False:\n        raise ValueError('intentionally overwrite')",
+     'test_dune_cli.Init.test_existing_adapter_is_never_overwritten_and_wrong_confirmation_writes_nothing'),
+    ('cli-circular-pin', "            if name in MANAGED:\n                raise ValueError(f'Pinning",
+     "            if False:\n                raise ValueError(f'Pinning",
+     'test_dune_cli.Init.test_managed_and_circular_files_are_never_pinned'),
+    ('cli-approve-confirmation', "    if ask('Type \"approve\" to approve: ').strip() != 'approve':",
+     "    if False:", 'test_dune_cli.Approval.test_no_terminal_or_wrong_answer_never_approves'),
+    ('cli-approve-terminal', "    if not tty:\n        raise ValueError('Approval needs",
+     "    if False:\n        raise ValueError('Approval needs",
+     'test_dune_cli.Approval.test_no_terminal_or_wrong_answer_never_approves'),
+    ('cli-implicit-agent', "    if not args.agent:\n", "    if False:\n",
+     'test_dune_cli.Scope.test_scope_must_be_explicit_and_never_registers_both_agents'),
+    ('cli-crlf-diagnosis', "    if pinned in (core.digest(unix), core.digest(unix.replace(b'\\n', b'\\r\\n'))):",
+     "    if False:", 'test_dune_cli.CrossMachine.test_crlf_changed_and_missing_pins_are_distinguished'),
+    ('cli-shallow-history', "    if 'comments' in rules and not core.has_commit(root, rules['comments']['base']):",
+     "    if False:", 'test_dune_cli.CrossMachine.test_shallow_history_is_diagnosed_and_blocks_approval'),
 ]
+MUTATIONS += [
+    ('approve-expected-proof', '    if expected is not None and proof != expected:', '    if False:',
+     'test_dune_cli.Approval.test_every_proof_file_must_still_match_the_review_after_confirmation'),
+    ('rule-contract-proof', "    if advanced:\n        proof['dune:rule-contracts']", "    if False:\n        proof['dune:rule-contracts']",
+     'test_dune_cli.Updates.test_rule_contract_change_requires_reapproval_only_for_adapters_using_it'),
+    ('project-relative-program', '    path = str(root / program)\n', '    path = program\n',
+     'test_dune_cli.Executables.test_project_relative_executable_is_found_from_any_directory'),
+    ('cli-update-check-writes', "    if getattr(args, 'check', False):", '    if False:',
+     'test_dune_cli.Updates.test_update_check_is_read_only_and_reports_affected_scope'),
+    ('cli-nested-npm-prefix', "        prefix = ['npm'] if folder == '.' else ['npm', '--prefix', folder]", "        prefix = ['npm']",
+     'test_dune_cli.Init.test_nested_package_json_yields_prefixed_drafts_that_are_never_run'),
+]
+if os.name == 'nt':
+    MUTATIONS.append(('evidence-command-resolution',
+                      "    return [find_program(root, command[0]) or (str(root / command[0]) if pathlike else command[0]), *command[1:]]",
+                      "    return command",
+                      'test_dune_cli.Entrypoints.test_evidence_command_resolves_like_a_shell_would'))
 
 
 def main():
@@ -68,13 +104,20 @@ def main():
     if evidence:
         evidence.mkdir(parents=True, exist_ok=False)
     records = []
+    live = [Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / 'settings.json',
+            Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'hooks.json']
+    live_before = [p.read_bytes() if p.exists() else None for p in live]
     with tempfile.TemporaryDirectory(prefix='dune-negative-') as temporary:
         isolated = Path(temporary)
+        profile = isolated / 'profile'
+        sandbox = {**os.environ, 'HOME': str(profile), 'USERPROFILE': str(profile),
+                   'CODEX_HOME': str(profile / '.codex'), 'CLAUDE_CONFIG_DIR': str(profile / '.claude')}
         for directory in ['src', 'tests', 'tools']:
             shutil.copytree(ROOT / directory, isolated / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         for name, old, new, test in MUTATIONS:
-            source = isolated / ('tools/native_acceptance_lab.py' if name.startswith('lab-') else 'src/dune_hooks/core.py')
+            source = isolated / ('tools/native_acceptance_lab.py' if name.startswith('lab-')
+                                 else 'src/dune_hooks/cli.py' if name.startswith('cli-') else 'src/dune_hooks/core.py')
             original = source.read_bytes()
             text = original.decode('utf-8-sig')
             expected = 2 if name == 'rollback-integrity' else 1
@@ -83,7 +126,7 @@ def main():
             try:
                 source.write_text(text.replace(old, new), encoding='utf-8')
                 result = subprocess.run([sys.executable, '-B', '-X', 'utf8', '-m', 'unittest', test, '-v'],
-                                        cwd=isolated / 'tests', text=True, encoding='utf-8',
+                                        cwd=isolated / 'tests', text=True, encoding='utf-8', env=sandbox,
                                         capture_output=True, timeout=90)
                 output = result.stdout + result.stderr
                 detected = (result.returncode != 0 and 'AssertionError' in output
@@ -101,7 +144,9 @@ def main():
                     shutil.rmtree(cache)
             if source.read_bytes() != original:
                 raise RuntimeError('Source restoration failed')
-    summary = {'controls': records, 'sourceRestored': True,
+    if [p.read_bytes() if p.exists() else None for p in live] != live_before:
+        raise RuntimeError('A control modified live agent hook settings: ' + ', '.join(map(str, live)))
+    summary = {'controls': records, 'sourceRestored': True, 'liveSettingsUnchanged': True,
                'originalCoreSha256': hashlib.sha256((ROOT / 'src/dune_hooks/core.py').read_bytes()).hexdigest()}
     if evidence:
         (evidence / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')

@@ -1,0 +1,117 @@
+# `dune` command
+
+`dune` is a thin front end over the same pinned Core that `dune-hooks` drives. It has no
+state, approval store or hook logic of its own, so every operation keeps the Core's
+transactions, rollback, explicit approval, bounded continuation and rules. `dune-hooks`
+keeps working unchanged. `dune --version` prints the Core version.
+
+## Install (Windows PowerShell 7)
+
+```powershell
+& '.\tools\Install-Dune.ps1'               # pip install --user from this checkout, then PATH report
+& '.\tools\Install-Dune.ps1' -CheckOnly    # report only; installs nothing
+& '.\tools\Install-Dune.ps1' -AddToPath    # explicit opt-in to add the user Scripts folder to PATH
+```
+
+The report names the Python, the user Scripts directory, whether it is on PATH and the
+exact fix. The checkout is only a pip source: hooks run from the immutable copy
+`<home>/releases/<full-sha>/core.py`, so the checkout may move or be deleted. On other
+systems use `python -m pip install --user .`. `dune diagnose` also reports `cli.onPath`.
+
+## Defaults and scope
+
+- State home: `~/.dune-hooks` (`--home` overrides). Agent homes: `$CODEX_HOME` / `~/.codex`
+  and `$CLAUDE_CONFIG_DIR` / `~/.claude` (`--agent-home` overrides).
+- Project commands (`init`, `approve`, `record`, `release`, `diagnose`) act on the Git or
+  worktree root containing the working directory, or on `--project PATH`. They never touch
+  another project.
+- `install`, `update`, `remove` and `restore` have no default scope. Pass `--agent codex|claude`
+  and exactly one of `--global` (that agent's user hook) or `--project [PATH]`
+  (Claude: `.claude/settings.local.json`; Codex: the `AGENTS.md` guidance block, which
+  needs the Codex user hook first). One agent per command; nothing registers both, and
+  nothing migrates legacy hooks.
+- `update --all` / `diagnose --all` act on every scope already recorded in the Dune home.
+
+## Commands
+
+| Command | Effect |
+| --- | --- |
+| `dune init` | Preview a `.dune-hook.json` draft; write it after a typed `write` (or `--write`). Never overwrites an adapter. |
+| `dune install / update / remove` | Register, refresh or unregister the hook for one explicit scope. Never approves. |
+| `dune approve --agent A` | Show what is being approved, then call the Core's approval after a typed `approve`. |
+| `dune record --agent A` | Run the approved evidence commands (Core `record`). |
+| `dune diagnose [--all]` | Core diagnostics plus a `deployment` section for this project. |
+| `dune release`, `dune restore --backup DIR` | Core `release`; Core rollback for the same explicit scope. |
+
+## Versions, rules and updating
+
+- `dune rules` lists the built-in rules, what each enforces (`comments`: enforced languages and
+  reported-only languages), and the versions: CLI, Core (version and pinned SHA-256), adapter
+  schema and per-rule contract. `dune diagnose` repeats the versions.
+- Each rule has a contract number in `core.RULES` (the whole rule interface; no plugin loading).
+  A rule whose semantics change incompatibly gets a higher number. The number enters the
+  approval proof of every adapter that uses that rule, so such a Core update makes the existing
+  approval stale and Dune asks for re-approval (`dune approve`). Contract 1 adds nothing to the
+  proof, so approvals made before this mechanism stay valid.
+- `dune update --check (--all | --agent A --global|--project)` is a read-only preview (no lock, backup or
+  write): per scope the installed and available Core, whether native review will be needed, each affected
+  project's adapter compatibility (`compatible` / `incompatible: <why>`) and its approval state with
+  `reapprovalRequired` and the reason (`rule contract changed` vs `adapter, checker or guidance changed`).
+- `dune update --all` is one transaction with one backup and prints `rollback`:
+  `dune restore --all --backup <dir>` returns every registered scope to its previous bytes.
+  Updates never approve; the changed hook definition still needs native review.
+
+## `dune init`
+
+Deterministic, read-only until confirmed; nothing is approved or executed, and no LLM is used.
+
+- **comments**: base is the current `HEAD` (never refreshed later). Enabled only for supported
+  languages (`.py .java .go`); `.ts`, `.js`, `.sh` and other unsupported languages are listed
+  as reported-but-not-enforced. No supported language or no commit yet: left pending.
+- **sha256**: proposes governance documents (`CONTRIBUTING`, `GOVERNANCE`, `SECURITY`,
+  `CODEOWNERS`, workflows), acceptance scripts, build configuration and test files
+  (first 100) with their SHA-256. `AGENTS.md`, `CLAUDE.md`, `.gitignore` and the adapter
+  are never pinned: Dune writes them, so pinning would be circular. Files with CRLF are
+  warned about. Adjust with `--pin GLOB`, `--unpin GLOB`, `--skip comments|sha256|evidence`,
+  `--comments-exclude GLOB`.
+- **evidence**: reuses existing mechanisms only: `unittest` or `pytest` tests, `package.json`
+  `test`/`build` scripts (root: `npm test`, `npm run build`; nested such as `frontend/`:
+  `npm --prefix frontend test`, `npm --prefix frontend run build`), and `*accept*.py` scripts,
+  with `covers` from the source and test directories. At most 6 commands are proposed and
+  the rest are listed. Ambiguous runners and shell acceptance scripts are listed as pending,
+  not enabled. A command beginning with a path (for example `.venv/bin/tool`) is resolved
+  against the project root, never the caller's directory. Records live in
+  `.dune-evidence/`, appended to `.gitignore` when not already ignored (shown in the
+  preview). Commands run only through `dune record` after approval.
+
+Rules that are not ready are never written, so they are never reported as active.
+
+## Approval
+
+`dune approve` prints the full adapter/checker/guidance hashes, the rule contracts, the rules,
+each pinned file and its hash, the evidence commands and the current approval status. After the
+confirmation the Core recomputes the complete proof and refuses (`changed after the review`) unless
+it equals the previewed proof, so an edit to the adapter, checker or any guidance file during the
+prompt cannot be approved unseen. Approval needs an
+interactive terminal and the typed word `approve`; there is no `--yes`, so an unattended
+caller cannot approve. Install, update and init never approve. Native Codex/Claude trust
+is separate and never granted by Dune.
+
+## Deploying a project on a new machine
+
+```powershell
+git clone <repo> ; cd <repo>
+dune install --agent claude --global      # or --project; once per machine/agent
+dune diagnose                              # what is missing and the next command
+dune approve --agent claude
+dune record --agent claude
+```
+
+The committed adapter carries the governance baseline (comments base, pins, commands).
+Approval, evidence records and native trust stay on each machine; nothing is copied.
+The installed command is verified by a test that pip-installs into an isolated venv, deletes the
+source tree and runs `dune` from another directory.
+`diagnose` names: the comments base missing from history (shallow clone: `git fetch --unshallow`),
+pinned files that differ only by line endings (fix checkout `eol`/`autocrlf`; do not re-pin),
+changed or missing pins, missing executables and `node_modules`, and stale or absent evidence.
+Evidence commands resolve like a shell would (`npm` finds `npm.cmd` on Windows).

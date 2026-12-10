@@ -19,9 +19,16 @@ records. Legacy declarations cannot suppress the global checker.
 
 From this checkout, use `python -X utf8 src/dune_hooks/core.py --version`, or
 install the package with `python -m pip install .` and use `dune-hooks`.
+The shorter `dune` command wraps the same Core with defaults (`~/.dune-hooks`, the current
+Git/worktree root): `dune init` drafts a project adapter, `dune approve` shows and confirms
+what is approved, and `dune install|update|remove|record|diagnose|release|restore` cover
+daily use and new-machine deployment; `dune rules` and `dune update --check` show rule
+contracts and a read-only update preview. Windows: `& '.\tools\Install-Dune.ps1'`. See
+[the `dune` command](docs/cli.md).
 Runtime dependencies are Python's standard library and Git; shell-contract tests
 also require `pwsh`. No model runtime is used by tests.
 
+- [`dune` command: init, approval UX, new-machine deployment](docs/cli.md)
 - [Isolated installation, approval, update, diagnose, uninstall and rollback](docs/usage.md)
 - [Adapter and JSON contract; native lifecycle limitations](docs/contracts.md)
 - [Source provenance and migration policy](docs/migration.md)

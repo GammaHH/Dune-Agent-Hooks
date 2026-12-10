@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased - `dune` CLI and project initialization
+
+- Add the `dune` command (`dune_hooks.cli`, `tools/Install-Dune.ps1`): default home
+  `~/.dune-hooks`, automatic Git/worktree root, explicit `--agent` plus `--global` or
+  `--project` for install/update/remove/restore, `update --all`, `diagnose --all`.
+  `dune-hooks` is unchanged.
+- `dune init` drafts comments/sha256/evidence rules deterministically, previews first,
+  never overwrites an adapter, discloses unsupported languages and leaves unreliable
+  rules pending. `dune approve` shows hashes, rules and commands and needs a typed
+  confirmation on a terminal.
+- `dune diagnose` adds a deployment section: missing Git history, CRLF-only pin
+  mismatches, missing executables/`node_modules`, stale evidence, next commands.
+- `dune rules`, `dune update --check`, `dune restore --all`, version reporting, and
+  nested `package.json` drafts (`npm --prefix frontend ...`).
+- Core changes (hash changes; update and re-review existing installs): evidence commands
+  resolve through `PATH` (`npm` -> `npm.cmd`) and path-like programs against the project
+  root; `RULES`/`ADAPTER_SCHEMA` registry whose contract numbers above 1 enter the
+  approval proof; `approve(expected=...)` rejects a proof that differs from the review.
+- Tests and negative controls run with `HOME`, `USERPROFILE`, `CODEX_HOME` and
+  `CLAUDE_CONFIG_DIR` pointed at a sandbox. (A mutated control had previously been able
+  to register hooks in the real `~/.claude` through the default agent home.)
+
 ## Unreleased - built-in rules and agent guidance
 
 - Add optional `rules` (`comments`, `sha256`, `evidence`) to schema 1 adapters,

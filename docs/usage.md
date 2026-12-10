@@ -1,5 +1,8 @@
 # Isolated installation and maintenance
 
+The examples below use the explicit `dune-hooks` interface. The shorter `dune` command
+and `dune init`/`dune approve` are described in [cli.md](cli.md).
+
 Use Python 3.11+ and Git. All examples use a **new isolated directory**, never
 the actual Codex/Claude user homes. Run foreground commands yourself under the
 project's execution rules. Installation does not run project checkers.

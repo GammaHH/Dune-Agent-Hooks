@@ -1,0 +1,597 @@
+"""`dune`: a front end over the pinned core. It keeps no state, approval or hook logic of its own."""
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import subprocess
+import sys
+import sysconfig
+
+from . import core
+
+RECORDS = '.dune-evidence'
+MANAGED = {'AGENTS.md', 'CLAUDE.md', '.dune-hook.json', '.gitignore'}
+SOURCE = set(core.COMMENTED + core.UNCHECKED)
+BUILD_FILES = {'pyproject.toml', 'setup.py', 'setup.cfg', 'tox.ini', 'pytest.ini', 'package.json', 'tsconfig.json',
+               'Makefile', 'go.mod', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Cargo.toml'}
+NOT_SOURCE_DIRS = {'docs', '.github', RECORDS, '.claude', '.codex', 'node_modules'}
+TEST_NAME = re.compile(r'(^|/)(test_[^/]*\.py|[^/]*_test\.(py|go)|conftest\.py|[^/]*\.(test|spec)\.[cm]?[jt]sx?|[^/]*Test\.java)$')
+ACCEPT_NAME = re.compile(r'(^|/)[^/]*(accept|regression|governance)[^/]*\.(py|ps1|sh|cmd|bat)$', re.I)
+DOC_NAME = re.compile(r'(^|/)(GOVERNANCE|CONTRIBUTING|SECURITY|CODEOWNERS)(\.md)?$|^\.github/workflows/[^/]+\.ya?ml$', re.I)
+CONFIG_NAME = re.compile(r'(^|/)[^/]*\.config\.[cm]?[jt]s$')
+TEST_CAP = 100
+ENTRY_CAP = 6
+
+
+def default_home():
+    return Path.home() / '.dune-hooks'
+
+
+def agent_home(agent):
+    variable, folder = ('CODEX_HOME', '.codex') if agent == 'codex' else ('CLAUDE_CONFIG_DIR', '.claude')
+    return Path(os.environ.get(variable) or Path.home() / folder)
+
+
+def emit(value):
+    print(json.dumps(value, ensure_ascii=False))
+
+
+def detect(project):
+    """The Git/worktree root containing PROJECT (default: the working directory)."""
+    start = Path(project) if project else Path.cwd()
+    root = core.project_root(start) if start.exists() else None
+    if root is None:
+        raise ValueError('Not inside a Git repository or worktree: ' + str(start.resolve()))
+    return root
+
+
+def inventory(root):
+    names = core.git_names(root, 'ls-files', '--cached', '--others', '--exclude-standard')
+    return sorted(n for n in names if (root / n).is_file() and not (root / n).is_symlink())
+
+
+def suffix(name):
+    return PurePosixPath(name).suffix.lower()
+
+
+def basename(name):
+    return PurePosixPath(name).name
+
+
+def comments_rule(root, names, exclude):
+    counts = Counter(suffix(n) for n in names)
+    supported = [s for s in core.COMMENTED if counts[s]]
+    unchecked = {s: counts[s] for s in sorted(core.UNCHECKED) if counts[s]}
+    if not supported:
+        why = 'unchecked only: ' + ', '.join(unchecked) if unchecked else 'no source files'
+        return None, unchecked, f'comments: no supported language ({why}); not enabled'
+    try:
+        head = core.git_output(root, 'rev-parse', '--verify', 'HEAD').decode('ascii').strip()
+    except subprocess.SubprocessError:
+        return None, unchecked, 'comments: no commit yet; commit, then rerun init to fix the base'
+    rule = {'base': head, 'include': ['*' + s for s in supported + list(unchecked)]}
+    if exclude:
+        rule['exclude'] = list(exclude)
+    return rule, unchecked, None
+
+
+def sha256_rule(root, names, pin, unpin):
+    chosen = set()
+    for name in names:
+        if name.split('/')[0] in NOT_SOURCE_DIRS - {'docs', '.github'}:
+            continue
+        if (DOC_NAME.search(name) or ACCEPT_NAME.search(name) or TEST_NAME.search(name)
+                or basename(name) in BUILD_FILES or CONFIG_NAME.search(name)):
+            chosen.add(name)
+    tests = sorted(n for n in chosen if TEST_NAME.search(n))
+    dropped = tests[TEST_CAP:]
+    chosen -= set(dropped)
+    for name in names:
+        if core.matches(name, pin):
+            if name in MANAGED:
+                raise ValueError(f'Pinning {name} would be circular: Dune writes or manages it')
+            chosen.add(name)
+    chosen = {n for n in chosen if not core.matches(n, unpin)}
+    pins, notes, warnings = {}, [], []
+    for name in sorted(chosen):
+        try:
+            core.relative_name(name)
+        except ValueError:
+            notes.append(f'sha256: skipped unsupported filename {name!r}')
+            continue
+        data = (root / name).read_bytes()
+        pins[name] = core.digest(data)
+        if b'\r\n' in data:
+            warnings.append(f'{name} has CRLF endings; another checkout with LF endings hashes differently '
+                            '(add `<file> text eol=lf` to .gitattributes)')
+    if dropped:
+        notes.append(f'sha256: {len(dropped)} more test file(s) beyond the first {TEST_CAP} were not proposed; add with --pin')
+    if not pins:
+        return None, notes + ['sha256: nothing to protect was found; not enabled'], warnings
+    return pins, notes, warnings
+
+
+def cover_patterns(names):
+    top = sorted({n.split('/')[0] for n in names if '/' in n and suffix(n) in SOURCE
+                  and n.split('/')[0] not in NOT_SOURCE_DIRS and not re.search(r'[\[\]*?]', n.split('/')[0])})
+    files = sorted(n for n in names if '/' not in n and (suffix(n) in SOURCE or n in BUILD_FILES)
+                   and not re.search(r'[\[\]*?]', n))
+    return [d + '/*' for d in top] + files
+
+
+def read_text(root, name):
+    try:
+        return (root / name).read_text(encoding='utf-8-sig')
+    except (OSError, UnicodeDecodeError):
+        return ''
+
+
+def evidence_rule(root, names):
+    entries, pending = [], []
+    covers = cover_patterns(names)
+    if not covers:
+        return None, ['evidence: no source files to cover; not enabled']
+
+    def add(record, command):
+        if all(e['command'] != command for e in entries):
+            if len(entries) < ENTRY_CAP:
+                entries.append({'record': f'{RECORDS}/{record}.json', 'covers': covers, 'command': command})
+            else:
+                pending.append(f"evidence: more than {ENTRY_CAP} commands; not proposed: {' '.join(command)}")
+
+    py_tests = [n for n in names if re.search(r'(^|/)test_[^/]*\.py$', n)]
+    if py_tests:
+        directories = sorted({str(PurePosixPath(n).parent) for n in py_tests})
+        texts = [read_text(root, n) for n in py_tests]
+        project = read_text(root, 'pyproject.toml')
+        pytest = ((root / 'pytest.ini').is_file() or 'conftest.py' in map(basename, names)
+                  or '[tool.pytest' in project or any('import pytest' in t or 'from pytest' in t for t in texts))
+        unittest = any('unittest' in t for t in texts)
+        if unittest and not pytest and len(directories) == 1:
+            add('python-tests', ['python', '-m', 'unittest', 'discover', '-s', directories[0], '-p', 'test_*.py'])
+        elif pytest and not unittest:
+            add('python-tests', ['python', '-m', 'pytest'])
+        else:
+            pending.append('evidence: Python test runner is ambiguous (' + ', '.join(directories[:3])
+                           + '); configure covers/command by hand')
+    for package in (n for n in names if basename(n) == 'package.json' and 'node_modules/' not in n):
+        folder = str(PurePosixPath(package).parent)
+        try:
+            scripts = json.loads(read_text(root, package)).get('scripts', {})
+        except (ValueError, AttributeError):
+            scripts = {}
+        scripts = scripts if isinstance(scripts, dict) else {}
+        prefix = ['npm'] if folder == '.' else ['npm', '--prefix', folder]
+        slug = 'npm' if folder == '.' else 'npm-' + re.sub(r'\W+', '-', folder)
+        if isinstance(scripts.get('test'), str) and 'no test specified' not in scripts['test']:
+            add(slug + '-test', prefix + ['test'])
+        if isinstance(scripts.get('build'), str):
+            add(slug + '-build', prefix + ['run', 'build'])
+    others = []
+    for name in names:
+        if ACCEPT_NAME.search(name):
+            if suffix(name) == '.py' and 'accept' in basename(name).lower():
+                add('accept-' + re.sub(r'\W+', '-', PurePosixPath(name).stem), ['python', name])
+            else:
+                others.append(name)
+    if others:
+        pending.append('evidence: acceptance candidates need a manual command: ' + ', '.join(others[:5]))
+    if not entries:
+        return None, pending + ['evidence: no reliable acceptance command found; not enabled']
+    return entries, pending
+
+
+def gitignore_update(root):
+    path = root / '.gitignore'
+    before = path.read_bytes() if path.is_file() else b''
+    probe = f'{RECORDS}/probe.json'
+    ignored = subprocess.run(['git', '-C', str(root), 'check-ignore', '-q', '--', probe]).returncode == 0
+    if ignored:
+        return None
+    newline = '\r\n' if b'\r\n' in before else '\n'
+    text = before.decode('utf-8')
+    lead = '' if not text or text.endswith('\n') else newline
+    return (text + lead + RECORDS + '/' + newline).encode('utf-8')
+
+
+def draft(root, args):
+    names = inventory(root)
+    rules, pending, notes, warnings = {}, [], [], []
+    skip = set(args.skip)
+    unchecked = {}
+    if 'comments' not in skip:
+        rule, unchecked, reason = comments_rule(root, names, args.comments_exclude)
+        if rule:
+            rules['comments'] = rule
+        else:
+            pending.append(reason)
+    if 'sha256' not in skip:
+        pins, more, warnings = sha256_rule(root, names, args.pin, args.unpin)
+        notes += more
+        if pins:
+            rules['sha256'] = pins
+    ignore = None
+    if 'evidence' not in skip:
+        entries, more = evidence_rule(root, names)
+        pending += more
+        if entries:
+            rules['evidence'] = entries
+            ignore = gitignore_update(root)
+    config = {'schemaVersion': 1, 'rules': rules}
+    if rules:
+        core.validate_rules(rules)
+    return {'config': config, 'pending': pending, 'notes': notes, 'warnings': warnings,
+            'unchecked': unchecked, 'gitignore': ignore, 'skipped': sorted(skip)}
+
+
+def render(root, plan):
+    rules = plan['config']['rules']
+    lines = [f'Dune init preview for {root}', 'adapter: .dune-hook.json (new; nothing is written yet)']
+    if 'comments' in rules:
+        rule = rules['comments']
+        lines.append(f"comments: base {rule['base'][:12]} (current HEAD); include {', '.join(rule['include'])}"
+                     + (f"; exclude {', '.join(rule['exclude'])}" if 'exclude' in rule else ''))
+    if plan['unchecked']:
+        lines.append('  reported but NOT enforced (unsupported languages): '
+                     + ', '.join(f'{s} x{n}' for s, n in plan['unchecked'].items()))
+    if 'sha256' in rules:
+        lines.append(f"sha256: {len(rules['sha256'])} protected file(s)")
+        lines += [f'  {name}  {sha[:12]}' for name, sha in rules['sha256'].items()]
+    if 'evidence' in rules:
+        lines.append('evidence: commands run only by `dune record` after approval')
+        for entry in rules['evidence']:
+            lines.append(f"  {entry['record']}: {' '.join(entry['command'])}")
+            lines.append('    covers ' + ', '.join(entry['covers']))
+    if plan['gitignore'] is not None:
+        lines.append(f'write: .gitignore (+{RECORDS}/ so evidence stays local)')
+    for title, key in (('pending (not enabled)', 'pending'), ('notes', 'notes'), ('warnings', 'warnings')):
+        if plan[key]:
+            lines += [title + ':'] + ['  - ' + item for item in plan[key]]
+    lines.append('Nothing is approved or executed. Next: dune install, dune approve, dune record.')
+    return '\n'.join(lines)
+
+
+def cmd_init(args, home, ask, tty):
+    root = detect(args.project)
+    if core.adapter_present(root):
+        raise ValueError('A Dune adapter already exists in this project; init never overwrites it')
+    plan = draft(root, args)
+    print(render(root, plan))
+    if not plan['config']['rules']:
+        print('No rule is ready; nothing to write.')
+        return 1
+    if not args.write:
+        if not tty:
+            print('Preview only (no terminal). Re-run in a terminal, or pass --write to create the files.')
+            return 0
+        if ask('Type "write" to create these files: ').strip() != 'write':
+            print('Nothing written.')
+            return 1
+    if core.adapter_present(root):
+        raise ValueError('A Dune adapter appeared during init; nothing written')
+    if plan['gitignore'] is not None:
+        core.atomic_bytes(root / '.gitignore', plan['gitignore'])
+    core.atomic_bytes(root / '.dune-hook.json', core.encode(plan['config']))
+    emit({'created': ['.dune-hook.json'] + (['.gitignore'] if plan['gitignore'] is not None else []),
+          'approved': False, 'next': 'dune install, then dune approve --agent <codex|claude>, then dune record'})
+    return 0
+
+
+def scope(args, action):
+    """Explicit agent plus exactly one of global or project scope; never both agents, never implicit."""
+    if not args.agent:
+        raise ValueError('--agent codex|claude is required; Dune never registers an agent implicitly')
+    if args.global_scope == (args.project is not None):
+        raise ValueError('choose exactly one of --global or --project [PATH]')
+    if args.global_scope:
+        path = args.agent_home or agent_home(args.agent)
+        return (path, None, (), ()) if args.agent == 'codex' else (None, path, (), ())
+    if args.agent_home:
+        raise ValueError('--agent-home applies only to --global')
+    value = Path(args.project)
+    root = value.resolve() if action == 'remove' and not value.exists() else detect(value)
+    return (None, None, (), (root,)) if args.agent == 'codex' else (None, None, (root,), ())
+
+
+def targets(args, home, action):
+    if getattr(args, 'all', False):
+        if args.agent or args.global_scope or args.project is not None or args.agent_home:
+            raise ValueError('--all takes no other target')
+        return core.registered(home)
+    return scope(args, action)
+
+
+def versions():
+    return {'cli': core.VERSION, 'core': core.VERSION, 'coreSha256': core.digest(Path(core.__file__).read_bytes()),
+            'adapterSchema': core.ADAPTER_SCHEMA, 'ruleContracts': {n: r['contract'] for n, r in core.RULES.items()}}
+
+
+def cmd_install(args, home, ask, tty):
+    codex, claude, claude_projects, codex_projects = targets(args, home, args.command)
+    if getattr(args, 'check', False):
+        emit(update_check(home, codex, claude, claude_projects, codex_projects))
+        return 0
+    result = core.install(home, args.command, codex, claude, (), (), False, claude_projects, codex_projects)
+    if result.get('backup'):
+        if getattr(args, 'all', False):
+            flags = '--all'
+        elif args.global_scope:
+            flags = f'--agent {args.agent} --global' + (f' --agent-home "{args.agent_home}"' if args.agent_home else '')
+        else:
+            flags = f'--agent {args.agent} --project "{(claude_projects or codex_projects)[0]}"'
+        result['rollback'] = f"dune restore {flags} --backup \"{result['backup']}\""
+    emit(result)
+    return 0
+
+
+def cmd_restore(args, home, ask, tty):
+    codex, claude, claude_projects, codex_projects = targets(args, home, 'restore')
+    emit(core.restore(args.backup, home, codex, claude, (), claude_projects, codex_projects))
+    return 0
+
+
+def cmd_rules(args, home, ask, tty):
+    summary = {'comments': 'no new comments/docstrings relative to an approved base commit',
+               'sha256': 'listed files must match their pinned SHA-256', 'evidence': 'a current, successful local record of an approved command over the covered files'}
+    emit({'versions': versions(), 'rules': {
+        name: {'contract': rule['contract'], 'summary': summary[name],
+               **({'enforced': list(rule['enforced']), 'reportedOnly': list(rule['reported'])} if 'enforced' in rule else {})}
+        for name, rule in core.RULES.items()},
+        'changePolicy': 'A rule contract bump changes the approval proof of adapters that use it: re-approval is required.'})
+    return 0
+
+
+def adapter_compat(root):
+    try:
+        core.adapter(root)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return 'incompatible: ' + str(error)
+    return 'compatible'
+
+
+def approval_reason(home, root, agent, proof):
+    recorded = core.read_json(home / 'approvals.json', {}).get(core.approval_key(root, agent))
+    if recorded is None:
+        return 'missing'
+    if recorded == proof:
+        return 'current'
+    same = {k: v for k, v in recorded.items() if k != 'dune:rule-contracts'} == \
+           {k: v for k, v in proof.items() if k != 'dune:rule-contracts'}
+    return 'stale: rule contract changed' if same else 'stale: adapter, checker or guidance changed'
+
+
+def update_check(home, codex, claude, claude_projects, codex_projects):
+    """Read-only preview: nothing is written, locked or approved."""
+    state = core.read_json(home / 'installation.json', {'agents': {}})
+    current = core.digest(Path(core.__file__).read_bytes())
+    scopes = []
+    for agent, entry in sorted(state.get('agents', {}).items()):
+        if (agent == 'codex' and codex) or (agent == 'claude' and claude):
+            scopes.append({'scope': 'global ' + agent, 'installedCore': Path(entry['core']).parent.name})
+    for root in claude_projects:
+        entry = state.get('claudeProjects', {}).get(str(Path(root)))
+        scopes.append({'scope': f'claude project {root}', 'installedCore': Path(entry['core']).parent.name if entry else None})
+    for root in codex_projects:
+        scopes.append({'scope': f'codex guidance {root}', 'installedCore': None})
+    for item in scopes:
+        item['updateAvailable'] = item['installedCore'] is not None and item['installedCore'] != current
+    roots = {Path(r) for r in claude_projects} | {Path(r) for r in codex_projects}
+    roots |= {Path(k.partition(':')[2]) for k in core.read_json(home / 'approvals.json', {})}
+    projects = []
+    for root in sorted(roots):
+        if not root.is_dir() or core.project_root(root) != root or not core.adapter_present(root):
+            continue
+        compat = adapter_compat(root)
+        item = {'root': str(root), 'adapter': compat}
+        if compat == 'compatible':
+            proof = core.adapter(root)[3]
+            item['approval'] = {a: approval_reason(home, root, a, proof) for a in core.AGENTS}
+            item['reapprovalRequired'] = [a for a, s in item['approval'].items() if s.startswith('stale')]
+        projects.append(item)
+    return {'versions': versions(), 'availableCore': current, 'scopes': scopes, 'projects': projects,
+            'nativeReviewRequired': any(s['updateAvailable'] for s in scopes), 'writes': 'none (read-only preview)'}
+
+
+def describe(root, agent, home):
+    checker, timeout, _, proof = core.adapter(root)
+    config = core.read_json(root / '.dune-hook.json')
+    lines = [f'Approve {agent} hook execution for {root}',
+             f'status now: {core.governance(home, root, agent)["approval"]}', 'files covered by this approval:']
+    lines += [f'  {name}  sha256 {sha}' for name, sha in proof.items()]
+    contracts = {n: core.RULES[n]['contract'] for n in config.get('rules', {})}
+    lines.append(f'rule contracts: {contracts or "none"}')
+    lines.append(f'checker: {checker.name if checker else "none (built-in rules only)"}; timeout {timeout}s')
+    rules = config.get('rules', {})
+    if 'comments' in rules:
+        rule = rules['comments']
+        lines.append(f"comments: base {rule['base']}; include {rule.get('include', ['*'])}; exclude {rule.get('exclude', [])}")
+    if 'sha256' in rules:
+        lines.append(f"sha256 protects {len(rules['sha256'])} file(s):")
+        lines += [f'  {name}  {sha}' for name, sha in rules['sha256'].items()]
+        mismatched = core.check_sha256(root, rules['sha256'])
+        lines += ['  WARNING ' + item for item in mismatched]
+    for entry in rules.get('evidence', []):
+        lines.append(f"evidence {entry['record']}: runs `{' '.join(entry['command'])}` over {entry['covers']}")
+    lines.append('Approval lets the Stop hook enforce these rules and lets `dune record` run the commands above.')
+    lines.append('Native Codex/Claude trust is separate and is not granted here.')
+    return '\n'.join(lines), proof, checker
+
+
+def cmd_approve(args, home, ask, tty):
+    root = detect(args.project)
+    text, proof, checker = describe(root, args.agent, home)
+    print(text)
+    if not tty:
+        raise ValueError('Approval needs an interactive terminal; nothing was approved')
+    if ask('Type "approve" to approve: ').strip() != 'approve':
+        print('Not approved.')
+        return 1
+    emit(core.approve(home, root, args.agent, proof['.dune-hook.json'],
+                      core.digest(checker.read_bytes()) if checker else None, expected=proof))
+    return 0
+
+
+def cmd_record(args, home, ask, tty):
+    response = core.record_evidence(home, detect(args.project), args.agent)
+    emit(response)
+    return 1 if any(response['recorded'].values()) else 0
+
+
+def cmd_release(args, home, ask, tty):
+    emit(core.release(home, detect(args.project)))
+    return 0
+
+
+def path_report():
+    found = shutil.which('dune')
+    folders = {sysconfig.get_path('scripts'), sysconfig.get_path('scripts', os.name + '_user')}
+    report = {'onPath': bool(found), 'command': found, 'scriptsDirectories': sorted(folders)}
+    if not found:
+        report['hint'] = 'dune is not on PATH; add one of scriptsDirectories (tools/Install-Dune.ps1 -CheckOnly explains)'
+    return report
+
+
+def pin_problem(root, name, pinned):
+    try:
+        data = core.project_file(root, name).read_bytes()
+    except (OSError, ValueError):
+        return 'missing'
+    if core.digest(data) == pinned:
+        return None
+    unix = data.replace(b'\r\n', b'\n')
+    if pinned in (core.digest(unix), core.digest(unix.replace(b'\n', b'\r\n'))):
+        return 'line-endings'
+    return 'changed'
+
+
+def npm_folder(root, command):
+    if command[0] not in ('npm', 'npx', 'node'):
+        return None
+    return (root / command[command.index('--prefix') + 1]) if '--prefix' in command[:-1] else root
+
+
+def deployment(home, root):
+    """Read-only cross-machine view: governance baseline, local trust and missing prerequisites."""
+    state = core.read_json(home / 'installation.json', {'agents': {}})
+    active = sorted(set(state.get('agents', {})) | ({'claude'} if str(root) in state.get('claudeProjects', {}) else set()))
+    report = {'root': str(root), 'approval': {a: core.governance(home, root, a)['approval'] for a in core.AGENTS},
+              'issues': [], 'next': []}
+    if not core.adapter_present(root):
+        report['adapter'] = 'absent'
+        return report
+    issues = report['issues']
+    try:
+        core.adapter(root)
+        rules = core.read_json(root / '.dune-hook.json').get('rules', {})
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        report['adapter'] = 'invalid'
+        issues.append('adapter invalid: ' + str(error))
+        return report
+    report['adapter'] = 'valid'
+    if 'comments' in rules and not core.has_commit(root, rules['comments']['base']):
+        shallow = core.git_output(root, 'rev-parse', '--is-shallow-repository').strip() == b'true'
+        issues.append(f"git history: comments base {rules['comments']['base'][:12]} is unavailable"
+                      + ('; shallow clone, run `git fetch --unshallow`' if shallow else '; fetch the full history'))
+    for name, pinned in sorted(rules.get('sha256', {}).items()):
+        problem = pin_problem(root, name, pinned)
+        if problem == 'line-endings':
+            issues.append(f'{name}: sha256 differs only by line endings (CRLF/LF); fix the checkout eol settings, do not re-pin')
+        elif problem:
+            issues.append(f'{name}: sha256 {problem}; restore it (changing the pin needs re-approval)')
+    entries = rules.get('evidence', [])
+    for entry in entries:
+        program = entry['command'][0]
+        if core.find_program(root, program) is None:
+            where = 'under the project' if '/' in program or '\\' in program else 'on PATH'
+            issues.append(f"dependency missing: `{program}` is not found {where} (needed by {entry['record']})")
+        folder = npm_folder(root, entry['command'])
+        if folder and (folder / 'package.json').is_file() and not (folder / 'node_modules').is_dir():
+            relative = folder.relative_to(root).as_posix()
+            issues.append(f"dependency missing: {'' if relative == '.' else relative + '/'}node_modules is absent; "
+                          'install the project dependencies (e.g. npm ci)')
+    if entries:
+        issues += core.check_evidence(root, entries)
+    for agent in active:
+        if report['approval'][agent] in ('missing', 'stale'):
+            report['next'].append(f'dune approve --agent {agent}')
+    if entries and any(i.startswith(tuple(e['record'] for e in entries)) for i in issues) and active:
+        report['next'].append(f'dune record --agent {active[0]}')
+    return report
+
+
+def cmd_diagnose(args, home, ask, tty):
+    if args.all:
+        result = core.diagnose(home)
+    else:
+        root = detect(args.project)
+        codex, claude, claude_projects, _ = core.registered(home)
+        local = [p for p in claude_projects if Path(p) == root]
+        result = core.diagnose(home, codex, claude, root, local)
+        result['deployment'] = deployment(home, root)
+    result['cli'] = path_report()
+    result['versions'] = versions()
+    emit(result)
+    return 0
+
+
+def parser():
+    top = argparse.ArgumentParser(prog='dune', description=__doc__)
+    top.add_argument('--version', action='version', version=core.VERSION)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument('--home', type=Path, help='Dune state (default ~/.dune-hooks)')
+    where = argparse.ArgumentParser(add_help=False)
+    where.add_argument('--agent', choices=core.AGENTS)
+    group = where.add_mutually_exclusive_group()
+    group.add_argument('--global', dest='global_scope', action='store_true', help="the agent's user-level hooks")
+    group.add_argument('--project', nargs='?', const='.', help='one Git/worktree root (default: the current one)')
+    where.add_argument('--agent-home', type=Path, help='override the agent home for --global')
+    current = argparse.ArgumentParser(add_help=False)
+    current.add_argument('--project', help='Git/worktree root (default: the current one)')
+    sub = top.add_subparsers(dest='command', required=True)
+    init = sub.add_parser('init', parents=[common, current], help='draft .dune-hook.json for this project')
+    init.add_argument('--write', action='store_true', help='create the files without the interactive prompt')
+    init.add_argument('--skip', action='append', default=[], choices=['comments', 'sha256', 'evidence'])
+    init.add_argument('--pin', action='append', default=[], help='extra file glob to protect with sha256')
+    init.add_argument('--unpin', action='append', default=[], help='file glob to leave out of the sha256 proposal')
+    init.add_argument('--comments-exclude', action='append', default=[], help='file glob the comments rule skips')
+    for name in ('install', 'update', 'remove'):
+        item = sub.add_parser(name, parents=[common, where])
+        if name == 'update':
+            item.add_argument('--all', action='store_true', help='every scope recorded in this Dune home')
+            item.add_argument('--check', action='store_true', help='read-only preview of the update')
+    restore = sub.add_parser('restore', parents=[common, where], help='roll back one backup')
+    restore.add_argument('--backup', type=Path, required=True)
+    restore.add_argument('--all', action='store_true', help='the scopes recorded in this Dune home (batch update)')
+    sub.add_parser('rules', parents=[common], help='built-in rules, supported scope and contract versions')
+    for name in ('approve', 'record'):
+        item = sub.add_parser(name, parents=[common, current])
+        item.add_argument('--agent', choices=core.AGENTS, required=True)
+    sub.add_parser('release', parents=[common, current], help='end governance of this project')
+    diagnose = sub.add_parser('diagnose', parents=[common, current])
+    diagnose.add_argument('--all', action='store_true', help='every scope recorded in this Dune home')
+    return top
+
+
+COMMANDS = {'init': cmd_init, 'install': cmd_install, 'update': cmd_install, 'remove': cmd_install,
+            'restore': cmd_restore, 'rules': cmd_rules, 'approve': cmd_approve, 'record': cmd_record, 'release': cmd_release,
+            'diagnose': cmd_diagnose}
+
+
+def main(argv=None, ask=input, interactive=None):
+    args = parser().parse_args(argv)
+    tty = sys.stdin.isatty() if interactive is None else interactive
+    try:
+        home = core.safe_path(args.home or default_home())
+        return COMMANDS[args.command](args, home, ask, tty)
+    except (KeyboardInterrupt, EOFError):
+        print('dune: no confirmation received; nothing was changed', file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        print('dune: ' + str(error), file=sys.stderr)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
