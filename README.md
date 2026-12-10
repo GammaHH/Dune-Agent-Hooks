@@ -1,5 +1,7 @@
 # Dune Agent Hooks
 
+English | [講中文](README.zh-TW.md)
+
 Dune makes Claude Code and Codex check their own work before they stop. When an agent
 finishes a turn, Dune runs your project's rules; if one fails, the agent gets the
 violations once to fix, and a repeated failure ends the loop with an "incomplete
