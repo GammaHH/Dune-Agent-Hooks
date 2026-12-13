@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased - structured violations, inventory and staged scopes (Stage 1)
+
+- Rules now produce structured violation records (`rule`, `file`, `line`, `message`, `fix`, `scope`); the hook
+  text is the unchanged rendering of them. The Stop hook scope (`normal`) is untouched.
+- `dune check --mode normal|inventory|staged`: read-only evaluation of the `comments` rule. `staged` reads exact
+  Git index blobs (never the working tree; unmerged entries are violations), `inventory` is a base-independent report.
+  It runs no project program, needs no approval and writes nothing. `sha256`, `evidence` and custom checkers are
+  reported as not checked.
+- Optional `rules.comments.onUnchecked` (`"report"` default, `"block"`): explicit, part of the approved adapter.
+  Existing adapters keep their bytes, approval proof and verdicts.
+- `dune rules` lists supported modes and policies. `docs/contracts.md` defines supported, selected and approved
+  rule contracts. No contract number changed. Core hash changes: update and re-review existing installs.
+
 ## Unreleased - `dune` CLI and project initialization
 
 - Add the `dune` command (`dune_hooks.cli`, `tools/Install-Dune.ps1`): default home

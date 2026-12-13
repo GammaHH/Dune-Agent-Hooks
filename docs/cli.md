@@ -40,6 +40,7 @@ systems use `python -m pip install --user .`. `dune diagnose` also reports `cli.
 | `dune install / update / remove` | Register, refresh or unregister the hook for one explicit scope. Never approves. |
 | `dune approve --agent A` | Show what is being approved, then call the Core's approval after a typed `approve`. |
 | `dune record --agent A` | Run the approved evidence commands (Core `record`). |
+| `dune check [--mode M]` | Read-only comments check (`normal`, `inventory`, `staged`); see below. |
 | `dune diagnose [--all]` | Core diagnostics plus a `deployment` section for this project. |
 | `dune release`, `dune restore --backup DIR` | Core `release`; Core rollback for the same explicit scope. |
 
@@ -60,6 +61,22 @@ systems use `python -m pip install --user .`. `dune diagnose` also reports `cli.
 - `dune update --all` is one transaction with one backup and prints `rollback`:
   `dune restore --all --backup <dir>` returns every registered scope to its previous bytes.
   Updates never approve; the changed hook definition still needs native review.
+
+## `dune check`: normal, inventory and staged scopes
+
+Only the `comments` rule has these scopes. `check` reads the adapter as data and Git objects; it never runs the
+custom `checker`, evidence commands or any other project program, needs no approval, and writes nothing (not
+even the Dune home). It exits 1 on violations in `normal` and `staged`, and always 0 for `inventory`.
+
+| Scope | Reads | Counts |
+| --- | --- | --- |
+| `normal` | working tree and `HEAD` against the approved `base` (what the Stop hook uses) | new lines only |
+| `staged` | the exact Git index blobs; the working tree is never read | new lines against the base. Unmerged entries are violations; staged deletions are ignored; a pure rename passes; binary or unparsable governed files are `cannot parse`; unsupported suffixes are ignored |
+| `inventory` | working-tree files (tracked and untracked, not ignored), base-independent | every comment or docstring; reports, never gates |
+
+`rules.comments.onUnchecked` is `report` (default: unchecked languages pass with a note) or `block` (each changed
+unchecked-language file is a violation; `inventory` still only lists them). The field is part of the adapter bytes, so
+changing it needs re-approval, and a Core that predates it rejects the adapter instead of ignoring the field.
 
 ## `dune init`
 

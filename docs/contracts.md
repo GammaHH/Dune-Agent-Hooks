@@ -37,6 +37,31 @@ Only Stop/SubagentStop are installed. Interrupt payloads pass without executing
 project code. A KeyboardInterrupt while running produces an incomplete/manual
 interruption response. Unknown/malformed events fail closed at the core contract.
 
+## Rule contracts: supported, selected and approved
+
+Three different things share the word "contract"; only the first exists today.
+
+| Term | Meaning | Where |
+| --- | --- | --- |
+| **supported** | The highest behaviour number this Core implements for a rule (`core.RULES[rule]['contract']`, shown by `dune rules`). | Core |
+| **selected** | The behaviour the project asks for. Today a project can only select by writing an optional field (for example `comments.onUnchecked`); an absent field always means the legacy behaviour. | adapter bytes |
+| **approved** | The exact adapter bytes (and, for a rule whose supported contract is above 1, `dune:rule-contracts`) a person approved. | `approvals.json` proof |
+
+Rules for any later change:
+
+1. **A global contract bump is not an opt-in.** Raising a supported number changes the approval proof of every
+   adapter that uses the rule (`dune:rule-contracts`) and would change their verdicts at once. Reserve it for an
+   incompatible semantic change that must be re-approved everywhere.
+2. **Opt-in behaviour is a new optional field or a new rule.** Contract 1 adds nothing to the proof, so approvals made
+   before this mechanism stay valid; an adapter that does not use the field keeps the same bytes, the same proof and
+   the same verdict. Using the field changes the adapter bytes, so it is approved like any adapter edit.
+3. **Old Cores fail closed.** An unknown rule or field is rejected (`validate_rules`) and the Stop hook reports
+   incomplete; it is never ignored.
+4. **Selected contract numbers are deferred.** If a verdict-changing behaviour ever needs per-project versions, a
+   `rules.<name>.contract` field (absent = 1) would be the *selected* number, bound by the adapter hash, accepted only
+   when it is not above the supported number, and added to the proof only when above 1. Stage 1 implements none of
+   this and keeps one supported number per rule.
+
 ## Trust boundary
 
 Dune approval is an explicit **project-execution** authorization, separate from

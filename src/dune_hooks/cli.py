@@ -338,10 +338,38 @@ def cmd_rules(args, home, ask, tty):
                'sha256': 'listed files must match their pinned SHA-256', 'evidence': 'a current, successful local record of an approved command over the covered files'}
     emit({'versions': versions(), 'rules': {
         name: {'contract': rule['contract'], 'summary': summary[name],
-               **({'enforced': list(rule['enforced']), 'reportedOnly': list(rule['reported'])} if 'enforced' in rule else {})}
+               'modes': list(rule['modes']), 'executesProjectCode': False,
+               **({'enforced': list(rule['enforced']), 'reportedOnly': list(rule['reported']),
+                   'onUnchecked': list(rule['onUnchecked']), 'onUncheckedDefault': 'report'} if 'enforced' in rule else {})}
         for name, rule in core.RULES.items()},
-        'changePolicy': 'A rule contract bump changes the approval proof of adapters that use it: re-approval is required.'})
+        'modeSemantics': {'normal': 'working tree and HEAD against the approved base (the Stop hook scope)',
+                          'inventory': 'every finding in the working tree, base-independent; read-only report',
+                          'staged': 'exact Git index blobs against the approved base; the working tree is never read'},
+        'changePolicy': 'A rule contract bump changes the approval proof of adapters that use it: re-approval is required.',
+        'contractSemantics': 'supported = the Core number above; selected and approved contracts are not per-project in this version (docs/contracts.md)'})
     return 0
+
+
+def cmd_check(args, home, ask, tty):
+    root = detect(args.project)
+    core.adapter(root)
+    config = core.read_json(root / '.dune-hook.json')
+    rules = config.get('rules', {})
+    report = {'mode': args.mode, 'project': str(root), 'executed': 'no project-controlled program',
+              'writes': 'none', 'rules': {}, 'notChecked': {}}
+    failed = False
+    if 'comments' in rules:
+        found, unchecked = core.scan_comments(root, rules['comments'], args.mode)
+        report['rules']['comments'] = {'violations': found, 'unchecked': sorted(unchecked),
+                                       'onUnchecked': rules['comments'].get('onUnchecked', 'report')}
+        failed = bool(found) and args.mode != 'inventory'
+    for name in ('sha256', 'evidence'):
+        if name in rules:
+            report['notChecked'][name] = 'no ' + args.mode + ' semantics; the Stop hook and diagnose evaluate it'
+    if 'checker' in config:
+        report['notChecked']['checker'] = 'a custom checker has no inventory or staged semantics and is never run by check'
+    emit(report)
+    return 1 if failed else 0
 
 
 def adapter_compat(root):
@@ -407,7 +435,8 @@ def describe(root, agent, home):
     rules = config.get('rules', {})
     if 'comments' in rules:
         rule = rules['comments']
-        lines.append(f"comments: base {rule['base']}; include {rule.get('include', ['*'])}; exclude {rule.get('exclude', [])}")
+        lines.append(f"comments: base {rule['base']}; include {rule.get('include', ['*'])}; exclude {rule.get('exclude', [])}"
+                     + (f"; unchecked languages: {rule['onUnchecked']}" if 'onUnchecked' in rule else ''))
     if 'sha256' in rules:
         lines.append(f"sha256 protects {len(rules['sha256'])} file(s):")
         lines += [f'  {name}  {sha}' for name, sha in rules['sha256'].items()]
@@ -566,6 +595,8 @@ def parser():
     restore.add_argument('--backup', type=Path, required=True)
     restore.add_argument('--all', action='store_true', help='the scopes recorded in this Dune home (batch update)')
     sub.add_parser('rules', parents=[common], help='built-in rules, supported scope and contract versions')
+    check = sub.add_parser('check', parents=[common, current], help='read-only comments check: normal, inventory or staged')
+    check.add_argument('--mode', choices=core.MODES, default='normal')
     for name in ('approve', 'record'):
         item = sub.add_parser(name, parents=[common, current])
         item.add_argument('--agent', choices=core.AGENTS, required=True)
@@ -576,7 +607,7 @@ def parser():
 
 
 COMMANDS = {'init': cmd_init, 'install': cmd_install, 'update': cmd_install, 'remove': cmd_install,
-            'restore': cmd_restore, 'rules': cmd_rules, 'approve': cmd_approve, 'record': cmd_record, 'release': cmd_release,
+            'restore': cmd_restore, 'rules': cmd_rules, 'check': cmd_check, 'approve': cmd_approve, 'record': cmd_record, 'release': cmd_release,
             'diagnose': cmd_diagnose}
 
 
