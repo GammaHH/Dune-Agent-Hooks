@@ -143,7 +143,8 @@ Project commands act on the Git root containing the current directory, or on `--
 | `dune approve --agent A` | Review and approve the adapter, checker and guidance; needs a terminal and the word `approve`. |
 | `dune record --agent A` | Run the approved evidence commands and store local records. |
 | `dune diagnose` | Project state, approval, deployment problems and next commands. `--all` shows every registered scope. |
-| `dune rules` | Built-in rules, enforced languages, and Core, adapter-schema and rule-contract versions. |
+| `dune rules` | Built-in rules, enforced languages, supported check modes and unchecked policies, and Core, adapter-schema and rule-contract versions. |
+| `dune check [--mode normal\|inventory\|staged]` | Read-only comments check. `staged` inspects the exact Git index blobs, `inventory` lists every finding in the working tree. Runs no project program and needs no approval. |
 | `dune update --check` | Read-only update preview (scope flags or `--all`). |
 | `dune update` | Refresh the registered hook to the installed Core (scope flags, or `--all`). |
 | `dune remove --agent A (--global \| --project)` | Unregister the hook or remove the guidance block. |
@@ -194,6 +195,8 @@ Removing the adapter file alone is reported as incomplete, not as a release.
 - **comments** is enforced for Python (`.py`), Java (`.java`) and Go (`.go`). JavaScript,
   TypeScript, PowerShell, shell, C/C++, C#, Rust, Ruby, PHP, Kotlin, Swift, Lua, SQL and
   batch files are only reported as unchecked; other languages are not examined.
+- `comments.onUnchecked` is `report` unless you set it. `report` keeps today's behaviour: changed files of languages Dune cannot check pass with a note. `block` (explicit, part of the approved adapter) turns each such changed file into a violation. Existing adapters are unaffected.
+- `dune check` covers only the `comments` rule. `sha256`, `evidence` and custom checkers have no inventory or staged semantics yet and are reported as not checked, never run.
 - The comments base is fixed when you approve it; commits never move it. Refreshing it means
   editing the adapter and approving again, which also needs the base commit in your clone.
 - sha256 compares exact bytes, so line-ending conversion changes a hash.

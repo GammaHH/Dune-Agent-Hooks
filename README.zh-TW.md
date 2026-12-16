@@ -131,7 +131,8 @@ dune record --agent claude
 | `dune approve --agent A` | 審閱並核准 adapter、checker 與 guidance；需要終端機並輸入 `approve`。 |
 | `dune record --agent A` | 執行已核准的 evidence 命令並保存本機紀錄。 |
 | `dune diagnose` | 專案狀態、核准、部署問題與下一步。`--all` 顯示所有已註冊範圍。 |
-| `dune rules` | 內建規則、強制檢查的語言，以及 Core、adapter schema 與規則契約版本。 |
+| `dune rules` | 內建規則、強制檢查的語言、支援的檢查模式與未檢查語言策略，以及 Core、adapter schema 與規則契約版本。 |
+| `dune check [--mode normal\|inventory\|staged]` | 唯讀的 comments 檢查。`staged` 檢視 Git index 中的確切 blob，`inventory` 列出工作樹中所有發現。不執行任何專案程式，也不需要核准。 |
 | `dune update --check` | 唯讀的更新預覽（範圍參數或 `--all`）。 |
 | `dune update` | 將已註冊的 Hook 更新到目前安裝的 Core（範圍參數或 `--all`）。 |
 | `dune remove --agent A (--global \| --project)` | 取消註冊 Hook 或移除 guidance 區塊。 |
@@ -179,6 +180,8 @@ dune release                             # 結束治理：刪除此專案的核�
 
 - **comments** 強制檢查 Python（`.py`）、Java（`.java`）、Go（`.go`）。JavaScript、TypeScript、PowerShell、
   shell、C/C++、C#、Rust、Ruby、PHP、Kotlin、Swift、Lua、SQL 與批次檔只會回報為未檢查；其他語言不會檢視。
+- `comments.onUnchecked` 未設定時為 `report`：維持現狀，無法檢查語言的變更檔案會通過並附上說明。`block`（需明確設定，並屬於已核准的 adapter 內容）會把每個此類變更檔案視為違規。既有 adapter 不受影響。
+- `dune check` 只涵蓋 `comments` 規則。`sha256`、`evidence` 與自訂 checker 尚無 inventory 或 staged 語意，會回報為未檢查，絕不執行。
 - comments 基準在你核准時固定，新的 commit 不會移動它。要更新基準需修改 adapter 並重新核准，
   且你的 clone 必須包含該基準 commit。
 - sha256 比對的是完整位元組，因此換行轉換會改變雜湊。

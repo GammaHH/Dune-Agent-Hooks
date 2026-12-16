@@ -157,7 +157,7 @@ both exist their violations are reported together. See `examples/rules.json`.
 
 | Rule | Configuration | Violation |
 | --- | --- | --- |
-| `comments` | `base` (required), `include`/`exclude` patterns | New comment or Python docstring relative to `base`, in the working tree or in `HEAD`. Python, Java and Go only |
+| `comments` | `base` (required), `include`/`exclude` patterns, optional `onUnchecked` | New comment or Python docstring relative to `base`, in the working tree or in `HEAD`. Python, Java and Go only |
 | `sha256` | `{"file": "<full sha256>"}` | Pinned file changed or missing (raw bytes, so line-ending conversion counts) |
 | `evidence` | `record`, `covers`, `command` | Record missing, incomplete, failed, or not matching the current covered files |
 
@@ -178,6 +178,18 @@ language.** Changed files of known unchecked types pass with a `systemMessage`
 naming them. Reliable JS/TS comment detection needs a real parser (TypeScript or
 Babel) from Node dependencies, which the single pinned Core cannot hash or ship;
 use a project `checker` for those languages.
+
+`comments.onUnchecked` chooses what a changed file of such a language means: `"report"` (the default and the
+behaviour of every existing adapter) passes with the note above; `"block"` makes each such file a violation. It
+is an explicit field of the approved adapter, so setting it needs re-approval, and Dune never adds it for you.
+
+### Read-only inspection: `dune check`
+
+`dune check --mode normal|inventory|staged` evaluates the `comments` rule without a hook, an approval, a write or
+any project program (the custom `checker` and evidence commands are never run). `staged` reads the exact Git
+index blobs, never the working tree, and treats unmerged entries as violations; `inventory` lists every
+comment in the working tree regardless of the base and never fails. `sha256`, `evidence` and custom checkers are
+reported as not checked in every mode: they have no inventory or staged semantics. See [cli.md](cli.md).
 
 `record --home $DuneHome --agent claude --project $Project` runs the approved
 evidence commands and writes `{completed, exitCode, adapterSha256, command,

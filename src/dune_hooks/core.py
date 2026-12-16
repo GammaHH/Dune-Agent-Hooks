@@ -1,4 +1,4 @@
-﻿"""Shared Dune core, derived from verified v1 seed; see docs/migration.md."""
+"""Shared Dune core, derived from verified v1 seed; see docs/migration.md."""
 import argparse
 import ast
 import copy
@@ -30,8 +30,11 @@ COMMENTED = ('.py', '.java', '.go')
 UNCHECKED = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx', '.ps1', '.psm1', '.c', '.h', '.cc',
              '.cpp', '.hpp', '.cs', '.rs', '.rb', '.sh', '.kt', '.swift', '.php', '.lua', '.sql', '.bat', '.cmd')
 ADAPTER_SCHEMA = 1
-RULES = {'comments': {'contract': 1, 'enforced': COMMENTED, 'reported': UNCHECKED},
-         'sha256': {'contract': 1}, 'evidence': {'contract': 1}}
+MODES = ('normal', 'inventory', 'staged')
+UNCHECKED_POLICIES = ('report', 'block')
+RULES = {'comments': {'contract': 1, 'enforced': COMMENTED, 'reported': UNCHECKED,
+                      'modes': MODES, 'onUnchecked': UNCHECKED_POLICIES},
+         'sha256': {'contract': 1, 'modes': ('normal',)}, 'evidence': {'contract': 1, 'modes': ('normal',)}}
 C_TOKENS = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`[^`]*`'
                       r'|(?P<comment>//[^\n]*|/\*.*?\*/)', re.DOTALL)
 
@@ -194,9 +197,11 @@ def validate_rules(rules):
         raise ValueError('rules must name comments, sha256 and/or evidence')
     if 'comments' in rules:
         value = rules['comments']
-        if (not isinstance(value, dict) or set(value) - {'base', 'include', 'exclude'}
-                or any(not strings(v) for k, v in value.items() if k != 'base')):
-            raise ValueError('rules.comments accepts base and include/exclude pattern lists')
+        if (not isinstance(value, dict) or set(value) - {'base', 'include', 'exclude', 'onUnchecked'}
+                or any(not strings(v) for k, v in value.items() if k not in ('base', 'onUnchecked'))):
+            raise ValueError('rules.comments accepts base, include/exclude pattern lists and onUnchecked')
+        if 'onUnchecked' in value and value['onUnchecked'] not in UNCHECKED_POLICIES:
+            raise ValueError('rules.comments.onUnchecked must be "report" or "block"')
         if not isinstance(value.get('base'), str) or not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', value['base']):
             raise ValueError('rules.comments.base must be a full commit id (git rev-parse HEAD)')
     if 'sha256' in rules:
@@ -283,70 +288,139 @@ def has_commit(root, commit):
         return False
 
 
-def check_comments(root, rule):
-    """Compare HEAD and the working tree with the approved base; commits never move it.
+def violation(rule, file, message, line=None, fix=None, scope='normal'):
+    """One structured finding. Hook output is its `render`; nothing else reads the text."""
+    return {'rule': rule, 'file': file, 'line': line, 'message': message, 'fix': fix, 'scope': scope}
 
-    Blob bytes are compared directly, so index flags, replace refs and diff attributes do not matter.
+
+def render(item):
+    place = item['file'] + (f":{item['line']}" if item['line'] is not None else '')
+    return f"{place}: {item['rule']}: {item['message']}" + (f"; {item['fix']}" if item['fix'] else '')
+
+
+def index_entries(root):
+    """Exact Git index content: name -> [(mode, blob id, stage)]. Reads only; never the working tree."""
+    entries = {}
+    for item in git_output(root, 'ls-files', '--stage', '-z').split(b'\0'):
+        if item:
+            meta, name = item.split(b'\t', 1)
+            mode, oid, stage = meta.decode('ascii').split()
+            entries.setdefault(os.fsdecode(name), []).append((mode, oid, int(stage)))
+    return entries
+
+
+def scan_comments(root, rule, mode='normal'):
+    """Structured comment findings: (violations, unchecked file names).
+
+    normal    working tree and HEAD against the approved base; only new lines count
+    staged    the exact index blobs against the approved base; the working tree is never read
+    inventory every comment in the working tree, base-independent; reports, never gates
+    No mode runs project-controlled programs.
     """
-    base = rule['base']
-    if not has_commit(root, base):
-        return [f'.dune-hook.json: comments: base commit {base[:12]} is unavailable; restore that history'], []
-    original = tree_files(root, base)
-    moved = set(original.values())
-    head = tree_files(root, 'HEAD')
-    names = git_names(root, 'ls-files', '--cached', '--others', '--exclude-standard') | set(head)
+    if mode not in MODES:
+        raise ValueError('Unknown check mode: ' + str(mode))
     found, unchecked = [], []
+    include, exclude = rule.get('include', ['*']), rule.get('exclude', [])
+
+    def note(name, message, line=None, fix=None):
+        found.append(violation('comments', name, message, line, fix, mode))
+
+    original = moved = head = entries = None
+    if mode != 'inventory':
+        base = rule['base']
+        if not has_commit(root, base):
+            return [violation('comments', '.dune-hook.json', f'base commit {base[:12]} is unavailable',
+                              fix='restore that history', scope=mode)], []
+        original = tree_files(root, base)
+        moved = set(original.values())
+    if mode == 'staged':
+        entries = index_entries(root)
+        names = set(entries)
+    else:
+        head = tree_files(root, 'HEAD') if mode == 'normal' else {}
+        names = git_names(root, 'ls-files', '--cached', '--others', '--exclude-standard') | set(head)
     for name in sorted(names):
         suffix = Path(name).suffix.lower()
-        if (suffix not in COMMENTED + UNCHECKED or not matches(name, rule.get('include', ['*']))
-                or matches(name, rule.get('exclude', []))):
+        if suffix not in COMMENTED + UNCHECKED or not matches(name, include) or matches(name, exclude):
             continue
         versions = []
-        if (root / name).is_file():
+        if mode == 'staged':
+            if any(stage for _, _, stage in entries[name]):
+                note(name, 'unmerged index entry; the merge is unresolved', fix='resolve and stage the file')
+                continue
+            file_mode, oid, _ = entries[name][0]
+            if file_mode not in ('100644', '100755'):
+                continue
             try:
-                versions.append(('', project_file(root, name).read_bytes()))
-            except (OSError, ValueError) as error:
-                found.append(f'{name}: comments: cannot read ({error})')
-        if name in head and head[name] != original.get(name):
-            versions.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
-        previous = git_output(root, 'cat-file', 'blob', original[name]) if name in original else b''
+                versions.append(('', git_output(root, 'cat-file', 'blob', oid)))
+            except subprocess.CalledProcessError as error:
+                note(name, f'cannot read index blob ({error})')
+        else:
+            if (root / name).is_file():
+                try:
+                    versions.append(('', project_file(root, name).read_bytes()))
+                except (OSError, ValueError) as error:
+                    note(name, f'cannot read ({error})')
+            if mode == 'normal' and name in head and head[name] != original.get(name):
+                versions.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
+        previous = git_output(root, 'cat-file', 'blob', original[name]) if mode != 'inventory' and name in original else b''
         reported = set()
         for where, data in versions:
-            oid = blob_id(data, base)
-            unix = blob_id(data.replace(b'\r\n', b'\n'), base)
-            if oid == original.get(name) or (name not in original and {oid, unix} & moved):
-                continue
-            lines = added_lines(previous, data) if name in original else None
-            if lines == set():
-                continue
+            lines = None
+            if mode != 'inventory':
+                oid = blob_id(data, base)
+                unix = blob_id(data.replace(b'\r\n', b'\n'), base)
+                if oid == original.get(name) or (name not in original and {oid, unix} & moved):
+                    continue
+                lines = added_lines(previous, data) if name in original else None
+                if lines == set():
+                    continue
             if suffix in UNCHECKED:
                 unchecked.append(name)
                 break
             try:
                 comments = comment_lines(name, data)
             except (SyntaxError, ValueError, tokenize.TokenError) as error:
-                found.append(f'{name}: comments: cannot parse{where} ({error}); fix the file')
+                note(name, f'cannot parse{where} ({error})', fix='fix the file')
                 continue
             for first, last in comments:
                 if first not in reported and (lines is None or lines.intersection(range(first, last + 1))):
                     reported.add(first)
-                    found.append(f'{name}:{first}: comments: remove this comment/docstring{where}; '
-                                 'express intent in names, types or tests')
+                    note(name, f'remove this comment/docstring{where}', first,
+                         'express intent in names, types or tests')
+    if mode != 'inventory' and rule.get('onUnchecked') == 'block':
+        found += [violation('comments', name, 'a changed file of a language Dune cannot check',
+                            fix='check it with a project checker, or set rules.comments.onUnchecked to "report" '
+                                '(the adapter change needs re-approval)', scope=mode) for name in unchecked]
+        unchecked = []
     return found, unchecked
 
 
-def check_sha256(root, pins):
+def check_comments(root, rule, mode='normal'):
+    """Compare HEAD and the working tree with the approved base; commits never move it.
+
+    Blob bytes are compared directly, so index flags, replace refs and diff attributes do not matter.
+    """
+    found, unchecked = scan_comments(root, rule, mode)
+    return [render(item) for item in found], unchecked
+
+
+def sha256_violations(root, pins):
     found = []
     for name, expected in sorted(pins.items()):
         try:
             actual = digest(project_file(root, name).read_bytes())
         except (OSError, ValueError):
-            found.append(f'{name}: sha256: pinned file missing; restore it')
+            found.append(violation('sha256', name, 'pinned file missing', fix='restore it'))
             continue
         if actual != expected:
-            found.append(f'{name}: sha256: got {actual[:12]}, pinned {expected[:12]}; restore the file '
-                         '(changing the pin needs user re-approval)')
+            found.append(violation('sha256', name, f'got {actual[:12]}, pinned {expected[:12]}',
+                                   fix='restore the file (changing the pin needs user re-approval)'))
     return found
+
+
+def check_sha256(root, pins):
+    return [render(item) for item in sha256_violations(root, pins)]
 
 
 def covered(root, entry):
@@ -377,7 +451,7 @@ def record_path(root, name):
     return path
 
 
-def check_evidence(root, entries):
+def evidence_violations(root, entries):
     found = []
     adapter_sha = digest((root / '.dune-hook.json').read_bytes())
     for entry in entries:
@@ -388,22 +462,26 @@ def check_evidence(root, entries):
             if not isinstance(record, dict) or not isinstance(record.get('files'), dict):
                 raise ValueError('no files map')
         except (OSError, ValueError) as error:
-            found.append(f'{name}: evidence: missing or unusable record ({error})')
+            found.append(violation('evidence', name, f'missing or unusable record ({error})'))
             continue
         current = covered(root, entry)
         differing = sorted(n for n in current.keys() | record['files'].keys()
                            if current.get(n) != record['files'].get(n))
         if record.get('adapterSha256') != adapter_sha or record.get('command') != entry['command']:
-            found.append(f'{name}: evidence: recorded under different acceptance rules or command')
+            found.append(violation('evidence', name, 'recorded under different acceptance rules or command'))
         elif record.get('completed') is not True:
-            found.append(f'{name}: evidence: run did not complete')
+            found.append(violation('evidence', name, 'run did not complete'))
         elif type(record.get('exitCode')) is not int or record['exitCode'] != 0:
-            found.append(f'{name}: evidence: recorded run failed (exitCode {record.get("exitCode")})')
+            found.append(violation('evidence', name, f'recorded run failed (exitCode {record.get("exitCode")})'))
         elif differing:
-            found.append(f'{name}: evidence: stale for {len(differing)} file(s): ' + ', '.join(differing[:5]))
+            found.append(violation('evidence', name, f'stale for {len(differing)} file(s): ' + ', '.join(differing[:5])))
         elif not current:
-            found.append(f'{name}: evidence: covers patterns match no file')
+            found.append(violation('evidence', name, 'covers patterns match no file'))
     return found
+
+
+def check_evidence(root, entries):
+    return [render(item) for item in evidence_violations(root, entries)]
 
 
 def check_rules(root, rules, home, agent):

@@ -88,6 +88,30 @@ MUTATIONS += [
     ('cli-nested-npm-prefix', "        prefix = ['npm'] if folder == '.' else ['npm', '--prefix', folder]", "        prefix = ['npm']",
      'test_dune_cli.Init.test_nested_package_json_yields_prefixed_drafts_that_are_never_run'),
 ]
+MUTATIONS += [
+    ('staged-reads-working-tree', "                versions.append(('', git_output(root, 'cat-file', 'blob', oid)))",
+     "                versions.append(('', project_file(root, name).read_bytes()))",
+     'test_stage1.Scopes.test_staged_reads_index_blobs_and_never_the_working_tree'),
+    ('unmerged-entry-passes', '            if any(stage for _, _, stage in entries[name]):', '            if False:',
+     'test_stage1.Scopes.test_unmerged_index_entries_fail_closed_only_for_governed_files'),
+    ('inventory-requires-base', "    if mode != 'inventory':\n        base = rule['base']",
+     "    if True:\n        base = rule['base']",
+     'test_stage1.Scopes.test_unavailable_base_is_a_violation_but_inventory_needs_no_base'),
+    ('unchecked-block-ignored', "    if mode != 'inventory' and rule.get('onUnchecked') == 'block':", '    if False:',
+     'test_stage1.Verdicts.test_unchecked_languages_report_by_default_and_block_only_by_explicit_choice'),
+    ('unchecked-default-blocks', "rule.get('onUnchecked') == 'block'", "rule.get('onUnchecked') != 'report'",
+     'test_stage1.Verdicts.test_unchecked_languages_report_by_default_and_block_only_by_explicit_choice'),
+    ('unchecked-policy-unvalidated', "        if 'onUnchecked' in value and value['onUnchecked'] not in UNCHECKED_POLICIES:",
+     '        if False:', 'test_stage1.Verdicts.test_policy_values_are_validated_and_an_edit_needs_reapproval'),
+    ('record-render-drops-fix', "(f\"; {item['fix']}\" if item['fix'] else '')", "''",
+     'test_stage1.Verdicts.test_structured_records_render_to_the_exact_legacy_hook_text'),
+    ('cli-check-inventory-gates', "failed = bool(found) and args.mode != 'inventory'", 'failed = bool(found)',
+     'test_stage1.Check.test_check_modes_exit_codes_and_report_shape'),
+    ('cli-check-runs-checker', "    core.adapter(root)\n    config = core.read_json(root / '.dune-hook.json')\n    rules = config.get('rules', {})\n    report = {'mode'",
+     "    checker = core.adapter(root)[0]\n    checker and subprocess.run([sys.executable, str(checker)], cwd=root)\n"
+     "    config = core.read_json(root / '.dune-hook.json')\n    rules = config.get('rules', {})\n    report = {'mode'",
+     'test_stage1.Check.test_unapproved_project_programs_never_run_and_nothing_is_written'),
+]
 if os.name == 'nt':
     MUTATIONS.append(('evidence-command-resolution',
                       "    return [find_program(root, command[0]) or (str(root / command[0]) if pathlike else command[0]), *command[1:]]",

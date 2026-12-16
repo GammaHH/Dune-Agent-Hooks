@@ -586,3 +586,18 @@ committed comment blocked with one continuation, deleted adapter incomplete,
 still governed after remove/reinstall, release silent, release restored,
 adapter restored passes. Live settings unchanged. Not covered natively: trust UI,
 interruption, SubagentStop, evidence rule, Codex.
+
+
+## Stage 1: structured violations, inventory and staged scopes (2026-12-13)
+
+Authorised by the Phase 1 review (D-1..D-8 resolved; only Stage 1). Baseline main
+`8093010`: 167 tests, 27 controls. Stage 1: 191 tests, 36 controls, all green locally
+(`.local/regression-20261213T0311456033517Z/`). Rules emit structured records
+(hook text unchanged); `dune check --mode normal|inventory|staged` is read-only, runs
+no project program and needs no approval; `staged` reads exact index blobs;
+`comments.onUnchecked` is optional, default `report`. No rule contract number changed;
+supported/selected/approved semantics are documented in `docs/contracts.md`.
+Limits: modes cover `comments` only; `sha256`, `evidence` and custom checkers are
+reported as not checked; no native lifecycle run for this Core; Linux/Windows CI result
+for the PR head is recorded in the PR. Not implemented: restricted APIs, analyzer packs,
+linters, pre-commit, new hook events, cleanup.
