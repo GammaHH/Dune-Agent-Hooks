@@ -601,3 +601,32 @@ Limits: modes cover `comments` only; `sha256`, `evidence` and custom checkers ar
 reported as not checked; no native lifecycle run for this Core; Linux/Windows CI result
 for the PR head is recorded in the PR. Not implemented: restricted APIs, analyzer packs,
 linters, pre-commit, new hook events, cleanup.
+## Stage 1.1 corrective review handoff (2026-12-16)
+
+Base main 3660ae3 has the reviewed PR #10 tree (191 tests, 35 Linux / 36 Windows
+controls per environment, [run 49060516909](https://github.com/GammaHH/Dune-Agent-Hooks/actions/runs/49060516909)).
+The independent review is preserved locally in .local/review-10/checkpoint.md.
+[Comments contract 2](docs/contracts.md#comments-contract-2) records F1–F4, mode boundaries,
+ambiguous moves and the global reapproval requirement. No deployment or native lifecycle run.
+
+Seven of eight initial Git fixtures failed on the base (copy, duplicate destinations,
+reverse line endings, language change, case dispatch, NUL and same-line inventory).
+The modified move already passed. Added isolated settings, case-only move and independent
+HEAD allocation coverage. Windows Python 3.12.10 passed 202 tests and detected 49/49
+controls with source restored and monitored settings unchanged. Local evidence under
+.local/s11-before-20261216225813310, .local/s11-final-20261216230531865 and
+.local/stage11-controls. Initial suite failure retained in .local/s11-suite-20261216225934544.
+Windows environment restoration lost an empty injected Git value. Only test children
+excluded the injected Sites configuration after checking its keys. No hook changes.
+
+Acceptance requires exact-head four-job CI logs and independent technical review.
+See the corrective PR for CI evidence. No merge authorized. Before pre-commit work,
+decide which adapter snapshot governs divergent index and worktree versions and
+how to disclose unrecognized extensions. Today the adapter is read from disk and
+unknown extensions are ignored.
+
+Roadmap in order: Stage 1.1 closure, Python Restricted API Governance, exception
+handlers and configurable sleep, canonical Dune Skill and natural-language proposals,
+npm distribution PoC, rule lifecycle, analyzer and linter integration, complexity and
+redundancy, agent operation governance, optional Lean formal verification. Stage 2
+has not started.

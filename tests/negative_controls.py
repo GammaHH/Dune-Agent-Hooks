@@ -112,6 +112,29 @@ MUTATIONS += [
      "    config = core.read_json(root / '.dune-hook.json')\n    rules = config.get('rules', {})\n    report = {'mode'",
      'test_stage1.Check.test_unapproved_project_programs_never_run_and_nothing_is_written'),
 ]
+HARDENING = 'test_hardening.Hardening.test_'
+MUTATIONS += [
+    ('copy-as-rename', 'or present(name)):', 'or False):', HARDENING + 'copy'),
+    ('reuse-removal', 'pool[key] -= 1', 'pool[key] -= 0', HARDENING + 'unique'),
+    ('raw-rename', "return blob_id(data.replace(b'\\r\\n', b'\\n'), like)", 'return blob_id(data, like)', HARDENING + 'endings'),
+    ('modified-rename', 'if pool[key] > 0:', 'if pool:', HARDENING + 'modified'),
+    ('cross-language', 'if pool[key] > 0:', 'if pool[key] > 0 or suffix == ".py":', HARDENING + 'language'),
+    ('case-dispatch', "if suffix != '.py':", "if not name.endswith('.py'):", HARDENING + 'case'),
+    ('case-directive', "suffix == '.go' and", "name.endswith('.go') and", HARDENING + 'case'),
+    ('binary-source', "if suffix in COMMENTED and b'\\0' in data:", 'if False:', HARDENING + 'binary'),
+    ('collapse-occurrences', "(mode == 'inventory' or first not in reported)", 'first not in reported', HARDENING + 'occurrences'),
+    ('index-hunks', "versions.append(('', git_output(root, 'cat-file', 'blob', oid)))",
+     "versions.append(('', project_file(root, name).read_bytes()))",
+     'test_stage1.Scopes.test_partial_staging_inspects_only_the_staged_hunks'),
+    ('legacy-proof', "'comments': {'contract': 2", "'comments': {'contract': 1",
+     'test_stage1.Verdicts.test_schema_one_adapter_proof_and_approval_are_unchanged'),
+    ('inspection-write', '    original = head = entries = None',
+     "    (root / 'unexpected').touch()\n    original = head = entries = None", 'test_stage1.Scopes.test_scans_are_read_only'),
+    ('settings-write', '    original = head = entries = None',
+     "    (Path(os.environ['CODEX_HOME']) / 'hooks.json').write_bytes(b'changed')\n    original = head = entries = None",
+     HARDENING + 'settings'),
+]
+
 if os.name == 'nt':
     MUTATIONS.append(('evidence-command-resolution',
                       "    return [find_program(root, command[0]) or (str(root / command[0]) if pathlike else command[0]), *command[1:]]",

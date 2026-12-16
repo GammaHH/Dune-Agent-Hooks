@@ -62,6 +62,29 @@ Rules for any later change:
    when it is not above the supported number, and added to the proof only when above 1. Stage 1 implements none of
    this and keeps one supported number per rule.
 
+## Comments contract 2
+
+Stage 1.1 changes the supported `comments` contract globally. The adapter schema stays at 1.
+On Core upgrade the proof gains `dune:rule-contracts` for comments. Every earlier approval
+using comments becomes stale, even for projects without affected files. Stop requires renewed
+human approval per root and agent. Updates never grant approval. Adapters without comments
+keep their proofs. Rolling back the Core also requires a matching proof.
+
+| Finding | Previous comments verdict | Corrected verdict | Modes | Contract and proof |
+|---|---|---|---|---|
+| F1 | Any matching base blob could exempt copies and unrelated suffixes | Only eligible removals exempt one matching destination each | normal, staged | 2, reapprove |
+| F2 | Mixed case could miss Python comments or flag Go directives | Lowercase extension dispatch matches reported capabilities | normal, staged, inventory | 2, reapprove |
+| F3 | Lexical scans could accept NUL | Explicit parse finding for NUL in governed text | normal, staged, inventory | 2, reapprove |
+| F4 | Same-line occurrences collapsed | Report each occurrence, still advisory | inventory only | No independent proof change, ships with 2 |
+
+Each of HEAD, working tree and index has its own removal counts. Within the configured scope,
+group removed regular base files by lowercase suffix and exact bytes after CRLF-to-LF conversion.
+For each new destination in Python string path order, consume one available match. Multiple
+identical sources are interchangeable. Git cannot establish intent here, so an unrelated
+deletion of identical content can count as a move. A retained source contributes nothing.
+Any excess, edited or differently classified destination is new. No similarity threshold applies.
+Unchanged base content retains the normal baseline exemption. Java and Go use lexical scanning.
+
 ## Trust boundary
 
 Dune approval is an explicit **project-execution** authorization, separate from

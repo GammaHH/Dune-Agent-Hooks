@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased - Stage 1.1 comments contract 2
+
+- **Reapproval required** for every adapter using comments after Core upgrade. Schema 1 remains valid.
+  This supersedes the Stage 1 approval notes below. Other rule contracts stay at 1.
+- Match removed sources once per snapshot and extension, treating CRLF and LF alike.
+  Scan copies, excess destinations and edited moves as new files.
+- Apply extension rules regardless of case, preserve Go directives and report NUL as a parse failure.
+- List every inventory occurrence while preserving Stop message deduplication.
+
 ## Unreleased - structured violations, inventory and staged scopes (Stage 1)
 
 - Rules now produce structured violation records (`rule`, `file`, `line`, `message`, `fix`, `scope`); the hook

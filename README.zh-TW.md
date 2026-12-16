@@ -163,6 +163,11 @@ dune update --all             # 單一 transaction；會印出 "rollback" 命令
 受影響專案會顯示 `reapprovalRequired`，在你再次執行 `dune approve --agent A` 之前，
 Stop Hook 會回報該專案未完成；更新本身絕不會自動核准。契約沒有變動的規則，原有核准繼續有效。
 
+**升級至 Stage 1.1。** 升級 Core 時，所有使用 `comments` 的 adapter 都會套用契約 2。
+先用 `dune update --check --all` 預覽影響範圍。升級後，請為每個受影響的專案及各 Agent
+逐一審閱並重新核准。在此之前，Stop 會回報驗收未完成。無須改寫 schema 1 的 adapter。
+尚未升級且已固定版本的安裝不受影響。
+
 **回滾。** 每次寫入都有備份。使用印出的命令，例如 `dune restore --all --backup <dir>`，
 或明確範圍形式 `dune restore --agent claude --project --backup <dir>`。若檔案在那之後被修改過，
 回滾會拒絕執行。
@@ -177,6 +182,13 @@ dune release                             # 結束治理：刪除此專案的核�
 只刪除 adapter 檔案會被回報為「未完成」，不算解除治理。
 
 ## 支援語言與已知限制
+
+副檔名比對不分大小寫，Python 解析與 Go 指令辨識也採用相同規則。變更的 Python、Java、
+Go 原始碼若含 NUL 位元組，會回報解析失敗。Java 和 Go 僅做詞彙分析。inventory 逐一列出
+同一行的多個註解，Stop 則每行只顯示一則註解訊息。重新命名須有檢查範圍內已移除的來源檔，
+且副檔名相同、統一 CRLF 與 LF 後內容一致。依目的路徑排序，每個來源只能配對一次。
+複製或移動後修改的檔案視為新檔。staged 從索引讀取原始碼，從工作樹讀取 adapter。
+詳見[配對規則](docs/contracts.md#comments-contract-2)。
 
 - **comments** 強制檢查 Python（`.py`）、Java（`.java`）、Go（`.go`）。JavaScript、TypeScript、PowerShell、
   shell、C/C++、C#、Rust、Ruby、PHP、Kotlin、Swift、Lua、SQL 與批次檔只會回報為未檢查；其他語言不會檢視。

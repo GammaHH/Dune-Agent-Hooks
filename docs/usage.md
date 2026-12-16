@@ -170,7 +170,8 @@ with `--adapter-sha` and no `--checker-sha`.
 It is part of the approved adapter, so Dune never moves it: committing does not
 hide a comment. Move it only by editing the adapter and approving again. File
 blobs are compared directly (index flags, replace refs and diff attributes have
-no effect). A pure rename passes; a renamed and edited file counts as new. A
+no effect). A [matching removal](contracts.md#comments-contract-2) exempts one pure rename.
+Copies and renamed files with edits count as new. A
 shallow clone without the base reports a violation.
 
 **Not checked: JavaScript, TypeScript, JSX, TSX, PowerShell and every other
@@ -187,7 +188,7 @@ is an explicit field of the approved adapter, so setting it needs re-approval, a
 
 `dune check --mode normal|inventory|staged` evaluates the `comments` rule without a hook, an approval, a write or
 any project program (the custom `checker` and evidence commands are never run). `staged` reads the exact Git
-index blobs, never the working tree, and treats unmerged entries as violations; `inventory` lists every
+index source blobs with the working-tree adapter and flags governed conflicts. `inventory` lists every
 comment in the working tree regardless of the base and never fails. `sha256`, `evidence` and custom checkers are
 reported as not checked in every mode: they have no inventory or staged semantics. See [cli.md](cli.md).
 
