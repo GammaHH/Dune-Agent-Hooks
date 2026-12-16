@@ -334,11 +334,15 @@ def cmd_restore(args, home, ask, tty):
 
 
 def cmd_rules(args, home, ask, tty):
-    summary = {'comments': 'no new comments/docstrings relative to an approved base commit',
+    summary = {'restrictedApis': 'new Python builtin calls including direct import aliases, static analysis only',
+               'comments': 'no new comments/docstrings relative to an approved base commit',
                'sha256': 'listed files must match their pinned SHA-256', 'evidence': 'a current, successful local record of an approved command over the covered files'}
     emit({'versions': versions(), 'rules': {
         name: {'contract': rule['contract'], 'summary': summary[name],
                'modes': list(rule['modes']), 'executesProjectCode': False,
+               **({'enforced': ['.py'], 'apis': list(core.PYTHON_APIS), 'extensionCaseSensitive': False,
+                   'optIn': True, 'limitations': 'no dynamic resolution or control-flow analysis'}
+                  if name == 'restrictedApis' else {}),
                **({'enforced': list(rule['enforced']), 'reportedOnly': list(rule['reported']),
                    'extensionCaseSensitive': False,
                    'onUnchecked': list(rule['onUnchecked']), 'onUncheckedDefault': 'report'} if 'enforced' in rule else {})}
@@ -364,6 +368,11 @@ def cmd_check(args, home, ask, tty):
         report['rules']['comments'] = {'violations': found, 'unchecked': sorted(unchecked),
                                        'onUnchecked': rules['comments'].get('onUnchecked', 'report')}
         failed = bool(found) and args.mode != 'inventory'
+    if 'restrictedApis' in rules:
+        policy = rules['restrictedApis']
+        calls = core.scan_restricted_apis(root, policy, args.mode)
+        report['rules']['restrictedApis'] = {'violations': calls, 'apis': list(policy.get('apis', core.PYTHON_APIS))}
+        failed = failed or (bool(calls) and args.mode != 'inventory')
     for name in ('sha256', 'evidence'):
         if name in rules:
             report['notChecked'][name] = 'no ' + args.mode + ' semantics; the Stop hook and diagnose evaluate it'
@@ -438,6 +447,10 @@ def describe(root, agent, home):
         rule = rules['comments']
         lines.append(f"comments: base {rule['base']}; include {rule.get('include', ['*'])}; exclude {rule.get('exclude', [])}"
                      + (f"; unchecked languages: {rule['onUnchecked']}" if 'onUnchecked' in rule else ''))
+    if 'restrictedApis' in rules:
+        policy = rules['restrictedApis']
+        lines.append(f"restrictedApis: Python {list(policy.get('apis', core.PYTHON_APIS))}; base {policy['base']}; "
+                     f"include {policy.get('include', ['*'])}; exclude {policy.get('exclude', [])}")
     if 'sha256' in rules:
         lines.append(f"sha256 protects {len(rules['sha256'])} file(s):")
         lines += [f'  {name}  {sha}' for name, sha in rules['sha256'].items()]
@@ -525,6 +538,8 @@ def deployment(home, root):
         shallow = core.git_output(root, 'rev-parse', '--is-shallow-repository').strip() == b'true'
         issues.append(f"git history: comments base {rules['comments']['base'][:12]} is unavailable"
                       + ('; shallow clone, run `git fetch --unshallow`' if shallow else '; fetch the full history'))
+    if 'restrictedApis' in rules and not core.has_commit(root, rules['restrictedApis']['base']):
+        issues.append(f"git history: restrictedApis base {rules['restrictedApis']['base'][:12]} is unavailable; fetch the full history")
     for name, pinned in sorted(rules.get('sha256', {}).items()):
         problem = pin_problem(root, name, pinned)
         if problem == 'line-endings':
@@ -596,7 +611,7 @@ def parser():
     restore.add_argument('--backup', type=Path, required=True)
     restore.add_argument('--all', action='store_true', help='the scopes recorded in this Dune home (batch update)')
     sub.add_parser('rules', parents=[common], help='built-in rules, supported scope and contract versions')
-    check = sub.add_parser('check', parents=[common, current], help='read-only comments check: normal, inventory or staged')
+    check = sub.add_parser('check', parents=[common, current], help='read-only source checks: normal, inventory or staged')
     check.add_argument('--mode', choices=core.MODES, default='normal')
     for name in ('approve', 'record'):
         item = sub.add_parser(name, parents=[common, current])

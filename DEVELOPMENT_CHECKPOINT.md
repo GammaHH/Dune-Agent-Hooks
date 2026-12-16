@@ -630,3 +630,49 @@ handlers and configurable sleep, canonical Dune Skill and natural-language propo
 npm distribution PoC, rule lifecycle, analyzer and linter integration, complexity and
 redundancy, agent operation governance, optional Lean formal verification. Stage 2
 has not started.
+
+## Phase 1 and Stage 1.1 closed for source acceptance (2026-12-16)
+
+Owner accepted the refreshed audit and manually merged PR #11 at
+`404a74a5df85d2d1833a54673fb2c62745388b3b`. Its tree
+`bcec162241a04332bb3bb4d4f363a39276bc0fea` matches reviewed head
+`8770404d7a78694bff0897b04fc61a2809879a73`. [CI on that head](https://github.com/GammaHH/Dune-Agent-Hooks/actions/runs/49828823442)
+passed 202 tests per job including 11 new tests, 48 Linux and 49 Windows
+mutations per job, on Python 3.11 and 3.12. Source closure supersedes the
+pending review above. Native lifecycle and deployment acceptance remain open.
+Require separate authorization, native review and isolated observations of loading,
+trust, Stop/SubagentStop, continuation and interruption for the exact deployed
+release. No deployment or approval follows from source acceptance.
+
+The refreshed audit at `.local/dune-v2-phase1-gap-audit-20261216/` compares
+GammaHH/OB-SF `3acc5647bfb8993910ffb4aab498e19e18cad856` against
+GammaHH/Dune-Agent-Hooks `3660ae3b9e13e17c38e583a7b8fabfa5756f0acf`.
+Keep that historical endpoint unchanged. The earlier 54-capability matrix and
+refreshed 34-capability matrix group findings differently. Neither count measures
+migration progress. The original JS parser, Babel cleanup, Git gate and six
+response formats had executable code. Only two agents had installer routes.
+The API, discarded-error, delay, import-boundary and natural-language lint
+requirements came from Skill or policy guidance. Stage 2A implements new
+enforcement for refreshed finding 10, Python only.
+
+## Stage 2A independent review boundary
+
+Optional `rules.restrictedApis` contract 1, schema 1, covers Python eval/exec
+and explicit import aliases. See [scope and limits](docs/cli.md#python-restricted-apis).
+Existing approvals remain compatible until policy changes. No automatic enablement.
+Windows Python 3.12 passed all 219 tests including 17 new cases. All 61 mutation
+controls were detected, with source restored and monitored settings unchanged.
+Local evidence under `.local/s2a-full-20261216234118785/` and
+`.local/stage2a-controls/`. The first targeted fixture used a reserved Windows
+filename. Its failed log is retained in `.local/s2a-target-20261216233901732/`.
+The corrected fixture keeps the same binary bytes and all three mode assertions.
+Exact-head CI and independent review are required for this PR.
+
+Remaining sequence after review and separate authorization
+
+1. Stage 2B exception handlers and configurable source delays (11–13).
+2. Canonical Dune Skill and proposal workflow (17), npm distribution PoC, then reversible rule lifecycle.
+3. Go/Java hardening, provider contracts, JS-family parser recovery, existing linters and dependency boundaries (09, 14–16, 18–20, 34).
+4. Complexity and redundancy, followed by operation governance (31–32). Keep tool-event enforcement distinct from source checks.
+5. Optional Git integration (24) after resolving adapter snapshot divergence and unknown extensions.
+6. Optional Lean verification, separately reviewed AST cleanup (21–23), then additional native providers (25–30).

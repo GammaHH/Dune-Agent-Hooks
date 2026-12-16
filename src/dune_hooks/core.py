@@ -33,7 +33,9 @@ UNCHECKED = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx', '.ps1
 ADAPTER_SCHEMA = 1
 MODES = ('normal', 'inventory', 'staged')
 UNCHECKED_POLICIES = ('report', 'block')
-RULES = {'comments': {'contract': 2, 'enforced': COMMENTED, 'reported': UNCHECKED,
+PYTHON_APIS = ('eval', 'exec')
+RULES = {'restrictedApis': {'contract': 1, 'modes': MODES},
+         'comments': {'contract': 2, 'enforced': COMMENTED, 'reported': UNCHECKED,
                       'modes': MODES, 'onUnchecked': UNCHECKED_POLICIES},
          'sha256': {'contract': 1, 'modes': ('normal',)}, 'evidence': {'contract': 1, 'modes': ('normal',)}}
 C_TOKENS = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`[^`]*`'
@@ -195,7 +197,17 @@ def strings(value):
 
 def validate_rules(rules):
     if not isinstance(rules, dict) or not rules or set(rules) - set(RULES):
-        raise ValueError('rules must name comments, sha256 and/or evidence')
+        raise ValueError('rules must name comments, restrictedApis, sha256 and/or evidence')
+    if 'restrictedApis' in rules:
+        policy = rules['restrictedApis']
+        if (not isinstance(policy, dict) or set(policy) - {'base', 'include', 'exclude', 'apis'}
+                or any(not strings(v) for k, v in policy.items() if k != 'base')):
+            raise ValueError('rules.restrictedApis accepts base, include/exclude pattern lists and apis')
+        apis = policy.get('apis', list(PYTHON_APIS))
+        if len(set(apis)) != len(apis) or set(apis) - set(PYTHON_APIS):
+            raise ValueError('rules.restrictedApis.apis requires unique eval/exec names')
+        if not isinstance(policy.get('base'), str) or not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', policy['base']):
+            raise ValueError('rules.restrictedApis.base must be a full commit id')
     if 'comments' in rules:
         value = rules['comments']
         if (not isinstance(value, dict) or set(value) - {'base', 'include', 'exclude', 'onUnchecked'}
@@ -300,12 +312,12 @@ def render(item):
     return f"{place}: {item['rule']}: {item['message']}" + (f"; {item['fix']}" if item['fix'] else '')
 
 
-def rename_sources(root, original, present, include, exclude):
+def rename_sources(root, original, present, include, exclude, suffixes):
     """Count eligible removals once per snapshot, independent of Git rename heuristics."""
     available = Counter()
     for name, oid in original.items():
         suffix = Path(name).suffix.lower()
-        if (suffix not in COMMENTED + UNCHECKED or not matches(name, include)
+        if (suffix not in suffixes or not matches(name, include)
                 or matches(name, exclude) or present(name)):
             continue
         data = git_output(root, 'cat-file', 'blob', oid)
@@ -328,27 +340,181 @@ def index_entries(root):
     return entries
 
 
-def scan_comments(root, rule, mode='normal'):
-    """Structured comment findings: (violations, unchecked file names).
+class RestrictedCalls(ast.NodeVisitor):
+    """Resolve builtin call spellings and import aliases without loading project modules."""
 
-    normal    working tree and HEAD against the approved base; only new lines count
+    def __init__(self):
+        self.names = {'eval': 'eval', 'exec': 'exec', 'builtins': 'builtins'}
+        self.enclosing = None
+        self.calls = []
+
+    def visit_Import(self, node):
+        for item in node.names:
+            name = item.asname or item.name.split('.')[0]
+            self.names[name] = 'builtins' if item.name == 'builtins' else None
+
+    def visit_ImportFrom(self, node):
+        for item in node.names:
+            known = not node.level and node.module == 'builtins' and item.name in PYTHON_APIS
+            self.names[item.asname or item.name] = item.name if known else None
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, ast.Del):
+            self.names[node.id] = node.id if node.id in PYTHON_APIS else None
+        elif isinstance(node.ctx, ast.Store):
+            self.names[node.id] = None
+
+    def visit_Assign(self, node):
+        self.visit(node.value)
+        for target in node.targets:
+            self.visit(target)
+
+    def visit_AnnAssign(self, node):
+        self.visit(node.annotation)
+        if node.value is not None:
+            self.visit(node.value)
+            self.visit(node.target)
+
+    def visit_For(self, node):
+        self.visit(node.iter)
+        self.visit(node.target)
+        for statement in [*node.body, *node.orelse]:
+            self.visit(statement)
+
+    visit_AsyncFor = visit_For
+
+    def visit_NamedExpr(self, node):
+        self.visit(node.value)
+        self.visit(node.target)
+
+    def visit_ExceptHandler(self, node):
+        if node.name:
+            self.names[node.name] = None
+        self.generic_visit(node)
+
+    def visit_FunctionDef(self, node):
+        for decorator in getattr(node, 'decorator_list', []):
+            self.visit(decorator)
+        self.visit(node.args)
+        if getattr(node, 'returns', None):
+            self.visit(node.returns)
+        outer, parent = self.names, self.enclosing
+        if not isinstance(node, ast.Lambda):
+            outer[node.name] = None
+        self.names = (outer if parent is None else parent).copy()
+        self.enclosing = None
+        for arg in ast.iter_child_nodes(node.args):
+            if isinstance(arg, ast.arg):
+                self.names[arg.arg] = None
+        if isinstance(node, ast.Lambda):
+            self.visit(node.body)
+        else:
+            for statement in node.body:
+                self.visit(statement)
+        self.names, self.enclosing = outer, parent
+
+    visit_AsyncFunctionDef = visit_Lambda = visit_FunctionDef
+
+    def visit_ClassDef(self, node):
+        for expr in [*node.decorator_list, *node.bases, *node.keywords]:
+            self.visit(expr)
+        outer, parent = self.names, self.enclosing
+        self.enclosing = outer if parent is None else parent
+        self.names = self.enclosing.copy()
+        for statement in node.body:
+            self.visit(statement)
+        self.names, self.enclosing = outer, parent
+        outer[node.name] = None
+
+    def visit_ListComp(self, node):
+        outer = self.names
+        self.names = outer.copy()
+        for generator in node.generators:
+            self.visit(generator.iter)
+            self.visit(generator.target)
+            for condition in generator.ifs:
+                self.visit(condition)
+        if isinstance(node, ast.DictComp):
+            self.visit(node.key)
+            self.visit(node.value)
+        else:
+            self.visit(node.elt)
+        self.names = outer
+
+    visit_DictComp = visit_SetComp = visit_GeneratorExp = visit_ListComp
+
+    def visit_Call(self, node):
+        func = node.func
+        api = None
+        if isinstance(func, ast.Name):
+            api = self.names.get(func.id)
+        elif (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+              and self.names.get(func.value.id) == 'builtins'):
+            api = func.attr
+        if api in PYTHON_APIS:
+            self.calls.append((node.lineno, node.col_offset, node.end_lineno, api))
+        self.generic_visit(node)
+
+
+def restricted_calls(data):
+    visitor = RestrictedCalls()
+    visitor.visit(ast.parse(data.decode('utf-8-sig')))
+    return sorted(visitor.calls)
+
+
+def new_calls(data, previous, selected):
+    """Compare mapped call sites too: an import edit can change an untouched call."""
+    calls = restricted_calls(data)
+    if not calls or previous is None:
+        return [call for call in calls if call[3] in selected]
+    try:
+        baseline = set(restricted_calls(previous))
+    except (SyntaxError, ValueError, RecursionError):
+        baseline = set()
+    old, new = (re.split(rb'\r\n|\r|\n', value) for value in (previous, data))
+    unchanged = {}
+    for before, after, size in SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks():
+        for i in range(1, size + 1):
+            unchanged[after + i] = (before - after, after + size)
+    result = []
+    for first, column, last, api in calls:
+        offset, end = unchanged.get(first, (0, 0))
+        if api in selected and (last > end or (first + offset, column, last + offset, api) not in baseline):
+            result.append((first, column, last, api))
+    return result
+
+
+def scan_comments(root, rule, mode='normal'):
+    return scan_source(root, rule, mode, 'comments')
+
+
+def scan_restricted_apis(root, rule, mode='normal'):
+    return scan_source(root, rule, mode, 'restrictedApis')[0]
+
+
+def scan_source(root, rule, mode, rule_name):
+    """Shared Git snapshots for the two built-in source checks.
+
+    normal    working tree and HEAD against the approved base
     staged    the exact index blobs against the approved base; the working tree is never read
-    inventory every comment in the working tree, base-independent; reports, never gates
+    inventory all working-tree findings, base-independent; reports, never gates
     No mode runs project-controlled programs.
     """
     if mode not in MODES:
         raise ValueError('Unknown check mode: ' + str(mode))
+    restricted = rule_name == 'restrictedApis'
+    suffixes = ('.py',) if restricted else COMMENTED + UNCHECKED
     found, unchecked = [], []
     include, exclude = rule.get('include', ['*']), rule.get('exclude', [])
 
     def note(name, message, line=None, fix=None):
-        found.append(violation('comments', name, message, line, fix, mode))
+        found.append(violation(rule_name, name, message, line, fix, mode))
 
     original = head = entries = None
     if mode != 'inventory':
         base = rule['base']
         if not has_commit(root, base):
-            return [violation('comments', '.dune-hook.json', f'base commit {base[:12]} is unavailable',
+            return [violation(rule_name, '.dune-hook.json', f'base commit {base[:12]} is unavailable',
                               fix='restore that history', scope=mode)], []
         original = tree_files(root, base)
     if mode == 'staged':
@@ -369,14 +535,14 @@ def scan_comments(root, rule, mode='normal'):
             return True
 
     if mode == 'staged':
-        available = rename_sources(root, original, entries.__contains__, include, exclude)
+        available = rename_sources(root, original, entries.__contains__, include, exclude, suffixes)
     elif mode == 'normal':
-        committed = rename_sources(root, original, head.__contains__, include, exclude)
-        available = rename_sources(root, original, working_file, include, exclude)
+        committed = rename_sources(root, original, head.__contains__, include, exclude, suffixes)
+        available = rename_sources(root, original, working_file, include, exclude, suffixes)
 
     for name in sorted(names):
         suffix = Path(name).suffix.lower()
-        if suffix not in COMMENTED + UNCHECKED or not matches(name, include) or matches(name, exclude):
+        if suffix not in suffixes or not matches(name, include) or matches(name, exclude):
             continue
         versions = []
         if mode == 'staged':
@@ -417,6 +583,21 @@ def scan_comments(root, rule, mode='normal'):
                     if pool[key] > 0:
                         pool[key] -= 1
                         continue
+            if restricted:
+                try:
+                    calls = new_calls(data, previous if mode != 'inventory' and name in original else None,
+                                      rule.get('apis', PYTHON_APIS))
+                except (SyntaxError, ValueError, RecursionError) as error:
+                    note(name, f'cannot parse{where} ({error})', fix='fix the Python source')
+                    continue
+                for first, column, _, api in calls:
+                    key = first, column, api
+                    if key not in reported:
+                        reported.add(key)
+                        note(name, f'restricted Python call to {api}(){where}', first,
+                             'use a data parser or explicit function dispatch')
+                continue
+            if mode != 'inventory':
                 lines = added_lines(previous, data) if name in original else None
                 if lines == set():
                     continue
@@ -533,6 +714,8 @@ def check_evidence(root, entries):
 
 def check_rules(root, rules, home, agent):
     found, unchecked = check_comments(root, rules['comments']) if 'comments' in rules else ([], [])
+    if 'restrictedApis' in rules:
+        found += [render(item) for item in scan_restricted_apis(root, rules['restrictedApis'])]
     if 'sha256' in rules:
         found += check_sha256(root, rules['sha256'])
     stale = check_evidence(root, rules['evidence']) if 'evidence' in rules else []
@@ -612,6 +795,11 @@ def guidance_block(root):
         lines.append(f'- No new comments or docstrings in Python/Java/Go lines changed since {value["base"][:12]} '
                      f'({scope}' + (f'; except {skipped}' if skipped else '') + ').')
         lines.append('- Not checked for comments: JS, TS, JSX, TSX and every other language.')
+    if 'restrictedApis' in rules:
+        policy = rules['restrictedApis']
+        apis = ', '.join(policy.get('apis', PYTHON_APIS))
+        lines.append(f'- No new Python calls to {apis} since {policy["base"][:12]} '
+                     f'(include {policy.get("include", ["*"])}, exclude {policy.get("exclude", [])}).')
     if 'sha256' in rules:
         lines.append('- Do not modify pinned files: ' + ', '.join(sorted(rules['sha256'])) + '.')
     for entry in rules.get('evidence', []):
@@ -746,9 +934,10 @@ def approve(home, project, agent, adapter_sha, checker_sha, expected=None):
     checker, _, _, proof = adapter(root)
     if expected is not None and proof != expected:
         raise ValueError('Adapter, checker or guidance changed after the review; nothing approved')
-    comments = read_json(root / '.dune-hook.json').get('rules', {}).get('comments')
-    if comments and not has_commit(root, comments['base']):
-        raise ValueError('rules.comments.base is not a commit in this repository')
+    rules = read_json(root / '.dune-hook.json').get('rules', {})
+    for name in ('comments', 'restrictedApis'):
+        if name in rules and not has_commit(root, rules[name]['base']):
+            raise ValueError(f'rules.{name}.base is not a commit in this repository')
     if (proof['.dune-hook.json'] != adapter_sha
             or (digest(checker.read_bytes()) if checker else None) != checker_sha):
         raise ValueError('Review hashes do not match adapter/checker')

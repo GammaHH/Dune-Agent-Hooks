@@ -40,7 +40,7 @@ systems use `python -m pip install --user .`. `dune diagnose` also reports `cli.
 | `dune install / update / remove` | Register, refresh or unregister the hook for one explicit scope. Never approves. |
 | `dune approve --agent A` | Show what is being approved, then call the Core's approval after a typed `approve`. |
 | `dune record --agent A` | Run the approved evidence commands (Core `record`). |
-| `dune check [--mode M]` | Read-only comments check (`normal`, `inventory`, `staged`); see below. |
+| `dune check [--mode M]` | Read-only source checks (`normal`, `inventory`, `staged`). |
 | `dune diagnose [--all]` | Core diagnostics plus a `deployment` section for this project. |
 | `dune release`, `dune restore --backup DIR` | Core `release`; Core rollback for the same explicit scope. |
 
@@ -65,19 +65,65 @@ systems use `python -m pip install --user .`. `dune diagnose` also reports `cli.
 
 ## `dune check`: normal, inventory and staged scopes
 
-Only the `comments` rule has these scopes. `check` reads the adapter as data and Git objects; it never runs the
+The `comments` and `restrictedApis` rules support these scopes. `check` reads the adapter as data and Git objects. It never runs the
 custom `checker`, evidence commands or any other project program, needs no approval, and writes nothing (not
 even the Dune home). It exits 1 on violations in `normal` and `staged`, and always 0 for `inventory`.
 
 | Scope | Reads | Counts |
 | --- | --- | --- |
-| `normal` | working tree and `HEAD` against the approved `base` (what the Stop hook uses) | new lines only |
-| `staged` | exact Git index source blobs, working-tree adapter | new lines against the base. Governed conflicts fail. Eligible one-to-one renames pass. NUL or parse failures produce `cannot parse`. Unknown suffixes are ignored. |
-| `inventory` | working-tree files (tracked and untracked, not ignored), base-independent | every comment or docstring; reports, never gates |
+| `normal` | working tree and `HEAD` against each rule's `base` (Stop scope) | new comment lines and new or changed restricted calls |
+| `staged` | exact Git index source blobs, working-tree adapter | same comparison against the base. Governed conflicts fail. Eligible one-to-one renames pass. NUL or parse failures produce `cannot parse`. Unknown suffixes are ignored. |
+| `inventory` | working-tree files (tracked and untracked, not ignored), base-independent | every detected occurrence, advisory only |
 
 `rules.comments.onUnchecked` is `report` (default: unchecked languages pass with a note) or `block` (each changed
 unchecked-language file is a violation; `inventory` still only lists them). The field is part of the adapter bytes, so
 changing it needs re-approval, and a Core that predates it rejects the adapter instead of ignoring the field.
+
+## Python restricted APIs
+
+This optional schema 1 example enables both calls. Replace the placeholder with
+the full commit ID you reviewed. Merge the rule into any existing `rules` object.
+
+```json
+{
+  "schemaVersion": 1,
+  "rules": {
+    "restrictedApis": {
+      "base": "<full commit ID>",
+      "apis": ["eval", "exec"],
+      "include": ["src/*"],
+      "exclude": ["src/reviewed_wrapper/*"]
+    }
+  }
+}
+```
+
+Only `base` is required. Omit `apis` for both calls or supply a nonempty list of
+unique supported names. Omit both patterns to inspect every in-scope Python file.
+Patterns use case-sensitive repository-relative paths with forward slashes.
+`*` can cross directories. Exclusion wins and applies only to this rule.
+Each excluded path creates a review exception. Remove the sample exclusion unless
+you intend to approve it. The `.py` suffix itself ignores case.
+
+1. Check `dune rules` for contract 1 support before changing the adapter.
+2. Run `dune check --mode inventory` for existing calls, then `dune check` and
+   `dune check --mode staged` to review what would fail. A configured rule with
+   findings exits 1 in these last two modes. Inventory remains advisory.
+3. Review the base, API selection and exceptions in the agent-specific approval
+   preview. Each adapter edit requires renewed human approval for Stop.
+
+The scanner parses UTF-8 source (including BOM) without importing it. It recognizes
+`eval(x)`, `exec(x)`, `builtins.eval(x)`, `builtins.exec(x)`, `import builtins as b`
+and explicit imports such as `from builtins import eval as read`. It tracks simple
+shadowing and reassignment in source order. Each changed call span counts, even
+when only an argument line changed. An unchanged call also counts if its import
+now resolves to a restricted API. Matching unchanged calls stay grandfathered.
+If an old file cannot be parsed, no call in the new version receives that exemption.
+
+This is a syntactic rule. Dynamic lookup, assignment aliases, wildcard imports,
+late bindings, conditional control flow and runtime changes to builtins can cause
+missed or spurious findings. Other objects' methods, `ast.literal_eval`, `compile`
+and subprocess calls are outside this rule. It does not inspect shell activity.
 
 ## `dune init`
 

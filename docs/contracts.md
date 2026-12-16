@@ -1,6 +1,7 @@
 # Execution contract
 
-Adapters contain only `schemaVersion: 1`, a project-relative `checker`, optional
+Adapters contain `schemaVersion: 1`, a project-relative `checker` or built-in
+`rules` (or both), optional
 integer `timeout` (1–50 seconds, default 45), and optional unique project-relative
 `guidance` filenames. Every named file must exist inside the current resolved
 Git root. Absolute paths, Windows drive/root paths, traversal and resolved escapes
@@ -61,6 +62,16 @@ Rules for any later change:
    `rules.<name>.contract` field (absent = 1) would be the *selected* number, bound by the adapter hash, accepted only
    when it is not above the supported number, and added to the proof only when above 1. Stage 1 implements none of
    this and keeps one supported number per rule.
+
+## Restricted APIs contract 1
+
+`rules.restrictedApis` is opt-in. It uses the existing source snapshot and
+one-to-one rename semantics with its own base and scope. See the
+[Python rule](cli.md#python-restricted-apis). Adding, removing or editing it
+changes the adapter digest. Contract 1 adds no separate proof entry.
+Existing adapters retain their verdicts and proofs. Earlier Cores reject the
+unknown rule. Before rollback, restore a compatible policy and verify approval.
+No change to comments contract 2 or the native response format is required.
 
 ## Comments contract 2
 

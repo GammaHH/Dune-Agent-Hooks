@@ -158,11 +158,12 @@ both exist their violations are reported together. See `examples/rules.json`.
 | Rule | Configuration | Violation |
 | --- | --- | --- |
 | `comments` | `base` (required), `include`/`exclude` patterns, optional `onUnchecked` | New comment or Python docstring relative to `base`, in the working tree or in `HEAD`. Python, Java and Go only |
+| [`restrictedApis`](cli.md#python-restricted-apis) | `base` (required), optional `apis`, `include`, `exclude` | New or changed Python builtin eval/exec calls |
 | `sha256` | `{"file": "<full sha256>"}` | Pinned file changed or missing (raw bytes, so line-ending conversion counts) |
 | `evidence` | `record`, `covers`, `command` | Record missing, incomplete, failed, or not matching the current covered files |
 
 Patterns are `fnmatch` on `/`-separated project paths; `*` also crosses `/`.
-Passing stops print `{}`. Violations are one line each (first 20 comment/hash
+Passing stops print `{}`. Violations are one line each (first 20 source/hash
 findings), with the usual single continuation. Approve a rules-only adapter
 with `--adapter-sha` and no `--checker-sha`.
 
@@ -186,10 +187,10 @@ is an explicit field of the approved adapter, so setting it needs re-approval, a
 
 ### Read-only inspection: `dune check`
 
-`dune check --mode normal|inventory|staged` evaluates the `comments` rule without a hook, an approval, a write or
+`dune check --mode normal|inventory|staged` evaluates configured source rules without a hook, an approval, a write or
 any project program (the custom `checker` and evidence commands are never run). `staged` reads the exact Git
 index source blobs with the working-tree adapter and flags governed conflicts. `inventory` lists every
-comment in the working tree regardless of the base and never fails. `sha256`, `evidence` and custom checkers are
+detected occurrence regardless of the base and never gates on findings. `sha256`, `evidence` and custom checkers are
 reported as not checked in every mode: they have no inventory or staged semantics. See [cli.md](cli.md).
 
 `record --home $DuneHome --agent claude --project $Project` runs the approved

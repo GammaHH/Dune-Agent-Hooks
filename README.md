@@ -11,7 +11,7 @@ One Dune install serves every project. Rules live in a small `.dune-hook.json` i
 repository, and the hook runs from an immutable, SHA-256-pinned copy of Dune's core, so a
 project can never change the code that judges it.
 
-## Three Universal Rules
+## Three rules proposed by dune init
 
 | Rule | What it enforces |
 | --- | --- |
@@ -21,6 +21,19 @@ project can never change the code that judges it.
 
 `dune init` drafts all three from your project; you review and approve them. Projects that
 need more can still provide their own checker (see [docs/contracts.md](docs/contracts.md)).
+
+### Optional Python restricted APIs
+
+Add `restrictedApis` under `rules` to check new calls to Python `eval` and `exec`.
+Set `base` to the full approved commit ID. Optionally select one API with
+`"apis": ["eval"]` or narrow the rule with `include` and `exclude` path patterns.
+Run `dune check --mode inventory` to see existing calls. Review the adapter and
+approve the edit for each agent before relying on Stop enforcement.
+
+The scanner handles direct calls, `builtins.eval`, `builtins.exec` and explicit import
+aliases in `.py` files. It leaves `ast.literal_eval`, `compile` and subprocess calls
+alone. Dynamic lookup and complex rebinding can evade or confuse static analysis.
+See the [configuration example and limitations](docs/cli.md#python-restricted-apis).
 
 ## Requirements
 
@@ -144,7 +157,7 @@ Project commands act on the Git root containing the current directory, or on `--
 | `dune record --agent A` | Run the approved evidence commands and store local records. |
 | `dune diagnose` | Project state, approval, deployment problems and next commands. `--all` shows every registered scope. |
 | `dune rules` | Built-in rules, enforced languages, supported check modes and unchecked policies, and Core, adapter-schema and rule-contract versions. |
-| `dune check [--mode normal\|inventory\|staged]` | Read-only comments check. `staged` inspects the exact Git index blobs, `inventory` lists every finding in the working tree. Runs no project program and needs no approval. |
+| `dune check [--mode normal\|inventory\|staged]` | Read-only source checks. `staged` inspects the exact Git index blobs, `inventory` lists every finding in the working tree. Runs no project program and needs no approval. |
 | `dune update --check` | Read-only update preview (scope flags or `--all`). |
 | `dune update` | Refresh the registered hook to the installed Core (scope flags, or `--all`). |
 | `dune remove --agent A (--global \| --project)` | Unregister the hook or remove the guidance block. |
@@ -209,7 +222,7 @@ but the adapter comes from the working tree. See [matching details](docs/contrac
   TypeScript, PowerShell, shell, C/C++, C#, Rust, Ruby, PHP, Kotlin, Swift, Lua, SQL and
   batch files are only reported as unchecked; other languages are not examined.
 - `comments.onUnchecked` is `report` unless you set it. `report` keeps today's behaviour: changed files of languages Dune cannot check pass with a note. `block` (explicit, part of the approved adapter) turns each such changed file into a violation. Existing adapters are unaffected.
-- `dune check` covers only the `comments` rule. `sha256`, `evidence` and custom checkers have no inventory or staged semantics yet and are reported as not checked, never run.
+- `dune check` covers configured `comments` and `restrictedApis` rules. It lists `sha256`, `evidence` and custom checkers as unchecked and never runs them.
 - The comments base is fixed when you approve it; commits never move it. Refreshing it means
   editing the adapter and approving again, which also needs the base commit in your clone.
 - sha256 compares exact bytes, so line-ending conversion changes a hash.

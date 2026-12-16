@@ -135,6 +135,27 @@ MUTATIONS += [
      HARDENING + 'settings'),
 ]
 
+API = 'test_restricted_apis.'
+MUTATIONS += [
+    ('api-direct', 'api = self.names.get(func.id)', 'api = None', API + 'Calls.test_direct'),
+    ('api-module', "and self.names.get(func.value.id) == 'builtins'", "and func.value.id == 'builtins'",
+     API + 'Calls.test_imports'),
+    ('api-from', 'item.name if known else None', 'None', API + 'Calls.test_imports'),
+    ('api-shadow', 'self.names[arg.arg] = None', 'pass', API + 'Calls.test_shadowing'),
+    ('api-unrelated', "and self.names.get(func.value.id) == 'builtins'", 'and True', API + 'Calls.test_allowed'),
+    ('api-selection', 'if call[3] in selected', 'if True', API + 'Snapshots.test_selection'),
+    ('api-import-only', 'last > end or (first + offset, column, last + offset, api) not in baseline',
+     'last > end', API + 'Snapshots.test_import_only'),
+    ('api-multiline', 'last > end or', 'first > end or', API + 'Snapshots.test_baseline'),
+    ('api-policy', 'len(set(apis)) != len(apis)', 'False', API + 'Calls.test_invalid_policy'),
+    ('api-stop', "    if 'restrictedApis' in rules:\n        found +=", "    if False:\n        found +=",
+     API + 'Snapshots.test_approval'),
+    ('api-index', "versions.append(('', git_output(root, 'cat-file', 'blob', oid)))",
+     "versions.append(('', project_file(root, name).read_bytes()))", API + 'Snapshots.test_staged'),
+    ('cli-api-gate', "failed = failed or (bool(calls) and args.mode != 'inventory')", 'failed = failed or bool(calls)',
+     API + 'Command.test_check'),
+]
+
 if os.name == 'nt':
     MUTATIONS.append(('evidence-command-resolution',
                       "    return [find_program(root, command[0]) or (str(root / command[0]) if pathlike else command[0]), *command[1:]]",
