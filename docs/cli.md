@@ -53,7 +53,8 @@ systems use `python -m pip install --user .`. `dune diagnose` also reports `cli.
   A rule whose semantics change incompatibly gets a higher number. The number enters the
   approval proof of every adapter that uses that rule, so such a Core update makes the existing
   approval stale and Dune asks for re-approval (`dune approve`). Contract 1 adds nothing to the
-  proof, so approvals made before this mechanism stay valid.
+  proof for rules still at 1. [Comments contract 2](contracts.md#comments-contract-2) requires
+  reapproval for every adapter using comments. `dune rules` reports `extensionCaseSensitive: false`.
 - `dune update --check (--all | --agent A --global|--project)` is a read-only preview (no lock, backup or
   write): per scope the installed and available Core, whether native review will be needed, each affected
   project's adapter compatibility (`compatible` / `incompatible: <why>`) and its approval state with
@@ -71,7 +72,7 @@ even the Dune home). It exits 1 on violations in `normal` and `staged`, and alwa
 | Scope | Reads | Counts |
 | --- | --- | --- |
 | `normal` | working tree and `HEAD` against the approved `base` (what the Stop hook uses) | new lines only |
-| `staged` | the exact Git index blobs; the working tree is never read | new lines against the base. Unmerged entries are violations; staged deletions are ignored; a pure rename passes; binary or unparsable governed files are `cannot parse`; unsupported suffixes are ignored |
+| `staged` | exact Git index source blobs, working-tree adapter | new lines against the base. Governed conflicts fail. Eligible one-to-one renames pass. NUL or parse failures produce `cannot parse`. Unknown suffixes are ignored. |
 | `inventory` | working-tree files (tracked and untracked, not ignored), base-independent | every comment or docstring; reports, never gates |
 
 `rules.comments.onUnchecked` is `report` (default: unchecked languages pass with a note) or `block` (each changed

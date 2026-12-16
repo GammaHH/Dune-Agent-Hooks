@@ -1,5 +1,6 @@
 """Shared Dune core, derived from verified v1 seed; see docs/migration.md."""
 import argparse
+from collections import Counter
 import ast
 import copy
 from contextlib import contextmanager
@@ -32,7 +33,7 @@ UNCHECKED = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx', '.ps1
 ADAPTER_SCHEMA = 1
 MODES = ('normal', 'inventory', 'staged')
 UNCHECKED_POLICIES = ('report', 'block')
-RULES = {'comments': {'contract': 1, 'enforced': COMMENTED, 'reported': UNCHECKED,
+RULES = {'comments': {'contract': 2, 'enforced': COMMENTED, 'reported': UNCHECKED,
                       'modes': MODES, 'onUnchecked': UNCHECKED_POLICIES},
          'sha256': {'contract': 1, 'modes': ('normal',)}, 'evidence': {'contract': 1, 'modes': ('normal',)}}
 C_TOKENS = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`[^`]*`'
@@ -240,10 +241,11 @@ def comment_lines(name, data):
     """(first, last) line of every comment or Python docstring-style string."""
     data = re.sub(rb'\r\n?', b'\n', data)
     text = data.decode('utf-8-sig')
-    if not name.endswith('.py'):
+    suffix = Path(name).suffix.lower()
+    if suffix != '.py':
         found = [(text.count('\n', 0, m.start()) + 1, text.count('\n', 0, m.end()) + 1)
                  for m in C_TOKENS.finditer(text)
-                 if m['comment'] and not (name.endswith('.go') and m['comment'].startswith('//go:'))]
+                 if m['comment'] and not (suffix == '.go' and m['comment'].startswith('//go:'))]
         return found
     found = [(n.lineno, n.end_lineno) for n in ast.walk(ast.parse(data))
              if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)]
@@ -298,6 +300,23 @@ def render(item):
     return f"{place}: {item['rule']}: {item['message']}" + (f"; {item['fix']}" if item['fix'] else '')
 
 
+def rename_sources(root, original, present, include, exclude):
+    """Count eligible removals once per snapshot, independent of Git rename heuristics."""
+    available = Counter()
+    for name, oid in original.items():
+        suffix = Path(name).suffix.lower()
+        if (suffix not in COMMENTED + UNCHECKED or not matches(name, include)
+                or matches(name, exclude) or present(name)):
+            continue
+        data = git_output(root, 'cat-file', 'blob', oid)
+        available[suffix, normalized_id(data, oid)] += 1
+    return available
+
+
+def normalized_id(data, like):
+    return blob_id(data.replace(b'\r\n', b'\n'), like)
+
+
 def index_entries(root):
     """Exact Git index content: name -> [(mode, blob id, stage)]. Reads only; never the working tree."""
     entries = {}
@@ -325,20 +344,36 @@ def scan_comments(root, rule, mode='normal'):
     def note(name, message, line=None, fix=None):
         found.append(violation('comments', name, message, line, fix, mode))
 
-    original = moved = head = entries = None
+    original = head = entries = None
     if mode != 'inventory':
         base = rule['base']
         if not has_commit(root, base):
             return [violation('comments', '.dune-hook.json', f'base commit {base[:12]} is unavailable',
                               fix='restore that history', scope=mode)], []
         original = tree_files(root, base)
-        moved = set(original.values())
     if mode == 'staged':
         entries = index_entries(root)
         names = set(entries)
     else:
         head = tree_files(root, 'HEAD') if mode == 'normal' else {}
-        names = git_names(root, 'ls-files', '--cached', '--others', '--exclude-standard') | set(head)
+        working = git_names(root, 'ls-files', '--cached', '--others', '--exclude-standard')
+        names = working | set(head)
+
+        def working_file(name):
+            path = root / name
+            if not path.is_file():
+                return False
+            # After a case-only move the old spelling may still resolve on Windows.
+            if os.name == 'nt' and name not in working:
+                return path.resolve().as_posix() == path.absolute().as_posix()
+            return True
+
+    if mode == 'staged':
+        available = rename_sources(root, original, entries.__contains__, include, exclude)
+    elif mode == 'normal':
+        committed = rename_sources(root, original, head.__contains__, include, exclude)
+        available = rename_sources(root, original, working_file, include, exclude)
+
     for name in sorted(names):
         suffix = Path(name).suffix.lower()
         if suffix not in COMMENTED + UNCHECKED or not matches(name, include) or matches(name, exclude):
@@ -356,7 +391,7 @@ def scan_comments(root, rule, mode='normal'):
             except subprocess.CalledProcessError as error:
                 note(name, f'cannot read index blob ({error})')
         else:
-            if (root / name).is_file():
+            if working_file(name):
                 try:
                     versions.append(('', project_file(root, name).read_bytes()))
                 except (OSError, ValueError) as error:
@@ -365,26 +400,38 @@ def scan_comments(root, rule, mode='normal'):
                 versions.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
         previous = git_output(root, 'cat-file', 'blob', original[name]) if mode != 'inventory' and name in original else b''
         reported = set()
+        reported_unchecked = False
         for where, data in versions:
             lines = None
             if mode != 'inventory':
                 oid = blob_id(data, base)
-                unix = blob_id(data.replace(b'\r\n', b'\n'), base)
-                if oid == original.get(name) or (name not in original and {oid, unix} & moved):
+                if oid == original.get(name):
                     continue
+            if suffix in COMMENTED and b'\0' in data:
+                note(name, f'cannot parse{where} (NUL byte)', fix='fix the file')
+                continue
+            if mode != 'inventory':
+                if name not in original:
+                    pool = committed if where else available
+                    key = suffix, normalized_id(data, base)
+                    if pool[key] > 0:
+                        pool[key] -= 1
+                        continue
                 lines = added_lines(previous, data) if name in original else None
                 if lines == set():
                     continue
             if suffix in UNCHECKED:
-                unchecked.append(name)
-                break
+                if not reported_unchecked:
+                    unchecked.append(name)
+                    reported_unchecked = True
+                continue
             try:
                 comments = comment_lines(name, data)
             except (SyntaxError, ValueError, tokenize.TokenError) as error:
                 note(name, f'cannot parse{where} ({error})', fix='fix the file')
                 continue
             for first, last in comments:
-                if first not in reported and (lines is None or lines.intersection(range(first, last + 1))):
+                if (mode == 'inventory' or first not in reported) and (lines is None or lines.intersection(range(first, last + 1))):
                     reported.add(first)
                     note(name, f'remove this comment/docstring{where}', first,
                          'express intent in names, types or tests')

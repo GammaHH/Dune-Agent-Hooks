@@ -176,6 +176,11 @@ a rule's contract changed incompatibly, affected projects show `reapprovalRequir
 are reported as incomplete by the Stop hook until you run `dune approve --agent A` again; updating never approves. Rules
 whose contract did not change keep their existing approval.
 
+**Stage 1.1 upgrades.** Every adapter using `comments` moves to contract 2 when its Core
+is upgraded. Preview with `dune update --check --all`. Review and reapprove each affected
+project for each agent after upgrading. Until then Stop reports incomplete acceptance.
+Schema 1 adapters need no rewrite. Existing pinned installations stay unchanged.
+
 **Roll back.** Every write has a backup. Use the printed command, for example
 `dune restore --all --backup <dir>`, or the explicit scope form
 `dune restore --agent claude --project --backup <dir>`. A rollback refuses to run if the
@@ -191,6 +196,14 @@ dune release                             # end governance: delete this project's
 Removing the adapter file alone is reported as incomplete, not as a release.
 
 ## Supported languages and known limits
+
+Extension matching ignores case, including Python parsing and Go directives. Changed
+Python, Java and Go sources containing NUL report a parse failure. Java and Go checks
+are lexical. Inventory counts separate comments on one line. Stop keeps one comment
+message per line. A rename needs an eligible removed source with the same extension
+and content after CRLF normalization. Sorted destinations consume one match each.
+Copies and edited moves are scanned as new files. Staged source comes from the index,
+but the adapter comes from the working tree. See [matching details](docs/contracts.md#comments-contract-2).
 
 - **comments** is enforced for Python (`.py`), Java (`.java`) and Go (`.go`). JavaScript,
   TypeScript, PowerShell, shell, C/C++, C#, Rust, Ruby, PHP, Kotlin, Swift, Lua, SQL and

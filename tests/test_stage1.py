@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from unittest.mock import patch
 
 from support import CORE
 from test_dune_cli import Dune
@@ -54,6 +55,17 @@ class Verdicts(Project):
         self.assertEqual(len(lines), 6)
 
     def test_schema_one_adapter_proof_and_approval_are_unchanged(self):
+        with patch.dict(CORE.RULES['comments'], contract=1):
+            self.approve()
+            self.check_legacy_approval()
+        self.assertEqual(CORE.RULES['comments']['contract'], 2)
+        self.assertEqual(CORE.governance(self.home, self.repo, 'claude')['approval'], 'stale')
+        self.assertEqual(CORE.adapter(self.repo)[3]['dune:rule-contracts'], CORE.digest(CORE.encode({'comments': 2})))
+        response = self.stop()
+        self.assertFalse(response['continue'])
+        self.assertIn('explicit adapter approval', response['stopReason'])
+
+    def check_legacy_approval(self):
         data = (self.repo / '.dune-hook.json').read_bytes()
         self.assertEqual(CORE.adapter(self.repo)[3], {'.dune-hook.json': CORE.digest(data)})
         self.assertEqual(CORE.governance(self.home, self.repo, 'claude')['approval'], 'current')
@@ -334,7 +346,9 @@ class Check(Dune):
         report = json.loads(self.ok('rules'))
         comments = report['rules']['comments']
         self.assertEqual((comments['contract'], comments['modes'], comments['onUnchecked'], comments['onUncheckedDefault']),
-                         (1, ['normal', 'inventory', 'staged'], ['report', 'block'], 'report'))
+                         (2, ['normal', 'inventory', 'staged'], ['report', 'block'], 'report'))
+        self.assertFalse(comments['extensionCaseSensitive'])
+        self.assertIn('working-tree adapter', report['modeSemantics']['staged'])
         for name in ('sha256', 'evidence'):
             self.assertEqual((report['rules'][name]['modes'], report['rules'][name]['executesProjectCode']), (['normal'], False))
         self.assertEqual(set(report['modeSemantics']), set(CORE.MODES))

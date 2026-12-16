@@ -340,11 +340,12 @@ def cmd_rules(args, home, ask, tty):
         name: {'contract': rule['contract'], 'summary': summary[name],
                'modes': list(rule['modes']), 'executesProjectCode': False,
                **({'enforced': list(rule['enforced']), 'reportedOnly': list(rule['reported']),
+                   'extensionCaseSensitive': False,
                    'onUnchecked': list(rule['onUnchecked']), 'onUncheckedDefault': 'report'} if 'enforced' in rule else {})}
         for name, rule in core.RULES.items()},
         'modeSemantics': {'normal': 'working tree and HEAD against the approved base (the Stop hook scope)',
                           'inventory': 'every finding in the working tree, base-independent; read-only report',
-                          'staged': 'exact Git index blobs against the approved base; the working tree is never read'},
+                          'staged': 'exact Git index source blobs against the base in the working-tree adapter'},
         'changePolicy': 'A rule contract bump changes the approval proof of adapters that use it: re-approval is required.',
         'contractSemantics': 'supported = the Core number above; selected and approved contracts are not per-project in this version (docs/contracts.md)'})
     return 0

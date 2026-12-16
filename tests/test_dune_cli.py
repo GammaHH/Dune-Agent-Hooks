@@ -611,7 +611,7 @@ class Updates(Dune):
     def test_rules_lists_scope_and_contract_versions(self):
         report = json.loads(self.ok('rules'))
         self.assertEqual(report['versions']['adapterSchema'], 1)
-        self.assertEqual(report['versions']['ruleContracts'], {'comments': 1, 'sha256': 1, 'evidence': 1})
+        self.assertEqual(report['versions']['ruleContracts'], {'comments': 2, 'sha256': 1, 'evidence': 1})
         self.assertEqual(report['versions']['core'], CORE.VERSION)
         self.assertEqual(report['versions']['coreSha256'], CORE.digest(Path(CORE.__file__).read_bytes()))
         self.assertEqual(set(report['rules']), {'comments', 'sha256', 'evidence'})
@@ -665,6 +665,10 @@ class Updates(Dune):
         self.assertEqual(code, 1)
 
     def test_rule_contract_change_requires_reapproval_only_for_adapters_using_it(self):
+        with patch.dict(CORE.RULES['comments'], contract=1), patch.dict(cli.core.RULES['comments'], contract=1):
+            self.check_contract_migration()
+
+    def check_contract_migration(self):
         self.init()
         self.ok('install', '--agent', 'claude', '--project', self.repo)
         self.ok('approve', '--agent', 'claude', '--project', self.repo, answers=['approve'])
@@ -795,7 +799,7 @@ class Packaging(Dune):
         self.assertTrue(dune_json('diagnose', '--all', env=inside)['cli']['onPath'])
         self.assertEqual(json.loads(self.run_tool([str(dune), 'diagnose', '--all', *home], elsewhere, inside).stdout)['cli']['command'],
                          shutil.which('dune', path=str(bindir)))
-        self.assertEqual(dune_json('rules')['versions']['ruleContracts']['comments'], 1)
+        self.assertEqual(dune_json('rules')['versions']['ruleContracts']['comments'], 2)
         agent = ['--agent', 'claude', '--global', '--agent-home', str(self.claude)]
         installed = dune_json('install', *agent)
         self.assertTrue(installed['changed'])
