@@ -38,6 +38,23 @@ non-blocking message. Clearly unrelated bindings produce no finding.
 Dynamic lookup and complex rebinding can evade or confuse static analysis.
 See the [configuration example and limitations](docs/cli.md#python-restricted-apis).
 
+### Optional exception handlers and synchronous delays
+
+Two additional opt-in rules, `exceptionHandlers` and `restrictedDelays`, each take
+their own approved `base`, `include` and `exclude` patterns. Neither is enabled
+by `dune init`. Review and approve adapter edits for each agent.
+
+- `exceptionHandlers` blocks handlers containing only `pass` and standalone
+  ellipsis. Continue-only and return-None-only handlers produce advisories.
+  Substantive recovery, cleanup and raises do not match these patterns.
+- `restrictedDelays` blocks confirmed `time.sleep` calls, including explicit
+  import aliases. Ambiguous bindings produce advisories. An approved path
+  exception permits legitimate delays without claiming they are always necessary.
+
+Both rules inspect Python source without running it. Logging-only analysis is
+deferred. Async waits, joins and agent commands are outside these rules.
+See [configuration and baseline semantics](docs/cli.md#stage-2b-python-rules).
+
 ## Requirements
 
 - Python 3.11 or newer and Git. Dune uses only Python's standard library; no model or
@@ -225,7 +242,7 @@ but the adapter comes from the working tree. See [matching details](docs/contrac
   TypeScript, PowerShell, shell, C/C++, C#, Rust, Ruby, PHP, Kotlin, Swift, Lua, SQL and
   batch files are only reported as unchecked; other languages are not examined.
 - `comments.onUnchecked` is `report` unless you set it. `report` keeps today's behaviour: changed files of languages Dune cannot check pass with a note. `block` (explicit, part of the approved adapter) turns each such changed file into a violation. Existing adapters are unaffected.
-- `dune check` covers configured `comments` and `restrictedApis` rules. It lists `sha256`, `evidence` and custom checkers as unchecked and never runs them.
+- `dune check` covers configured `comments`, `restrictedApis`, `exceptionHandlers` and `restrictedDelays`. It lists `sha256`, `evidence` and custom checkers as unchecked and never runs them.
 - The comments base is fixed when you approve it; commits never move it. Refreshing it means
   editing the adapter and approving again, which also needs the base commit in your clone.
 - sha256 compares exact bytes, so line-ending conversion changes a hash.

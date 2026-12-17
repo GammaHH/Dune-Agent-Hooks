@@ -34,6 +34,19 @@ Dune 讓 Claude Code 與 Codex 在結束一輪工作前，先檢查自己的成�
 `advisories` 列出可能的呼叫，Stop 只提示，不會因此阻擋。確認與受限 API 無關的綁定不會列出。
 動態查找和複雜的名稱重新綁定可能造成漏報或誤報。詳見[設定範例與限制](docs/cli.md#python-restricted-apis)。
 
+### 選用的例外處理與同步延遲規則
+
+`exceptionHandlers` 與 `restrictedDelays` 各自接受核准的 `base`、`include` 和
+`exclude`。兩項規則都不會由 `dune init` 自動啟用，修改 adapter 後須為各 Agent 審閱並核准。
+
+- `exceptionHandlers` 阻擋僅由 `pass` 和獨立 ellipsis 組成的 handler。只有 continue 或
+  return None 的 handler 僅提示。具有實質恢復、清理或 raise 的 handler 不符合這些模式。
+- `restrictedDelays` 阻擋確認為 `time.sleep` 的呼叫，含明確匯入的別名。綁定不確定時僅提示。
+  可明確核准規則自身的路徑例外，但不會因此宣稱其中所有延遲都有必要。
+
+兩項規則均只讀取 Python 原始碼，不執行 fixture。Logging-only 判定延後處理，
+非同步等待、join 與 Agent 指令不在範圍內。詳見[設定與基準語意](docs/cli.md#stage-2b-python-rules)。
+
 ## 系統需求
 
 - Python 3.11 以上與 Git。Dune 只使用 Python 標準函式庫，不用任何模型或網路服務。
@@ -207,7 +220,7 @@ Go 原始碼若含 NUL 位元組，會回報解析失敗。Java 和 Go 僅做詞
 - **comments** 強制檢查 Python（`.py`）、Java（`.java`）、Go（`.go`）。JavaScript、TypeScript、PowerShell、
   shell、C/C++、C#、Rust、Ruby、PHP、Kotlin、Swift、Lua、SQL 與批次檔只會回報為未檢查；其他語言不會檢視。
 - `comments.onUnchecked` 未設定時為 `report`：維持現狀，無法檢查語言的變更檔案會通過並附上說明。`block`（需明確設定，並屬於已核准的 adapter 內容）會把每個此類變更檔案視為違規。既有 adapter 不受影響。
-- `dune check` 涵蓋已設定的 `comments` 和 `restrictedApis` 規則。`sha256`、`evidence` 與自訂 checker 會回報為未檢查，絕不執行。
+- `dune check` 涵蓋已設定的 `comments`、`restrictedApis`、`exceptionHandlers` 和 `restrictedDelays`。`sha256`、`evidence` 與自訂 checker 會回報為未檢查，絕不執行。
 - comments 基準在你核准時固定，新的 commit 不會移動它。要更新基準需修改 adapter 並重新核准，
   且你的 clone 必須包含該基準 commit。
 - sha256 比對的是完整位元組，因此換行轉換會改變雜湊。

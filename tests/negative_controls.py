@@ -174,7 +174,29 @@ MUTATIONS += [
      'self.branch(body, self.names)', BINDINGS + 'test_zero_iterations'),
     ('advisory-blocks', 'self.advisories.append((node.lineno', 'self.calls.append((node.lineno',
      'test_bindings.Advisory.test_stop'),
-    ('cli-advisory-dropped', "'advisories': advisories", "'advisories': []", 'test_bindings.Modes.test_snapshots'),
+    ('cli-advisory-dropped', "'violations': calls, 'advisories': advisories", "'violations': calls, 'advisories': []", 'test_bindings.Modes.test_snapshots'),
+]
+
+STAGE2B = 'test_stage2b.'
+MUTATIONS += [
+    ('handler-placeholder', 'kind = \'placeholder\'', 'kind = None', STAGE2B + 'Syntax.test_placeholders'),
+    ('handler-ellipsis', 'item.value.value is Ellipsis', 'False', STAGE2B + 'Syntax.test_placeholders'),
+    ('handler-continue', "isinstance(body[0], ast.Continue)", 'False', STAGE2B + 'Syntax.test_advisories'),
+    ('handler-return', "isinstance(body[0], ast.Return)", 'False', STAGE2B + 'Syntax.test_advisories'),
+    ('handler-substantive', 'placeholder = all(', 'placeholder = any(', STAGE2B + 'Syntax.test_substantive'),
+    ('delay-module', "self.names[name] = 'time'", 'self.names[name] = None', STAGE2B + 'Syntax.test_delay_imports'),
+    ('delay-from', "self.names[item.asname or item.name] = 'time.sleep'",
+     'self.names[item.asname or item.name] = None', STAGE2B + 'Syntax.test_delay_imports'),
+    ('delay-ambiguous', "api = frozenset(('time.sleep', None))", "api = 'time.sleep'", STAGE2B + 'Syntax.test_ambiguous'),
+    ('delay-import-change', 'last > end or (first + offset, column, last + offset, api) not in baseline',
+     'last > end', STAGE2B + 'Syntax.test_import_only'),
+    ('handler-baseline', 'last > end or (first + offset, column, last + offset, api) not in baseline',
+     'False', STAGE2B + 'Syntax.test_baseline_semantics'),
+    ('stage2b-stop', "    for name in ('exceptionHandlers', 'restrictedDelays'):\n        if name in rules:\n            found +=",
+     "    for name in ():\n        if name in rules:\n            found +=", STAGE2B + 'Snapshots.test_independent'),
+    ('cli-stage2b-advisory-gates', "failed = failed or (bool(found) and args.mode != 'inventory')",
+     "failed = failed or (bool(found or advisories) and args.mode != 'inventory')",
+     STAGE2B + 'Command.test_advisory_cli'),
 ]
 
 if os.name == 'nt':

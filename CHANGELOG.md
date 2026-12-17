@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased - Stage 2B Python handlers and delays
+
+- Add independent opt-in exceptionHandlers and restrictedDelays rules at contract 1.
+- Block pass/ellipsis-only handlers and confirmed time.sleep calls, with
+  non-blocking continue/return-None and ambiguous binding advisories.
+- Reuse source snapshots, approved baselines, human approval and native responses.
+- Defer logging-only semantics and Agent operation governance.
+
 ## Unreleased - Stage 2A Python restricted APIs
 
 - Correct exception target lifetimes, exception type evaluation, class

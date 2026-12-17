@@ -611,10 +611,10 @@ class Updates(Dune):
     def test_rules_lists_scope_and_contract_versions(self):
         report = json.loads(self.ok('rules'))
         self.assertEqual(report['versions']['adapterSchema'], 1)
-        self.assertEqual(report['versions']['ruleContracts'], {'comments': 2, 'restrictedApis': 1, 'sha256': 1, 'evidence': 1})
+        self.assertEqual(report['versions']['ruleContracts'], {'comments': 2, 'restrictedApis': 1, 'exceptionHandlers': 1, 'restrictedDelays': 1, 'sha256': 1, 'evidence': 1})
         self.assertEqual(report['versions']['core'], CORE.VERSION)
         self.assertEqual(report['versions']['coreSha256'], CORE.digest(Path(CORE.__file__).read_bytes()))
-        self.assertEqual(set(report['rules']), {'comments', 'restrictedApis', 'sha256', 'evidence'})
+        self.assertEqual(set(report['rules']), {'comments', 'restrictedApis', 'exceptionHandlers', 'restrictedDelays', 'sha256', 'evidence'})
         self.assertIn('.py', report['rules']['comments']['enforced'])
         self.assertIn('.ts', report['rules']['comments']['reportedOnly'])
         self.assertIn('re-approval', report['changePolicy'])

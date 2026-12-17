@@ -34,7 +34,10 @@ ADAPTER_SCHEMA = 1
 MODES = ('normal', 'inventory', 'staged')
 UNCHECKED_POLICIES = ('report', 'block')
 PYTHON_APIS = ('eval', 'exec')
-RULES = {'restrictedApis': {'contract': 1, 'modes': MODES},
+PYTHON_RULES = ('restrictedApis', 'exceptionHandlers', 'restrictedDelays')
+RULES = {'exceptionHandlers': {'contract': 1, 'modes': MODES},
+         'restrictedDelays': {'contract': 1, 'modes': MODES},
+         'restrictedApis': {'contract': 1, 'modes': MODES},
          'comments': {'contract': 2, 'enforced': COMMENTED, 'reported': UNCHECKED,
                       'modes': MODES, 'onUnchecked': UNCHECKED_POLICIES},
          'sha256': {'contract': 1, 'modes': ('normal',)}, 'evidence': {'contract': 1, 'modes': ('normal',)}}
@@ -197,7 +200,16 @@ def strings(value):
 
 def validate_rules(rules):
     if not isinstance(rules, dict) or not rules or set(rules) - set(RULES):
-        raise ValueError('rules must name comments, restrictedApis, sha256 and/or evidence')
+        raise ValueError('rules contain unknown or no rule names')
+    for name in ('exceptionHandlers', 'restrictedDelays'):
+        if name not in rules:
+            continue
+        policy = rules[name]
+        if (not isinstance(policy, dict) or set(policy) - {'base', 'include', 'exclude'}
+                or any(not strings(v) for k, v in policy.items() if k != 'base')
+                or not isinstance(policy.get('base'), str)
+                or not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', policy['base'])):
+            raise ValueError(f'rules.{name} requires a full base commit and optional include/exclude lists')
     if 'restrictedApis' in rules:
         policy = rules['restrictedApis']
         if (not isinstance(policy, dict) or set(policy) - {'base', 'include', 'exclude', 'apis'}
@@ -343,7 +355,9 @@ def index_entries(root):
 class RestrictedCalls(ast.NodeVisitor):
     """Resolve builtin call spellings and import aliases without loading project modules."""
 
-    def __init__(self):
+    def __init__(self, delays=False):
+        self.delays = delays
+        self.targets = ('time.sleep',) if delays else PYTHON_APIS
         self.names = {'eval': 'eval', 'exec': 'exec', 'builtins': 'builtins'}
         self.enclosing = None
         self.calls = []
@@ -355,11 +369,15 @@ class RestrictedCalls(ast.NodeVisitor):
         for item in node.names:
             name = item.asname or item.name.split('.')[0]
             self.names[name] = 'builtins' if item.name == 'builtins' else None
+            if self.delays and item.name == 'time':
+                self.names[name] = 'time'
 
     def visit_ImportFrom(self, node):
         for item in node.names:
             known = not node.level and node.module == 'builtins' and item.name in PYTHON_APIS
             self.names[item.asname or item.name] = item.name if known else None
+            if self.delays and not node.level and node.module == 'time' and item.name == 'sleep':
+                self.names[item.asname or item.name] = 'time.sleep'
 
     def visit_Name(self, node):
         if isinstance(node.ctx, ast.Del):
@@ -393,7 +411,7 @@ class RestrictedCalls(ast.NodeVisitor):
 
     @staticmethod
     def joined(paths):
-        # At most four possible meanings per spelling, regardless of nesting.
+        # Each spelling holds a bounded subset of the supported targets, modules and other.
         result = {}
         for name in set().union(*paths):
             choices = set()
@@ -571,11 +589,17 @@ class RestrictedCalls(ast.NodeVisitor):
             binding = self.names.get(func.value.id)
             if isinstance(binding, frozenset) and 'builtins' in binding:
                 api = frozenset((func.attr, None))
+        if self.delays and isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            binding = self.names.get(func.value.id)
+            if binding == 'time' and func.attr == 'sleep':
+                api = 'time.sleep'
+            elif isinstance(binding, frozenset) and 'time' in binding and func.attr == 'sleep':
+                api = frozenset(('time.sleep', None))
         if isinstance(api, frozenset):
-            for candidate in PYTHON_APIS:
+            for candidate in self.targets:
                 if candidate in api:
                     self.advisories.append((node.lineno, node.col_offset, node.end_lineno, candidate))
-        elif api in PYTHON_APIS:
+        elif api in self.targets:
             self.calls.append((node.lineno, node.col_offset, node.end_lineno, api))
         self.generic_visit(node)
 
@@ -586,18 +610,49 @@ def classify_calls(data):
     return sorted(visitor.calls), sorted(visitor.advisories)
 
 
+def delay_calls(data):
+    visitor = RestrictedCalls(delays=True)
+    visitor.visit(ast.parse(data.decode('utf-8-sig')))
+    return sorted(visitor.calls), sorted(visitor.advisories)
+
+
+def handler_occurrences(data):
+    tree = ast.parse(data.decode('utf-8-sig'))
+    confirmed, advisory = [], []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ExceptHandler):
+            continue
+        body = node.body
+        placeholder = all(isinstance(item, ast.Pass) or
+                          (isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant)
+                           and item.value.value is Ellipsis) for item in body)
+        kind = None
+        if placeholder:
+            kind = 'placeholder'
+        elif len(body) == 1 and isinstance(body[0], ast.Continue):
+            kind = 'continue'
+        elif (len(body) == 1 and isinstance(body[0], ast.Return) and
+              (body[0].value is None or
+               (isinstance(body[0].value, ast.Constant) and body[0].value.value is None))):
+            kind = 'return-none'
+        if kind:
+            target = confirmed if placeholder else advisory
+            target.append((node.lineno, node.col_offset, node.end_lineno, kind))
+    return sorted(confirmed), sorted(advisory)
+
+
 def restricted_calls(data):
     return classify_calls(data)[0]
 
 
-def new_calls(data, previous, selected):
+def new_calls(data, previous, selected, classify=classify_calls):
     """Compare categories separately so confirmed calls cannot inherit an advisory."""
-    calls, uncertain = classify_calls(data)
+    calls, uncertain = classify(data)
     if previous is None or not (calls or uncertain):
         return ([call for call in calls if call[3] in selected],
                 [item for item in uncertain if item[3] in selected])
     try:
-        confirmed_before, uncertain_before = classify_calls(previous)
+        confirmed_before, uncertain_before = classify(previous)
     except (SyntaxError, ValueError, RecursionError):
         confirmed_before, uncertain_before = [], []
     old, new = (re.split(rb'\r\n|\r|\n', value) for value in (previous, data))
@@ -626,6 +681,23 @@ def scan_restricted_apis(root, rule, mode='normal', advisories=None):
     return scan_source(root, rule, mode, 'restrictedApis', advisories)[0]
 
 
+def python_finding(rule_name, kind, advisory):
+    if rule_name == 'exceptionHandlers':
+        message = {'placeholder': 'exception handler contains only pass or ellipsis',
+                   'continue': 'continue-only exception handler may discard an error',
+                   'return-none': 'return-None-only exception handler may discard an error'}[kind]
+        return message, 'review recovery, explicit propagation or a documented rule-local exception'
+    if rule_name == 'restrictedDelays':
+        message = 'possible synchronous time.sleep() call' if advisory else 'restricted synchronous time.sleep() call'
+        return message, 'use a meaningful synchronization mechanism or review an explicit delay exception'
+    return (f'possible Python call to {kind}()', 'review the ambiguous binding') if advisory else (
+        f'restricted Python call to {kind}()', 'use a data parser or explicit function dispatch')
+
+
+def scan_python_rule(root, rule, rule_name, mode='normal', advisories=None):
+    return scan_source(root, rule, mode, rule_name, advisories)[0]
+
+
 def scan_source(root, rule, mode, rule_name, advisories=None):
     """Shared Git snapshots for the two built-in source checks.
 
@@ -636,7 +708,7 @@ def scan_source(root, rule, mode, rule_name, advisories=None):
     """
     if mode not in MODES:
         raise ValueError('Unknown check mode: ' + str(mode))
-    restricted = rule_name == 'restrictedApis'
+    restricted = rule_name in PYTHON_RULES
     suffixes = ('.py',) if restricted else COMMENTED + UNCHECKED
     found, unchecked = [], []
     include, exclude = rule.get('include', ['*']), rule.get('exclude', [])
@@ -720,7 +792,12 @@ def scan_source(root, rule, mode, rule_name, advisories=None):
             if restricted:
                 try:
                     prior = previous if mode != 'inventory' and name in original else None
-                    calls, uncertain = new_calls(data, prior, rule.get('apis', PYTHON_APIS))
+                    classify = {'restrictedApis': classify_calls, 'restrictedDelays': delay_calls,
+                                'exceptionHandlers': handler_occurrences}[rule_name]
+                    selected = {'restrictedApis': rule.get('apis', PYTHON_APIS),
+                                'restrictedDelays': ('time.sleep',),
+                                'exceptionHandlers': ('placeholder', 'continue', 'return-none')}[rule_name]
+                    calls, uncertain = new_calls(data, prior, selected, classify)
                 except (SyntaxError, ValueError, RecursionError) as error:
                     note(name, f'cannot parse{where} ({error})', fix='fix the Python source')
                     continue
@@ -729,14 +806,14 @@ def scan_source(root, rule, mode, rule_name, advisories=None):
                         key = first, column, api, 'advisory'
                         if key not in reported:
                             reported.add(key)
-                            advisories.append(violation(rule_name, name, f'possible Python call to {api}(){where}',
-                                                        first, 'review the ambiguous binding', mode))
+                            message, fix = python_finding(rule_name, api, True)
+                            advisories.append(violation(rule_name, name, message + where, first, fix, mode))
                 for first, column, _, api in calls:
                     key = first, column, api
                     if key not in reported:
                         reported.add(key)
-                        note(name, f'restricted Python call to {api}(){where}', first,
-                             'use a data parser or explicit function dispatch')
+                        message, fix = python_finding(rule_name, api, False)
+                        note(name, message + where, first, fix)
                 continue
             if mode != 'inventory':
                 lines = added_lines(previous, data) if name in original else None
@@ -857,6 +934,9 @@ def check_rules(root, rules, home, agent, advisories=None):
     found, unchecked = check_comments(root, rules['comments']) if 'comments' in rules else ([], [])
     if 'restrictedApis' in rules:
         found += [render(item) for item in scan_restricted_apis(root, rules['restrictedApis'], advisories=advisories)]
+    for name in ('exceptionHandlers', 'restrictedDelays'):
+        if name in rules:
+            found += [render(item) for item in scan_python_rule(root, rules[name], name, advisories=advisories)]
     if 'sha256' in rules:
         found += check_sha256(root, rules['sha256'])
     stale = check_evidence(root, rules['evidence']) if 'evidence' in rules else []
@@ -941,6 +1021,11 @@ def guidance_block(root):
         apis = ', '.join(policy.get('apis', PYTHON_APIS))
         lines.append(f'- No new Python calls to {apis} since {policy["base"][:12]} '
                      f'(include {policy.get("include", ["*"])}, exclude {policy.get("exclude", [])}).')
+    for name in ('exceptionHandlers', 'restrictedDelays'):
+        if name in rules:
+            policy = rules[name]
+            lines.append(f'- {name}: Python base {policy["base"][:12]}, '
+                         f'include {policy.get("include", ["*"])}, exclude {policy.get("exclude", [])}.')
     if 'sha256' in rules:
         lines.append('- Do not modify pinned files: ' + ', '.join(sorted(rules['sha256'])) + '.')
     for entry in rules.get('evidence', []):
@@ -1076,7 +1161,7 @@ def approve(home, project, agent, adapter_sha, checker_sha, expected=None):
     if expected is not None and proof != expected:
         raise ValueError('Adapter, checker or guidance changed after the review; nothing approved')
     rules = read_json(root / '.dune-hook.json').get('rules', {})
-    for name in ('comments', 'restrictedApis'):
+    for name in ('comments', *PYTHON_RULES):
         if name in rules and not has_commit(root, rules[name]['base']):
             raise ValueError(f'rules.{name}.base is not a commit in this repository')
     if (proof['.dune-hook.json'] != adapter_sha

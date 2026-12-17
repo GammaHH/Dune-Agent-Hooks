@@ -63,6 +63,15 @@ Rules for any later change:
    when it is not above the supported number, and added to the proof only when above 1. Stage 1 implements none of
    this and keeps one supported number per rule.
 
+## Stage 2B rule contracts
+
+Stage 2B adds independent exceptionHandlers and restrictedDelays contract 1.
+Schema 1 and all existing contracts stay unchanged. Adapters omitting these rules
+retain their proofs and verdicts. Adding, editing or removing a rule changes the
+adapter digest and requires explicit review and approval. Contract 1 adds no
+separate proof entry. Older Cores reject the unknown rules. Restore a compatible
+policy and verify approval when rolling back.
+
 ## Restricted APIs contract 1
 
 `rules.restrictedApis` is opt-in. It uses the existing source snapshot and
