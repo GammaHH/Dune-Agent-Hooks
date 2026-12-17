@@ -634,8 +634,12 @@ def parser():
     restore.add_argument('--all', action='store_true', help='the scopes recorded in this Dune home (batch update)')
     sub.add_parser('rules', parents=[common], help='built-in rules, supported scope and contract versions')
     policy = sub.add_parser('policy', parents=[common, current], help='read-only capability discovery and policy proposal review')
-    policy.add_argument('operation', choices=['discover', 'review'])
-    policy.add_argument('--proposal', type=Path, help='schema 1 proposal JSON, required for review')
+    policy.add_argument('operation', choices=['discover', 'review', 'inspect', 'history', 'compare', 'rollback', 'compat'])
+    policy.add_argument('--proposal', type=Path, help='schema 1 or 2 proposal JSON, required for review')
+    policy.add_argument('--rule', help='rule name (history filter, rollback target)')
+    policy.add_argument('--from', dest='from_rev', help='revision: compare start, rollback source')
+    policy.add_argument('--to', dest='to_rev', help='compare end (default: the working tree)')
+    policy.add_argument('--max-count', dest='max_count', type=int, help='history entries, 1-500 (default 50)')
     check = sub.add_parser('check', parents=[common, current], help='read-only source checks: normal, inventory or staged')
     check.add_argument('--mode', choices=core.MODES, default='normal')
     for name in ('approve', 'record'):
@@ -647,17 +651,38 @@ def parser():
     return top
 
 
+ACCEPTS = {'discover': set(), 'review': {'proposal'}, 'inspect': set(), 'compat': set(),
+           'history': {'rule', 'max_count'}, 'compare': {'from_rev', 'to_rev'}, 'rollback': {'rule', 'from_rev'}}
+
+
 def cmd_policy(args, home, ask, tty):
-    from . import proposals
+    from . import lifecycle, proposals
     root = detect(args.project)
+    given = {name for name in ('proposal', 'rule', 'from_rev', 'to_rev', 'max_count') if getattr(args, name) is not None}
+    if args.operation == 'discover' and args.proposal:
+        raise ValueError('discover does not accept a proposal')
+    if given - ACCEPTS[args.operation]:
+        raise ValueError(f'policy {args.operation} does not accept: ' + ', '.join(sorted(given - ACCEPTS[args.operation])))
     if args.operation == 'discover':
-        if args.proposal:
-            raise ValueError('discover does not accept a proposal')
         emit(proposals.discover(root, home))
-    else:
+    elif args.operation == 'review':
         if not args.proposal:
             raise ValueError('review requires --proposal')
         emit(proposals.review(root, home, core.read_json(args.proposal)))
+    elif args.operation == 'inspect':
+        emit(lifecycle.inspect(root, home))
+    elif args.operation == 'compat':
+        emit(lifecycle.compat(root, home))
+    elif args.operation == 'history':
+        emit(lifecycle.history(root, args.rule, 50 if args.max_count is None else args.max_count))
+    elif args.operation == 'compare':
+        if not args.from_rev:
+            raise ValueError('compare requires --from')
+        emit(lifecycle.compare(root, args.from_rev, args.to_rev))
+    else:
+        if not args.rule or not args.from_rev:
+            raise ValueError('rollback requires --rule and --from')
+        emit(lifecycle.rollback_draft(root, home, args.rule, args.from_rev))
     return 0
 
 

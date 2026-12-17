@@ -241,6 +241,74 @@ MUTATIONS += [
      SKILL + 'Artifacts.test_platform_invocation'),
 ]
 
+LIFE = 'test_lifecycle.'
+HISTORY = LIFE + 'Proposals.test_history_commit_must_be_a_full_existing_ancestor_commit'
+RESTORE = LIFE + 'Proposals.test_restore_must_equal_history_and_target_an_unselected_rule'
+DISABLE = LIFE + 'Proposals.test_disable_requires_reason_head_restore_point_and_committed_rule'
+MUTATIONS += [
+    ('lifecycle-ancestor', 'if head is None or not is_ancestor(root, commit, head):', 'if False:', HISTORY),
+    ('lifecycle-full-id', 'not FULL_ID.fullmatch(commit)', 'False', HISTORY),
+    ('lifecycle-exact-commit', 'if resolve_commit(root, commit) != commit:', 'if False:', HISTORY),
+    ('lifecycle-revision-option', "rev.startswith('-') or ", '',
+     LIFE + 'Compare.test_rejected_revisions_and_invalid_adapters'),
+    ('lifecycle-core-integrity', "if info['sha256'] != path.parent.name:", 'if False:',
+     LIFE + 'Compatibility.test_tampered_missing_outside_and_unparseable_cores_are_never_compatible'),
+    ('lifecycle-predicted-proof', "return 'current' if recorded == expected else 'stale'", "return 'current'",
+     LIFE + 'Compatibility.test_older_core_changes_the_predicted_proof'),
+    ('lifecycle-type-exact', "return 'unchanged' if proposals.same_json(before, after) else 'modified'",
+     "return 'unchanged' if before == after else 'modified'", LIFE + 'Compare.test_comparison_is_type_exact'),
+    ('lifecycle-deleted-entry', "return {'status': 'absent', 'sha256': None, 'message': None, 'policy': None}",
+     "return {'status': 'structurally-valid', 'sha256': None, 'message': None, 'policy': None}",
+     LIFE + 'History.test_deleted_history_entry_status_is_absent'),
+    ('lifecycle-structure-neither', "    elif 'rules' not in policy:", '    elif False:',
+     LIFE + 'Structure.test_every_core_structural_requirement_is_applied_to_history'),
+    ('lifecycle-structure-guidance', 'if not isinstance(names, list) or any(not isinstance(n, str) for n in names) or len(names) != len(set(names)):',
+     'if False:', LIFE + 'Structure.test_every_core_structural_requirement_is_applied_to_history'),
+    ('lifecycle-declared-parent', "            or '..' in posix.parts or '..' in windows.parts):", "            or '..' in posix.parts):",
+     LIFE + 'Structure.test_every_core_structural_requirement_is_applied_to_history'),
+    ('lifecycle-declared-drive', 'posix.is_absolute() or windows.drive or windows.root', 'posix.is_absolute() or windows.root',
+     LIFE + 'Structure.test_every_core_structural_requirement_is_applied_to_history'),
+    ('lifecycle-validation-scope', "'validation': 'structure-only'", "'validation': 'runtime-valid'",
+     LIFE + 'Structure.test_declared_files_need_not_exist_and_validation_scope_is_stated'),
+    ('lifecycle-regular-mode', "    return mode.startswith(b'100')", '    return True',
+     LIFE + 'ObjectKinds.test_symbolic_link_target_bytes_are_never_adapter_json'),
+    ('lifecycle-tree-entry-exact', '        if found == name:', '        if found.endswith(name):',
+     LIFE + 'ObjectKinds.test_tree_entry_is_an_exact_name_match'),
+    ('lifecycle-lookalike-names', '        if found == name:', '        if found.endswith(name):',
+     LIFE + 'ObjectKinds.test_look_alike_names_are_not_the_adapter'),
+    ('lifecycle-index-exact', '    exact = [entry for entry in found if entry[0] == ADAPTER.encode()]', '    exact = found',
+     LIFE + 'ObjectKinds.test_directory_descendants_are_not_the_adapter_in_any_view'),
+    ('lifecycle-index-mode', '    if not regular(mode):\n        return parse(MODE_KINDS', '    if False:\n        return parse(MODE_KINDS',
+     LIFE + 'ObjectKinds.test_inspection_with_a_staged_link_is_invalid_and_read_only'),
+    ('lifecycle-index-unmerged', "    if len(exact) != len(found) or len(exact) != 1 or exact[0][3] != b'0':", '    if False:',
+     LIFE + 'ObjectKinds.test_unmerged_index_entries_are_ambiguous_not_adapters'),
+    ('lifecycle-worktree-link', '    if is_link(path):', '    if False:',
+     LIFE + 'ObjectKinds.test_working_tree_link_is_refused_and_agrees_with_other_views'),
+    ('lifecycle-core-resolved', "            or not same_path(resolved.parent.parent, os.path.realpath(home / 'releases'))):",
+     '            ):', LIFE + 'Compatibility.test_linked_release_folder_is_resolved_not_trusted_lexically'),
+    ('lifecycle-max-count', 'if type(max_count) is not int or not 1 <= max_count <= MAX_COUNT:',
+     'if type(max_count) is not int:', LIFE + 'History.test_max_count_boundaries'),
+    ('lifecycle-inspect-write', 'def inspect(root, home):\n    head = head_commit(root)',
+     "def inspect(root, home):\n    (root / 'unexpected').touch()\n    head = head_commit(root)",
+     LIFE + 'Inspect.test_inspection_is_read_only_and_creates_no_home'),
+    ('proposal-lifecycle-null-history', '        elif named is not None:', '        elif False:',
+     LIFE + 'Proposals.test_schema_and_history_shape'),
+    ('proposal-lifecycle-restore-selected', "if action == 'restore' and previous is not None:", 'if False:', RESTORE),
+    ('proposal-lifecycle-restore-point', "historical['commit'] != lifecycle.head_commit(root)", 'False', DISABLE),
+    ('proposal-lifecycle-committed-rule', "or not same_json(historical['configuration'], previous)):", 'or False):', DISABLE),
+    ('proposal-lifecycle-history-equality', "if not same_json(configuration, historical['configuration']):",
+     'if False:', RESTORE),
+    ('proposal-lifecycle-weaker-reason', 'weaker = lifecycle.last_selected(root, name)', 'weaker = None',
+     LIFE + 'Proposals.test_restoring_an_older_weaker_configuration_names_each_changed_field'),
+    ('proposal-lifecycle-action-reason', '        risks.append(action)', '        pass', DISABLE),
+    ('proposal-lifecycle-approval-claim', "'historicalApprovalApplies': False,\n            'lifecycle'",
+     "'historicalApprovalApplies': True,\n            'lifecycle'", LIFE + 'Proposals.test_review_never_writes_policy_or_approvals'),
+    ('cli-historical-approval', "    if recorded == proof:\n        return 'current'",
+     "    if True:\n        return 'current'", LIFE + 'Inspect.test_approval_follows_the_current_proof_never_history'),
+    ('cli-policy-options', '    if given - ACCEPTS[args.operation]:', '    if False:',
+     LIFE + 'Options.test_options_belong_to_their_operation'),
+]
+
 if os.name == 'nt':
     MUTATIONS.append(('evidence-command-resolution',
                       "    return [find_program(root, command[0]) or (str(root / command[0]) if pathlike else command[0]), *command[1:]]",
@@ -272,6 +340,7 @@ def main():
             source = isolated / ('src/dune_hooks/proposals.py' if name.startswith('proposal-')
                                  else 'tools/build_dune_skill.py' if name.startswith('skill-')
                                  else 'tools/native_acceptance_lab.py' if name.startswith('lab-')
+                                 else 'src/dune_hooks/lifecycle.py' if name.startswith('lifecycle-')
                                  else 'src/dune_hooks/cli.py' if name.startswith('cli-') else 'src/dune_hooks/core.py')
             original = source.read_bytes()
             text = original.decode('utf-8-sig')

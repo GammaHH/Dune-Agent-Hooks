@@ -53,6 +53,14 @@ validation, a policy diff and prospective normal-mode built-in checks.
 Neither command applies configuration, executes project programs or grants
 approval. A valid proposal may still contain findings requiring review.
 
+[Rule lifecycle](lifecycle.md) adds five more read-only `dune policy` operations: `inspect`
+(supported, selected, committed, approved and installed state), `history [--rule R] [--max-count N]`,
+`compare --from REV [--to REV]`, `compat` (static installed-Core check and upgrade plan) and
+`rollback --rule R --from REV` (a restore or rollback proposal skeleton). Each option belongs to one
+operation and is refused elsewhere. Revisions that look like options or do not resolve to a commit are
+refused. None writes policy, the Dune home or an approval, and none runs a project program or an
+installed Core. Review also accepts proposal schema 2 with `disable`, `restore` and `rollback`.
+
 - `dune rules` lists the built-in rules, what each enforces (`comments`: enforced languages and
   reported-only languages), and the versions: CLI, Core (version and pinned SHA-256), adapter
   schema and per-rule contract. `dune diagnose` repeats the versions.

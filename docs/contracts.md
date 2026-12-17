@@ -109,6 +109,16 @@ deletion of identical content can count as a move. A retained source contributes
 Any excess, edited or differently classified destination is new. No similarity threshold applies.
 Unchanged base content retains the normal baseline exemption. Java and Go use lexical scanning.
 
+## Lifecycle state model
+
+Stage 5 distinguishes six states without adding any: supported rules (the Core's `RULES`), selected
+rules (the working-tree adapter), approved policy (the recorded proof), installed Core (release copies
+in the Dune home), rule contract versions and historical configurations (Git commits of the adapter).
+Git history never grants approval: a restored or modified adapter is authorized only when its current
+proof equals the recorded proof. Proposal schema 2 (adds `history`; actions `disable`, `restore`,
+`rollback`) lives outside adapter schema 1 and the approval proof. Adapter bytes, rule contracts and
+Core bytes are unchanged. See [rule lifecycle](lifecycle.md).
+
 ## Trust boundary
 
 Stage 3 adds proposal schema 1 outside adapter schema 1. Proposals have no
