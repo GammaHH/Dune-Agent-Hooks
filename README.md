@@ -62,6 +62,19 @@ Both rules inspect Python source without running it. Logging-only analysis is
 deferred. Async waits, joins and agent commands are outside these rules.
 See [configuration and baseline semantics](docs/cli.md#stage-2b-python-rules).
 
+### Optional dependency boundaries
+
+`dependencyBoundaries` is an opt-in rule that says one area of the project must not import another, except through
+an approved interface. Each boundary names `from` files, the `forbid`den targets and an optional `allow` list;
+`base`, `include`, `exclude`, `roots` (Python source directories), `aliases` (JavaScript specifier prefixes) and
+`onUnresolved` complete the rule. Only static, literal imports are judged, only files changed since the approved base
+are checked, and an import edge that already existed at the base is tolerated, so a new violation cannot hide behind
+an old one. Imports that cannot be resolved (non-literal `import()`, dynamic `import_module`, a missing relative
+target) are advisory unless `onUnresolved` is `"block"`. Python is checked with the standard library. JavaScript and
+TypeScript need the opt-in `js-family` analyzer above, with its separate availability, selection and authorization;
+without it those files are reported unchecked, and a selected analyzer that fails blocks. Existing ESLint, Ruff or
+dependency-cruiser configuration is never read, edited or weakened. See [dependency boundaries](docs/boundaries.md).
+
 ## Requirements
 
 - Python 3.11 or newer and Git. Dune uses only Python's standard library; no model or
@@ -265,7 +278,7 @@ but the adapter comes from the working tree. See [matching details](docs/contrac
   adapter. Availability, selection and authorization are separate; a missing, changed or failing parser blocks.
   `dune policy analyzers` reports availability and the pin to use.
 - `comments.onUnchecked` is `report` unless you set it. `report` keeps today's behaviour: changed files of languages Dune cannot check pass with a note. `block` (explicit, part of the approved adapter) turns each such changed file into a violation. Existing adapters are unaffected.
-- `dune check` covers configured `comments`, `restrictedApis`, `exceptionHandlers` and `restrictedDelays`. It lists `sha256`, `evidence` and custom checkers as unchecked and never runs them.
+- `dune check` covers configured `comments`, `restrictedApis`, `exceptionHandlers`, `restrictedDelays` and `dependencyBoundaries`. It lists `sha256`, `evidence` and custom checkers as unchecked and never runs them.
 - The comments base is fixed when you approve it; commits never move it. Refreshing it means
   editing the adapter and approving again, which also needs the base commit in your clone.
 - sha256 compares exact bytes, so line-ending conversion changes a hash.
@@ -283,6 +296,7 @@ but the adapter comes from the working tree. See [matching details](docs/contrac
 - [`dune` command reference](docs/cli.md): init, approval, versions, deployment details
 - [Rule lifecycle](docs/lifecycle.md): history, comparison, disable, restore, rollback, compatibility
 - [Analyzers](docs/analyzers.md): analyzer protocol 1 and the parser-based JavaScript-family pack
+- [Dependency boundaries](docs/boundaries.md): the `dependencyBoundaries` rule, resolution, baseline and limits
 - [Isolated installation, legacy migration, rollback](docs/usage.md)
 - [Adapter and JSON contract; native lifecycle limitations](docs/contracts.md)
 - [Source provenance and migration policy](docs/migration.md)

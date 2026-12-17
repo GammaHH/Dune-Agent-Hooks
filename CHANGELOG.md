@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased - Stage 7 dependency boundaries (stacked on Stage 6)
+
+- Add the `dependencyBoundaries` rule (contract 1): directional import boundaries between project areas with
+  an explicit `allow` interface, rule-local scope, an approved `base` and baseline tolerance for edges that already
+  existed, Python source `roots`, JavaScript `aliases`, and `onUnresolved` (`report` by default). Python imports use
+  the standard library parser; JavaScript-family imports use the new `imports` capability of the opt-in `js-family`
+  analyzer (pack version 1.1.0, analyzer contract 1). Failure semantics match Stage 6: a selected, authorized analyzer
+  that cannot run blocks; an unauthorized one leaves files unchecked. See [boundaries](docs/boundaries.md).
+- Core bytes change again. Adapter schema 1, existing rule contracts and proposal schemas are unchanged; an older Core
+  rejects an adapter that selects the new rule. Acceptance is conditional on Stage 6 (PR #16).
+- Existing ESLint, Ruff and dependency-cruiser configuration is never read, edited or weakened.
 ## Unreleased - Stage 6 analyzer protocol and JavaScript-family pack
 
 - Add analyzer protocol 1 and the opt-in `js-family` pack: parser-based comment inspection for

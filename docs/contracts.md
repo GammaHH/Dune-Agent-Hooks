@@ -63,6 +63,18 @@ Rules for any later change:
    when it is not above the supported number, and added to the proof only when above 1. Stage 1 implements none of
    this and keeps one supported number per rule.
 
+## Dependency boundaries contract 1
+
+`dependencyBoundaries` is a new rule at contract 1 (see [boundaries](boundaries.md)). It adds no rule-contract
+number to the approval proof by itself; selecting the `js-family` analyzer adds `analyzer:js-family` exactly as in
+Stage 6. Adapter schema 1, every existing rule contract and proposal schemas 1 and 2 are unchanged, and an older Core
+rejects the unknown rule name, so an adapter that uses it fails closed there. The `js-family` pack gains the
+`imports` capability (pack version 1.1.0, analyzer contract 1, protocol 1): a request with capability `imports`
+returns, per file, `{"id", "status": "ok", "imports": [{"specifier", "line", "kind", "literal"}]}` or a
+`parse-error`; `kind` is one of `import`, `export`, `import-equals`, `import-type`, `require`, `dynamic-import`, `line` is a whole
+number inside the file, and `literal` is true exactly when `specifier` is a string. Any other shape is
+`invalid-output`.
+
 ## Stage 2B rule contracts
 
 Stage 2B adds independent exceptionHandlers and restrictedDelays contract 1.

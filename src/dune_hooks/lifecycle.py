@@ -15,7 +15,7 @@ NOT_REGULAR = 'the adapter path is not a regular file: '
 MODE_KINDS = {b'120000': 'symbolic link', b'160000': 'gitlink (submodule)', b'40000': 'directory'}
 FULL_ID = re.compile('[0-9a-f]{40}|[0-9a-f]{64}')
 MAX_COUNT = 500
-SOURCE_RULES = ('comments',) + core.PYTHON_RULES
+SOURCE_RULES = ('comments', core.BOUNDARIES) + core.PYTHON_RULES
 AGENT_PROOF = 'dune:rule-contracts'
 
 
@@ -350,7 +350,7 @@ def signals(name, before, after):
             found.append(('apis-removed', 'a restricted API is no longer selected'))
         if name == 'comments' and before.get('onUnchecked', 'report') == 'block' and after.get('onUnchecked', 'report') == 'report':
             found.append(('on-unchecked-relaxed', 'unchecked languages no longer block'))
-        if name == 'comments' and not proposals.same_json(before.get('analyzers'), after.get('analyzers')):
+        if name in ('comments', core.BOUNDARIES) and not proposals.same_json(before.get('analyzers'), after.get('analyzers')):
             found.append(('analyzers-changed', 'selected analyzers or their parser pin differ; a selected analyzer executes a project parser file'))
     elif name == 'sha256':
         if set(before) - set(after):
@@ -499,8 +499,10 @@ def predicted(info, policy, proof, recorded):
         return 'incompatible: installed Core does not support ' + ', '.join(missing)
     if info['adapterSchema'] != policy['schemaVersion']:
         return 'incompatible: adapter schema differs'
-    wanted = (selected.get('comments') or {}).get('analyzers') if isinstance(selected.get('comments'), dict) else None
-    wanted = wanted if isinstance(wanted, dict) else {}
+    wanted = {}
+    for owner in ('comments', core.BOUNDARIES):
+        pins = selected[owner].get('analyzers') if isinstance(selected.get(owner), dict) else None
+        wanted.update(pins if isinstance(pins, dict) else {})
     unsupported = sorted(set(wanted) - set(info['analyzers'] or {}))
     if unsupported:
         return 'incompatible: installed Core does not support analyzers ' + ', '.join(unsupported)

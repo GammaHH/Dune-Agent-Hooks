@@ -929,3 +929,30 @@ tests raised KeyError instead of failing an assertion; the tests were hardened a
 
 Not claimed: CI for this head, independent review, native Skill invocation, interpretation quality, native hook
 lifecycle, deployment. TypeScript compiler API, Flow and JSX in .js are not supported. Node is not pinned.
+
+## Stage 7 dependency boundaries (2026-12-18)
+
+Branch claude/stage7-boundaries, cut from the exact Stage 6 commit a0d63978eee12d1180b1cc8120865485de810fa6 (PR #16).
+Dependency: acceptance of this stage is CONDITIONAL on acceptance of Stage 6. If Stage 6 changes during review, every
+analyzer-related item here (imports capability, analyzer failure behaviour, proof, controls) must be revalidated and
+this evidence regenerated. Decision record: docs/boundaries.md.
+
+Decisions: a small built-in rule rather than wrapping Ruff, ESLint or dependency-cruiser (project-configured programs,
+whole-tree rather than change-since-base, no approved baseline, no pinning); existing linter configuration is never
+read, edited or weakened. Python imports use the standard library parser; JavaScript-family imports use a new `imports`
+capability of the Stage 6 pack (version 1.1.0, contract and protocol unchanged). Contract 1 rule; adapter schema 1,
+existing rule contracts and proposal schemas unchanged. Baseline = forbidden edges the file already had at the base are
+tolerated; moved files are rechecked; unresolved imports are advisory unless onUnresolved is block.
+
+Evidence (local Windows, Python 3.12, Node 24, tools/Invoke-Regression.ps1): 498 permanent tests passed (432 from Stage 6
+plus 66 new in tests/test_boundaries.py), 224/224 mutation controls detected (178 + 46 new), sourceRestored=true,
+liveSettingsUnchanged=true. Core SHA-256 dc1454908053ad804085442f5e4169e3abf450b8bfc159395f5ce127b23eea34.
+Evidence: .local/regression-20261217T1818048531397Z/.
+
+Preserved development evidence: the first control pass left 5 controls undetected (4 weak tests, 1 equivalent mutation
+on a redundant guard that was removed with its control); tests were strengthened, none weakened. Existing exact
+rule-set assertions (test_dune_cli, test_skill, test_analyzers) were updated to include the seventh rule.
+
+Not claimed: CI for this head, independent review, native Skill invocation, interpretation quality, deployment.
+Unsupported: dynamic/computed imports, TypeScript paths beyond declared roots and aliases, workspace resolution, cycles,
+layers, transitive and runtime coupling.

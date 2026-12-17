@@ -19,9 +19,10 @@ ACTIONS = ('add', 'modify', 'remove', 'unsupported')
 SCHEMAS = {1: (FIELDS, ACTIONS), 2: (FIELDS | {'history'}, ACTIONS + LIFECYCLE)}
 BEHAVIOR = {'comments': 'blocking', 'restrictedApis': 'blocking-with-advisories',
             'exceptionHandlers': 'blocking-with-advisories', 'restrictedDelays': 'blocking-with-advisories',
-            'sha256': 'blocking', 'evidence': 'blocking'}
+            'dependencyBoundaries': 'blocking-with-advisories', 'sha256': 'blocking', 'evidence': 'blocking'}
 LANGUAGES = {'comments': 'Python, Java, Go', 'restrictedApis': 'Python', 'exceptionHandlers': 'Python',
-             'restrictedDelays': 'Python', 'sha256': 'files', 'evidence': 'commands'}
+             'restrictedDelays': 'Python', 'dependencyBoundaries': 'Python, JavaScript/TypeScript (opt-in analyzer)',
+             'sha256': 'files', 'evidence': 'commands'}
 
 
 def encoded(value):
@@ -34,8 +35,9 @@ def same_json(left, right):
 
 def field_risks(name, previous, configuration):
     """Fields whose change weakens or redirects a rule and therefore needs an explicit reason."""
-    if isinstance(previous, dict) and isinstance(configuration, dict) and name in core.PYTHON_RULES + ('comments',):
-        return [field for field in ('base', 'include', 'exclude', 'apis', 'onUnchecked', 'analyzers')
+    if isinstance(previous, dict) and isinstance(configuration, dict) and name in core.PYTHON_RULES + ('comments', core.BOUNDARIES):
+        return [field for field in ('base', 'include', 'exclude', 'apis', 'onUnchecked', 'analyzers',
+                                    'boundaries', 'roots', 'aliases', 'onUnresolved')
                 if not same_json(previous.get(field), configuration.get(field))]
     return ['configuration']
 
@@ -82,7 +84,7 @@ def check_status(report, mode, root, policy, code):
             or not isinstance(report.get('rules'), dict) or not isinstance(report.get('notChecked'), dict)):
         return 'invalid-report'
     selected = set(policy.get('rules', {}))
-    checked = selected.intersection((*core.PYTHON_RULES, 'comments'))
+    checked = selected.intersection((*core.PYTHON_RULES, 'comments', core.BOUNDARIES))
     deferred = selected - checked
     if 'checker' in policy:
         deferred.add('checker')
@@ -325,7 +327,7 @@ def review(root, home, proposal):
     if 'rules' in after:
         core.validate_rules(after['rules'])
     effective = previous if configuration is None else configuration
-    source_rule = name in core.PYTHON_RULES + ('comments',)
+    source_rule = name in core.PYTHON_RULES + ('comments', core.BOUNDARIES)
     if source_rule:
         if (proposal['include'] != effective.get('include', ['*']) or
                 proposal['exclude'] != effective.get('exclude', []) or

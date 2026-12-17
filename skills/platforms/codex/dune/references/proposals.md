@@ -24,7 +24,7 @@ Use the active interpreter's `dune policy discover` output. Proposed policy is t
 | requiredApproval | true |
 | project | Exact absolute root from discovery |
 | adapterDigest / capabilitiesDigest | Copy exact values from discovery, refresh if stale |
-| changeReasons | Text map explaining deliberate changes to base/include/exclude/apis/onUnchecked/analyzers, configuration, or remove |
+| changeReasons | Text map explaining deliberate changes to base/include/exclude/apis/onUnchecked/analyzers/boundaries/roots/aliases/onUnresolved, configuration, or remove |
 
 Schema 2 is schema 1 plus one field, `history`, and the actions disable, restore and rollback. `history` is null for add, modify, remove and unsupported, and exactly `{"commit": "<full lowercase commit ID>"}` for the new actions. The commit must exist, be an ancestor of HEAD and contain a structurally valid adapter (structure only: declared checker and guidance files are not required to exist). Schema 1 proposals stay valid and have no `history` field.
 
