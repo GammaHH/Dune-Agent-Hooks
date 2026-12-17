@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased - Stage 2A Python restricted APIs
+
+- Correct exception target lifetimes, exception type evaluation, class
+  comprehensions and pattern captures. Report ambiguous bindings separately
+  without blocking or triggering continuation.
+
+- Add optional `rules.restrictedApis` contract 1 for Python eval and exec,
+  including explicit builtins and statically resolved import aliases.
+- Support normal, inventory and staged checks, Stop, approval previews,
+  diagnostics and generated guidance. Keep existing adapter defaults and proofs.
+
 ## Unreleased - Stage 1.1 comments contract 2
 
 - **Reapproval required** for every adapter using comments after Core upgrade. Schema 1 remains valid.

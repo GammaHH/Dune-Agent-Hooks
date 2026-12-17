@@ -33,7 +33,9 @@ UNCHECKED = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx', '.ps1
 ADAPTER_SCHEMA = 1
 MODES = ('normal', 'inventory', 'staged')
 UNCHECKED_POLICIES = ('report', 'block')
-RULES = {'comments': {'contract': 2, 'enforced': COMMENTED, 'reported': UNCHECKED,
+PYTHON_APIS = ('eval', 'exec')
+RULES = {'restrictedApis': {'contract': 1, 'modes': MODES},
+         'comments': {'contract': 2, 'enforced': COMMENTED, 'reported': UNCHECKED,
                       'modes': MODES, 'onUnchecked': UNCHECKED_POLICIES},
          'sha256': {'contract': 1, 'modes': ('normal',)}, 'evidence': {'contract': 1, 'modes': ('normal',)}}
 C_TOKENS = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`[^`]*`'
@@ -195,7 +197,17 @@ def strings(value):
 
 def validate_rules(rules):
     if not isinstance(rules, dict) or not rules or set(rules) - set(RULES):
-        raise ValueError('rules must name comments, sha256 and/or evidence')
+        raise ValueError('rules must name comments, restrictedApis, sha256 and/or evidence')
+    if 'restrictedApis' in rules:
+        policy = rules['restrictedApis']
+        if (not isinstance(policy, dict) or set(policy) - {'base', 'include', 'exclude', 'apis'}
+                or any(not strings(v) for k, v in policy.items() if k != 'base')):
+            raise ValueError('rules.restrictedApis accepts base, include/exclude pattern lists and apis')
+        apis = policy.get('apis', list(PYTHON_APIS))
+        if len(set(apis)) != len(apis) or set(apis) - set(PYTHON_APIS):
+            raise ValueError('rules.restrictedApis.apis requires unique eval/exec names')
+        if not isinstance(policy.get('base'), str) or not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', policy['base']):
+            raise ValueError('rules.restrictedApis.base must be a full commit id')
     if 'comments' in rules:
         value = rules['comments']
         if (not isinstance(value, dict) or set(value) - {'base', 'include', 'exclude', 'onUnchecked'}
@@ -300,12 +312,12 @@ def render(item):
     return f"{place}: {item['rule']}: {item['message']}" + (f"; {item['fix']}" if item['fix'] else '')
 
 
-def rename_sources(root, original, present, include, exclude):
+def rename_sources(root, original, present, include, exclude, suffixes):
     """Count eligible removals once per snapshot, independent of Git rename heuristics."""
     available = Counter()
     for name, oid in original.items():
         suffix = Path(name).suffix.lower()
-        if (suffix not in COMMENTED + UNCHECKED or not matches(name, include)
+        if (suffix not in suffixes or not matches(name, include)
                 or matches(name, exclude) or present(name)):
             continue
         data = git_output(root, 'cat-file', 'blob', oid)
@@ -328,27 +340,315 @@ def index_entries(root):
     return entries
 
 
-def scan_comments(root, rule, mode='normal'):
-    """Structured comment findings: (violations, unchecked file names).
+class RestrictedCalls(ast.NodeVisitor):
+    """Resolve builtin call spellings and import aliases without loading project modules."""
 
-    normal    working tree and HEAD against the approved base; only new lines count
+    def __init__(self):
+        self.names = {'eval': 'eval', 'exec': 'exec', 'builtins': 'builtins'}
+        self.enclosing = None
+        self.calls = []
+        self.advisories = []
+        self.module = self.names
+        self.scope, self.globals = 'module', set()
+
+    def visit_Import(self, node):
+        for item in node.names:
+            name = item.asname or item.name.split('.')[0]
+            self.names[name] = 'builtins' if item.name == 'builtins' else None
+
+    def visit_ImportFrom(self, node):
+        for item in node.names:
+            known = not node.level and node.module == 'builtins' and item.name in PYTHON_APIS
+            self.names[item.asname or item.name] = item.name if known else None
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, ast.Del):
+            self.clear(node.id)
+        elif isinstance(node.ctx, ast.Store):
+            self.names[node.id] = None
+
+    def visit_Assign(self, node):
+        self.visit(node.value)
+        for target in node.targets:
+            self.visit(target)
+
+    def visit_AnnAssign(self, node):
+        self.visit(node.annotation)
+        if node.value is not None:
+            self.visit(node.value)
+            self.visit(node.target)
+
+    def clear(self, name):
+        # DELETE_FAST leaves an unbound local. DELETE_NAME in a class falls
+        # through to the module, while DELETE_GLOBAL exposes the builtin.
+        if self.scope == 'class' and name not in self.globals:
+            self.names[name] = self.module.get(name)
+        elif self.scope == 'function' and name not in self.globals:
+            self.names[name] = None
+        else:
+            self.names[name] = name if name in PYTHON_APIS else None
+
+    def visit_Global(self, node):
+        self.globals.update(node.names)
+
+    @staticmethod
+    def joined(paths):
+        # At most four possible meanings per spelling, regardless of nesting.
+        result = {}
+        for name in set().union(*paths):
+            choices = set()
+            for path in paths:
+                value = path.get(name)
+                choices.update(value if isinstance(value, frozenset) else (value,))
+            result[name] = next(iter(choices)) if len(choices) == 1 else frozenset(choices)
+        return result
+
+    def branch(self, statements, initial):
+        outer = self.names
+        self.names = initial.copy()
+        if self.scope == 'module':
+            self.module = self.names
+        for statement in statements:
+            self.visit(statement)
+        outcome, self.names = self.names, outer
+        if self.scope == 'module':
+            self.module = outer
+        return outcome
+
+    def visit_If(self, node):
+        self.visit(node.test)
+        self.names.update(self.joined([self.branch(node.body, self.names),
+                                       self.branch(node.orelse, self.names)]))
+
+    def visit_IfExp(self, node):
+        self.visit(node.test)
+        self.names.update(self.joined([self.branch([node.body], self.names),
+                                       self.branch([node.orelse], self.names)]))
+
+    def visit_BoolOp(self, node):
+        self.visit(node.values[0])
+        for value in node.values[1:]:
+            self.names.update(self.joined([self.names, self.branch([value], self.names)]))
+
+    def visit_While(self, node):
+        self.visit(node.test)
+        self.loop(node.body, node.orelse)
+
+    def loop(self, body, otherwise):
+        self.names.update(self.joined([self.names, self.branch(body, self.names)]))
+        for statement in otherwise:
+            self.visit(statement)
+
+    def visit_For(self, node):
+        self.visit(node.iter)
+        self.loop([node.target, *node.body], node.orelse)
+
+    visit_AsyncFor = visit_For
+
+    def visit_NamedExpr(self, node):
+        self.visit(node.value)
+        self.visit(node.target)
+
+    def visit_ExceptHandler(self, node):
+        if node.type:
+            self.visit(node.type)
+        if node.name:
+            self.names[node.name] = None
+        for statement in node.body:
+            self.visit(statement)
+        if node.name:
+            self.clear(node.name)
+
+    def visit_Try(self, node):
+        body = self.branch(node.body, self.names)
+        possibilities = []
+        if not isinstance(node.body[-1], ast.Raise):
+            possibilities.append(self.branch(node.orelse, body))
+        # One pass per handler. Only a terminal explicit raise rules out normal fallthrough.
+        entry = self.joined([self.names, body])
+        for handler in node.handlers:
+            possibilities.append(self.branch([handler], entry))
+        self.names.update(self.joined(possibilities or [body]))
+        for statement in node.finalbody:
+            self.visit(statement)
+
+    visit_TryStar = visit_Try
+
+    def visit_Match(self, node):
+        self.visit(node.subject)
+        pending = self.names.copy()
+        outcomes = []
+        for case in node.cases:
+            self.visit(case.pattern)
+            matched = pending.copy()
+            for pattern in ast.walk(case.pattern):
+                if isinstance(pattern, (ast.MatchAs, ast.MatchStar)) and pattern.name:
+                    matched[pattern.name] = None
+                if isinstance(pattern, ast.MatchMapping) and pattern.rest:
+                    matched[pattern.rest] = None
+            if case.guard:
+                matched = self.branch([case.guard], matched)
+                pending = self.joined([pending, matched])
+            outcomes.append(self.branch(case.body, matched))
+            if not case.guard and isinstance(case.pattern, ast.MatchAs) and case.pattern.pattern is None:
+                break
+        else:
+            outcomes.append(pending)
+        self.names.update(self.joined(outcomes))
+
+    def visit_FunctionDef(self, node):
+        for decorator in getattr(node, 'decorator_list', []):
+            self.visit(decorator)
+        self.visit(node.args)
+        if getattr(node, 'returns', None):
+            self.visit(node.returns)
+        outer, parent = self.names, self.enclosing
+        scope, declared = self.scope, self.globals
+        self.scope, self.globals = 'function', set()
+        if not isinstance(node, ast.Lambda):
+            outer[node.name] = None
+        self.names = (outer if parent is None else parent).copy()
+        self.enclosing = None
+        for arg in ast.iter_child_nodes(node.args):
+            if isinstance(arg, ast.arg):
+                self.names[arg.arg] = None
+        if isinstance(node, ast.Lambda):
+            self.visit(node.body)
+        else:
+            for statement in node.body:
+                self.visit(statement)
+        self.names, self.enclosing = outer, parent
+        self.scope, self.globals = scope, declared
+
+    visit_AsyncFunctionDef = visit_Lambda = visit_FunctionDef
+
+    def visit_ClassDef(self, node):
+        for expr in [*node.decorator_list, *node.bases, *node.keywords]:
+            self.visit(expr)
+        outer, parent = self.names, self.enclosing
+        scope, declared = self.scope, self.globals
+        self.scope, self.globals = 'class', set()
+        self.enclosing = outer if parent is None else parent
+        self.names = self.enclosing.copy()
+        for statement in node.body:
+            self.visit(statement)
+        self.names, self.enclosing = outer, parent
+        self.scope, self.globals = scope, declared
+        outer[node.name] = None
+
+    def visit_ListComp(self, node):
+        self.visit(node.generators[0].iter)
+        outer, parent = self.names, self.enclosing
+        scope, declared = self.scope, self.globals
+        self.scope, self.globals = 'function', set()
+        self.names = (outer if parent is None else parent).copy()
+        self.enclosing = None
+        for index, generator in enumerate(node.generators):
+            if index:
+                self.visit(generator.iter)
+            self.visit(generator.target)
+            for condition in generator.ifs:
+                self.visit(condition)
+        if isinstance(node, ast.DictComp):
+            self.visit(node.key)
+            self.visit(node.value)
+        else:
+            self.visit(node.elt)
+        self.names, self.enclosing = outer, parent
+        self.scope, self.globals = scope, declared
+
+    visit_DictComp = visit_SetComp = visit_GeneratorExp = visit_ListComp
+
+    def visit_Call(self, node):
+        func = node.func
+        api = None
+        if isinstance(func, ast.Name):
+            api = self.names.get(func.id)
+        elif (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+              and self.names.get(func.value.id) == 'builtins'):
+            api = func.attr
+        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            binding = self.names.get(func.value.id)
+            if isinstance(binding, frozenset) and 'builtins' in binding:
+                api = frozenset((func.attr, None))
+        if isinstance(api, frozenset):
+            for candidate in PYTHON_APIS:
+                if candidate in api:
+                    self.advisories.append((node.lineno, node.col_offset, node.end_lineno, candidate))
+        elif api in PYTHON_APIS:
+            self.calls.append((node.lineno, node.col_offset, node.end_lineno, api))
+        self.generic_visit(node)
+
+
+def classify_calls(data):
+    visitor = RestrictedCalls()
+    visitor.visit(ast.parse(data.decode('utf-8-sig')))
+    return sorted(visitor.calls), sorted(visitor.advisories)
+
+
+def restricted_calls(data):
+    return classify_calls(data)[0]
+
+
+def new_calls(data, previous, selected):
+    """Compare categories separately so confirmed calls cannot inherit an advisory."""
+    calls, uncertain = classify_calls(data)
+    if previous is None or not (calls or uncertain):
+        return ([call for call in calls if call[3] in selected],
+                [item for item in uncertain if item[3] in selected])
+    try:
+        confirmed_before, uncertain_before = classify_calls(previous)
+    except (SyntaxError, ValueError, RecursionError):
+        confirmed_before, uncertain_before = [], []
+    old, new = (re.split(rb'\r\n|\r|\n', value) for value in (previous, data))
+    unchanged = {}
+    for before, after, size in SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks():
+        for i in range(1, size + 1):
+            unchanged[after + i] = (before - after, after + size)
+    return (changed_calls(calls, set(confirmed_before), unchanged, selected),
+            changed_calls(uncertain, set(uncertain_before), unchanged, selected))
+
+
+def changed_calls(calls, baseline, unchanged, selected):
+    result = []
+    for first, column, last, api in calls:
+        offset, end = unchanged.get(first, (0, 0))
+        if api in selected and (last > end or (first + offset, column, last + offset, api) not in baseline):
+            result.append((first, column, last, api))
+    return result
+
+
+def scan_comments(root, rule, mode='normal'):
+    return scan_source(root, rule, mode, 'comments')
+
+
+def scan_restricted_apis(root, rule, mode='normal', advisories=None):
+    return scan_source(root, rule, mode, 'restrictedApis', advisories)[0]
+
+
+def scan_source(root, rule, mode, rule_name, advisories=None):
+    """Shared Git snapshots for the two built-in source checks.
+
+    normal    working tree and HEAD against the approved base
     staged    the exact index blobs against the approved base; the working tree is never read
-    inventory every comment in the working tree, base-independent; reports, never gates
+    inventory all working-tree findings, base-independent; reports, never gates
     No mode runs project-controlled programs.
     """
     if mode not in MODES:
         raise ValueError('Unknown check mode: ' + str(mode))
+    restricted = rule_name == 'restrictedApis'
+    suffixes = ('.py',) if restricted else COMMENTED + UNCHECKED
     found, unchecked = [], []
     include, exclude = rule.get('include', ['*']), rule.get('exclude', [])
 
     def note(name, message, line=None, fix=None):
-        found.append(violation('comments', name, message, line, fix, mode))
+        found.append(violation(rule_name, name, message, line, fix, mode))
 
     original = head = entries = None
     if mode != 'inventory':
         base = rule['base']
         if not has_commit(root, base):
-            return [violation('comments', '.dune-hook.json', f'base commit {base[:12]} is unavailable',
+            return [violation(rule_name, '.dune-hook.json', f'base commit {base[:12]} is unavailable',
                               fix='restore that history', scope=mode)], []
         original = tree_files(root, base)
     if mode == 'staged':
@@ -369,14 +669,14 @@ def scan_comments(root, rule, mode='normal'):
             return True
 
     if mode == 'staged':
-        available = rename_sources(root, original, entries.__contains__, include, exclude)
+        available = rename_sources(root, original, entries.__contains__, include, exclude, suffixes)
     elif mode == 'normal':
-        committed = rename_sources(root, original, head.__contains__, include, exclude)
-        available = rename_sources(root, original, working_file, include, exclude)
+        committed = rename_sources(root, original, head.__contains__, include, exclude, suffixes)
+        available = rename_sources(root, original, working_file, include, exclude, suffixes)
 
     for name in sorted(names):
         suffix = Path(name).suffix.lower()
-        if suffix not in COMMENTED + UNCHECKED or not matches(name, include) or matches(name, exclude):
+        if suffix not in suffixes or not matches(name, include) or matches(name, exclude):
             continue
         versions = []
         if mode == 'staged':
@@ -417,6 +717,28 @@ def scan_comments(root, rule, mode='normal'):
                     if pool[key] > 0:
                         pool[key] -= 1
                         continue
+            if restricted:
+                try:
+                    prior = previous if mode != 'inventory' and name in original else None
+                    calls, uncertain = new_calls(data, prior, rule.get('apis', PYTHON_APIS))
+                except (SyntaxError, ValueError, RecursionError) as error:
+                    note(name, f'cannot parse{where} ({error})', fix='fix the Python source')
+                    continue
+                if advisories is not None:
+                    for first, column, _, api in uncertain:
+                        key = first, column, api, 'advisory'
+                        if key not in reported:
+                            reported.add(key)
+                            advisories.append(violation(rule_name, name, f'possible Python call to {api}(){where}',
+                                                        first, 'review the ambiguous binding', mode))
+                for first, column, _, api in calls:
+                    key = first, column, api
+                    if key not in reported:
+                        reported.add(key)
+                        note(name, f'restricted Python call to {api}(){where}', first,
+                             'use a data parser or explicit function dispatch')
+                continue
+            if mode != 'inventory':
                 lines = added_lines(previous, data) if name in original else None
                 if lines == set():
                     continue
@@ -531,8 +853,10 @@ def check_evidence(root, entries):
     return [render(item) for item in evidence_violations(root, entries)]
 
 
-def check_rules(root, rules, home, agent):
+def check_rules(root, rules, home, agent, advisories=None):
     found, unchecked = check_comments(root, rules['comments']) if 'comments' in rules else ([], [])
+    if 'restrictedApis' in rules:
+        found += [render(item) for item in scan_restricted_apis(root, rules['restrictedApis'], advisories=advisories)]
     if 'sha256' in rules:
         found += check_sha256(root, rules['sha256'])
     stale = check_evidence(root, rules['evidence']) if 'evidence' in rules else []
@@ -612,6 +936,11 @@ def guidance_block(root):
         lines.append(f'- No new comments or docstrings in Python/Java/Go lines changed since {value["base"][:12]} '
                      f'({scope}' + (f'; except {skipped}' if skipped else '') + ').')
         lines.append('- Not checked for comments: JS, TS, JSX, TSX and every other language.')
+    if 'restrictedApis' in rules:
+        policy = rules['restrictedApis']
+        apis = ', '.join(policy.get('apis', PYTHON_APIS))
+        lines.append(f'- No new Python calls to {apis} since {policy["base"][:12]} '
+                     f'(include {policy.get("include", ["*"])}, exclude {policy.get("exclude", [])}).')
     if 'sha256' in rules:
         lines.append('- Do not modify pinned files: ' + ', '.join(sorted(rules['sha256'])) + '.')
     for entry in rules.get('evidence', []):
@@ -746,9 +1075,10 @@ def approve(home, project, agent, adapter_sha, checker_sha, expected=None):
     checker, _, _, proof = adapter(root)
     if expected is not None and proof != expected:
         raise ValueError('Adapter, checker or guidance changed after the review; nothing approved')
-    comments = read_json(root / '.dune-hook.json').get('rules', {}).get('comments')
-    if comments and not has_commit(root, comments['base']):
-        raise ValueError('rules.comments.base is not a commit in this repository')
+    rules = read_json(root / '.dune-hook.json').get('rules', {})
+    for name in ('comments', 'restrictedApis'):
+        if name in rules and not has_commit(root, rules[name]['base']):
+            raise ValueError(f'rules.{name}.base is not a commit in this repository')
     if (proof['.dune-hook.json'] != adapter_sha
             or (digest(checker.read_bytes()) if checker else None) != checker_sha):
         raise ValueError('Review hashes do not match adapter/checker')
@@ -822,7 +1152,8 @@ def dispatch(payload, home, agent='codex', codex_home=None):
         return incomplete('Dune project execution requires explicit adapter approval for ' + agent + '.')
     # Global ownership is unconditional: declarations prove neither trust nor execution.
     rules = read_json(config_path).get('rules')
-    violations, unchecked = check_rules(root, rules, home, agent) if rules else ([], [])
+    advisories = []
+    violations, unchecked = check_rules(root, rules, home, agent, advisories) if rules else ([], [])
     response = {}
     if checker is not None:
         result = subprocess.run([sys.executable, '-X', 'utf8', str(checker), '--agent', agent],
@@ -838,13 +1169,19 @@ def dispatch(payload, home, agent='codex', codex_home=None):
     if unchecked:
         note = f'Dune did not check comments in {len(unchecked)} changed file(s): ' + ', '.join(unchecked[:5])
         response['systemMessage'] = '\n'.join(filter(None, [response.get('systemMessage'), note]))
+    if advisories:
+        notes = [f'Dune advisory ({len(advisories)}):', *(render(item) for item in advisories[:5])]
+        response['systemMessage'] = '\n'.join(filter(None, [response.get('systemMessage'), *notes]))
     if adapter(root)[3] != proof:
         raise ValueError('Project adapter/checker changed during validation')
     if response.get('decision') == 'block':
         if guidance:
             response['reason'] += '\nAcceptance guidance: ' + ', '.join(map(str, guidance))
         if payload.get('stop_hook_active'):
-            return incomplete(response['reason'] + '\nDune remains blocked after continuation.')
+            stopped = incomplete(response['reason'] + '\nDune remains blocked after continuation.')
+            if advisories:
+                stopped['systemMessage'] += '\n' + response['systemMessage']
+            return stopped
     return response
 
 

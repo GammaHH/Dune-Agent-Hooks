@@ -630,3 +630,98 @@ handlers and configurable sleep, canonical Dune Skill and natural-language propo
 npm distribution PoC, rule lifecycle, analyzer and linter integration, complexity and
 redundancy, agent operation governance, optional Lean formal verification. Stage 2
 has not started.
+
+## Phase 1 and Stage 1.1 closed for source acceptance (2026-12-16)
+
+Owner accepted the refreshed audit and manually merged PR #11 at
+`404a74a5df85d2d1833a54673fb2c62745388b3b`. Its tree
+`bcec162241a04332bb3bb4d4f363a39276bc0fea` matches reviewed head
+`8770404d7a78694bff0897b04fc61a2809879a73`. [CI on that head](https://github.com/GammaHH/Dune-Agent-Hooks/actions/runs/49828823442)
+passed 202 tests per job including 11 new tests, 48 Linux and 49 Windows
+mutations per job, on Python 3.11 and 3.12. Source closure supersedes the
+pending review above. Native lifecycle and deployment acceptance remain open.
+Require separate authorization, native review and isolated observations of loading,
+trust, Stop/SubagentStop, continuation and interruption for the exact deployed
+release. No deployment or approval follows from source acceptance.
+
+The refreshed audit at `.local/dune-v2-phase1-gap-audit-20261216/` compares
+GammaHH/OB-SF `3acc5647bfb8993910ffb4aab498e19e18cad856` against
+GammaHH/Dune-Agent-Hooks `3660ae3b9e13e17c38e583a7b8fabfa5756f0acf`.
+Keep that historical endpoint unchanged. The earlier 54-capability matrix and
+refreshed 34-capability matrix group findings differently. Neither count measures
+migration progress. The original JS parser, Babel cleanup, Git gate and six
+response formats had executable code. Only two agents had installer routes.
+The API, discarded-error, delay, import-boundary and natural-language lint
+requirements came from Skill or policy guidance. Stage 2A implements new
+enforcement for refreshed finding 10, Python only.
+
+## Stage 2A independent review boundary
+
+Optional `rules.restrictedApis` contract 1, schema 1, covers Python eval/exec
+and explicit import aliases. See [scope and limits](docs/cli.md#python-restricted-apis).
+Existing approvals remain compatible until policy changes. No automatic enablement.
+Windows Python 3.12 passed all 219 tests including 17 new cases. All 61 mutation
+controls were detected, with source restored and monitored settings unchanged.
+Local evidence under `.local/s2a-full-20261216234118785/` and
+`.local/stage2a-controls/`. The first targeted fixture used a reserved Windows
+filename. Its failed log is retained in `.local/s2a-target-20261216233901732/`.
+The corrected fixture keeps the same binary bytes and all three mode assertions.
+Exact-head CI and independent review are required for this PR.
+
+## PR #12 targeted review corrections resumed (2026-12-17)
+
+Uncommitted corrections address exception target cleanup, exception type ordering,
+class comprehensions, match captures and advisory ambiguity. The prior full log
+records 236 passing tests (219 retained and 17 new); 72 Windows mutation controls
+were detected with restored source and unchanged monitored settings. The saved
+mutation Core hash matches current bytes. Full process completion evidence is
+incomplete. No new CI certifies these uncommitted inputs.
+
+The latest user instruction reserves full regression for manual execution and
+forbids publication. No commit or push was performed during this resumption.
+Preserve all existing changes and the untracked tests/test_bindings.py. Durable
+Traditional Chinese handoff and foreground manual commands are under
+.local/pr12-resume-20261217/HANDOFF.md. Native lifecycle and deployment acceptance
+remain open. Test Execution Gate is a later independent feature only.
+
+## PR #12 manual Windows acceptance verified (2026-12-17)
+
+The owner completed acceptance under .local/pr12-manual-20261217T133613832.
+Both regression and negative-controls completion records show completed=true
+and exitCode=0. The regression log records 236 passing tests, including all 17
+test_bindings tests and the retained 219 tests. The mutation summary records
+72/72 detected, sourceRestored=true and liveSettingsUnchanged=true. Its Core
+digest also matches current bytes. This supersedes the missing completion
+evidence noted above.
+
+All four SHA-256 entries in input-hashes.csv match the current core.py, cli.py,
+tests/test_bindings.py and tests/negative_controls.py. The current branch is
+codex/portable-core at 7a67984108c40815c94b8b5ecd32d187bf3c9a85. The ten-file
+delivery comprises CHANGELOG.md, this checkpoint, README.md, README.zh-TW.md,
+docs/cli.md, docs/contracts.md, src/dune_hooks/cli.py, src/dune_hooks/core.py,
+tests/negative_controls.py and the still-untracked tests/test_bindings.py.
+Include that new permanent test explicitly in any future commit.
+
+Reviewed the complete tracked diff and new test file. F1–F5 corrections,
+non-blocking advisory reporting, category-specific baseline comparison, source
+snapshot behavior and compatibility disclosures are covered by the reviewed
+changes and manual evidence. No implementation edits were made during this
+verification. No full regression or mutation controls were rerun.
+
+Commit text, PR #12 replacement summary, ten-file review inventory and current
+file hashes are prepared locally under .local/pr12-publication-prep-20261217/.
+No staging, commit, push or remote PR update has been performed. Await explicit
+manual publication authorization. The four CI environments must still certify
+the eventual final PR HEAD before renewed source acceptance. Older CI on
+7a67984 does not certify these corrections. Independent re-review, native
+lifecycle and deployment acceptance remain outstanding. Test Execution Gate
+remains a separate deferred feature.
+
+Remaining sequence after review and separate authorization
+
+1. Stage 2B exception handlers and configurable source delays (11–13).
+2. Canonical Dune Skill and proposal workflow (17), npm distribution PoC, then reversible rule lifecycle.
+3. Go/Java hardening, provider contracts, JS-family parser recovery, existing linters and dependency boundaries (09, 14–16, 18–20, 34).
+4. Complexity and redundancy, followed by operation governance (31–32). Keep tool-event enforcement distinct from source checks.
+5. Optional Git integration (24) after resolving adapter snapshot divergence and unknown extensions.
+6. Optional Lean verification, separately reviewed AST cleanup (21–23), then additional native providers (25–30).

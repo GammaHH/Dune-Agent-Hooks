@@ -9,7 +9,7 @@ Dune 讓 Claude Code 與 Codex 在結束一輪工作前，先檢查自己的成�
 一份 Dune 安裝可服務所有專案。規則寫在各專案的 `.dune-hook.json`，Hook 則從一份不可變、
 以 SHA-256 釘選的 Core 副本執行，專案本身無法改動檢查自己的程式碼。
 
-## 三項通用規則
+## dune init 預設草擬的三項規則
 
 | 規則 | 檢查內容 |
 | --- | --- |
@@ -19,6 +19,20 @@ Dune 讓 Claude Code 與 Codex 在結束一輪工作前，先檢查自己的成�
 
 `dune init` 會依專案內容草擬這三項規則，由你審閱後核准。需要更多檢查的專案仍可自備 checker
 （見 [docs/contracts.md](docs/contracts.md)）。
+
+### 選用的 Python API 限制
+
+在 `rules` 下加入 `restrictedApis`，即可檢查新增的 Python `eval` 與 `exec` 呼叫。
+`base` 須填入核准基準的完整 commit ID。可用 `"apis": ["eval"]` 只限制單一 API，
+或用 `include`、`exclude` 路徑模式縮小該規則的範圍。先執行
+`dune check --mode inventory` 盤點既有呼叫，再審閱 adapter 並為各 Agent 重新核准，
+讓 Stop 套用新規則。
+
+檢查器辨識 `.py` 檔案中的直接呼叫、`builtins.eval`、`builtins.exec` 及明確匯入的別名。
+`ast.literal_eval`、`compile` 和 subprocess 呼叫不在限制範圍內。
+確認命中受限的呼叫時可阻擋驗收。若不同分支對同一名稱的綁定不同，`dune check` 會在
+`advisories` 列出可能的呼叫，Stop 只提示，不會因此阻擋。確認與受限 API 無關的綁定不會列出。
+動態查找和複雜的名稱重新綁定可能造成漏報或誤報。詳見[設定範例與限制](docs/cli.md#python-restricted-apis)。
 
 ## 系統需求
 
@@ -132,7 +146,7 @@ dune record --agent claude
 | `dune record --agent A` | 執行已核准的 evidence 命令並保存本機紀錄。 |
 | `dune diagnose` | 專案狀態、核准、部署問題與下一步。`--all` 顯示所有已註冊範圍。 |
 | `dune rules` | 內建規則、強制檢查的語言、支援的檢查模式與未檢查語言策略，以及 Core、adapter schema 與規則契約版本。 |
-| `dune check [--mode normal\|inventory\|staged]` | 唯讀的 comments 檢查。`staged` 檢視 Git index 中的確切 blob，`inventory` 列出工作樹中所有發現。不執行任何專案程式，也不需要核准。 |
+| `dune check [--mode normal\|inventory\|staged]` | 唯讀原始碼檢查。`staged` 檢視 Git index 中的確切 blob，`inventory` 列出工作樹中所有發現。不執行任何專案程式，也不需要核准。 |
 | `dune update --check` | 唯讀的更新預覽（範圍參數或 `--all`）。 |
 | `dune update` | 將已註冊的 Hook 更新到目前安裝的 Core（範圍參數或 `--all`）。 |
 | `dune remove --agent A (--global \| --project)` | 取消註冊 Hook 或移除 guidance 區塊。 |
@@ -193,7 +207,7 @@ Go 原始碼若含 NUL 位元組，會回報解析失敗。Java 和 Go 僅做詞
 - **comments** 強制檢查 Python（`.py`）、Java（`.java`）、Go（`.go`）。JavaScript、TypeScript、PowerShell、
   shell、C/C++、C#、Rust、Ruby、PHP、Kotlin、Swift、Lua、SQL 與批次檔只會回報為未檢查；其他語言不會檢視。
 - `comments.onUnchecked` 未設定時為 `report`：維持現狀，無法檢查語言的變更檔案會通過並附上說明。`block`（需明確設定，並屬於已核准的 adapter 內容）會把每個此類變更檔案視為違規。既有 adapter 不受影響。
-- `dune check` 只涵蓋 `comments` 規則。`sha256`、`evidence` 與自訂 checker 尚無 inventory 或 staged 語意，會回報為未檢查，絕不執行。
+- `dune check` 涵蓋已設定的 `comments` 和 `restrictedApis` 規則。`sha256`、`evidence` 與自訂 checker 會回報為未檢查，絕不執行。
 - comments 基準在你核准時固定，新的 commit 不會移動它。要更新基準需修改 adapter 並重新核准，
   且你的 clone 必須包含該基準 commit。
 - sha256 比對的是完整位元組，因此換行轉換會改變雜湊。
