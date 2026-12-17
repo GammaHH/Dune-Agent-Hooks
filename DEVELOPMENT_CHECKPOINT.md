@@ -717,6 +717,50 @@ the eventual final PR HEAD before renewed source acceptance. Older CI on
 lifecycle and deployment acceptance remain outstanding. Test Execution Gate
 remains a separate deferred feature.
 
+## Stage 2A accepted and Stage 2B development (2026-12-17)
+
+The owner accepted Stage 2A and reported PR #12 manually merged as
+e7e3739aede374cf6a5ad2b26a115593d213b7f1, whose tree matches accepted head
+205361ec11ff42792dc6947f440d1ad1ceea8936. The supplied
+[CI run](https://github.com/GammaHH/Dune-Agent-Hooks/actions/runs/49987554008)
+verified 236 tests and 72 Windows / 71 Linux mutation controls per environment.
+Remote main and the authorized development branch were verified at this merge
+before implementation. Native lifecycle and deployment acceptance remain open.
+
+Stage 2B adds exceptionHandlers and restrictedDelays, independently opt-in at
+contract 1 with schema 1. Existing comments contract 2 and restrictedApis
+contract 1 stay unchanged. Existing adapters retain proofs and verdicts.
+Policy edits require human approval. Logging-only handlers are explicitly
+deferred. The rules use the existing source snapshots and baseline identity,
+with handler spans compared independently by confirmed/advisory category.
+Delay calls reuse the bounded binding visitor with an independent target.
+
+Static before/after reproduction evidence is saved under
+.local/stage2b-reproductions/results.json. The accepted Core rejects these
+unavailable rule names; the new Core classifies placeholder and synchronous
+delay violations, plus return-None and ambiguous-delay advisories.
+Fixture source was never executed.
+
+Permanent tests live in tests/test_stage2b.py. The first focused failure used a
+Windows case alias to an existing fixture path and is preserved under
+.local/s2b-focused-20261217T142144469/. The distinct candidate path retains the
+original assertions. The first controls run stopped at a duplicate CLI anchor.
+The second retained 83/84 detections, with the remaining mutation producing
+KeyError instead of an assertion. The test now asserts a missing decision
+without indexing it. The final Windows run detected 84/84, with source restored
+and monitored settings unchanged. Prior controls remain active. Evidence is
+under .local/stage2b-controls/ and .local/s2b-controls3-20261217T142532263/.
+
+Windows Python 3.12.10 passed all 263 permanent tests, including the retained
+236 and 27 Stage 2B cases. The process completed with exitCode=0. Evidence is
+under .local/s2b-full-20261217T142631417/. The final mutation process also
+completed with exitCode=0. Exact-head four-environment CI and independent review
+must complete before acceptance. See the dedicated Stage 2B PR for final SHA
+evidence. No native deployment, automatic approval or new events are part
+of this milestone. The working-tree adapter versus staged source limitation
+and unknown-extension disclosure remain pre-commit prerequisites. Dune Skill,
+npm, Test Execution Gate, Agent Operation Governance and Lean remain deferred.
+
 Remaining sequence after review and separate authorization
 
 1. Stage 2B exception handlers and configurable source delays (11–13).

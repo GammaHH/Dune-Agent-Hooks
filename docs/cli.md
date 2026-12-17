@@ -65,7 +65,8 @@ systems use `python -m pip install --user .`. `dune diagnose` also reports `cli.
 
 ## `dune check`: normal, inventory and staged scopes
 
-The `comments` and `restrictedApis` rules support these scopes. `check` reads the adapter as data and Git objects. It never runs the
+The `comments`, `restrictedApis`, `exceptionHandlers` and `restrictedDelays` rules support these scopes.
+`check` reads the adapter as data and Git objects. It never runs the
 custom `checker`, evidence commands or any other project program, needs no approval, and writes nothing (not
 even the Dune home). It exits 1 on violations in `normal` and `staged`, and always 0 for `inventory`.
 
@@ -151,6 +152,74 @@ late bindings, wildcard imports, assignment aliases or dynamic lookup. Unsupport
 patterns may produce missed or spurious results without an advisory. Other objects'
 methods, `ast.literal_eval`, `compile` and subprocess calls are outside this rule.
 It does not inspect shell activity.
+
+## Stage 2B Python rules
+
+Merge either or both rules into the adapter. Replace the placeholder with a
+full reviewed Git commit ID. Each rule is independent and contract 1.
+
+```json
+{
+  "schemaVersion": 1,
+  "rules": {
+    "exceptionHandlers": {
+      "base": "<approved commit>",
+      "include": ["src/*"],
+      "exclude": ["src/approved_handlers/*"]
+    },
+    "restrictedDelays": {
+      "base": "<approved commit>",
+      "include": ["src/*"],
+      "exclude": ["src/retry/*"]
+    }
+  }
+}
+```
+
+Only base is required. Scope lists must be nonempty string lists. Omitted include
+means all paths. Exclude wins and belongs only to that rule. A directory named
+retry or test has no special meaning. The example exclusions grant broad path
+exceptions, so review or remove them. Approval previews show both scopes.
+Unknown fields are rejected. These rules are never drafted by init.
+
+| Rule | Blocking | Advisory | Outside the detected patterns |
+|---|---|---|---|
+| exceptionHandlers | Handler body consists entirely of pass and standalone ellipsis | Exactly one continue, return, or return None | Raising, propagation, recovery, cleanup and substantive fallback |
+| restrictedDelays | Confirmed time.sleep, module alias or explicitly imported sleep alias | A time.sleep target is one possibility of an ambiguous binding | asyncio.sleep, joins, condition waits, process waits, event waits and Agent commands |
+
+Exception matching uses AST nodes for bare, typed and Python 3.11/3.12 except-star
+handlers. Comments and formatting do not conceal a placeholder. It examines each
+nested handler independently. Logging-only detection is deferred because a method
+spelling alone cannot establish logging semantics. A substantive handler is not
+proof of correct recovery, and a matched placeholder is not proof of a runtime bug.
+
+The delay rule reuses the restricted API binding visitor with a separate target.
+An unimported bare sleep or an unrelated method is not a confirmed time.sleep
+call. It inherits the documented bounded branch joins and dynamic/late-binding
+limitations. It never runs source or infers that a delay is unnecessary.
+
+Normal inspects disk and HEAD independently. Staged reads index source blobs.
+Both compare to the rule's approved base, which commits never move. Inventory
+reports all occurrences on disk and remains advisory. Adapter data still comes
+from the working tree, even in staged mode. Pre-commit policy selection and
+unknown extension disclosure remain deferred.
+
+Occurrence identity is start line, UTF-8 AST column, ending line and pattern kind.
+A handler spans its except header through its entire body. A delay spans its
+entire call expression. Unchanged spans map one-to-one through matching raw
+lines in the base and retain an exemption only when their category and kind
+also match. Editing a handler body from recovery to pass is therefore detected.
+An import-only edit can introduce a confirmed sleep call on an unchanged line.
+An advisory baseline cannot exempt a newly confirmed violation. Edits inside a
+span, including formatting, may make it newly reportable. Equal normalized
+CRLF/LF renames use the existing one-to-one exemption, within the same scope and
+language classification. Parse failure in the old version grants no occurrence
+exemption to the new version.
+
+Violations and advisories appear in separate lists under each rule. Advisories
+use Stop systemMessage and never independently block or request continuation.
+Review actual recovery or synchronization needs and explicit exceptions. Do not
+substitute another meaningless operation to evade the pattern.
 
 ## `dune init`
 

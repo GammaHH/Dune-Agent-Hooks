@@ -334,7 +334,9 @@ def cmd_restore(args, home, ask, tty):
 
 
 def cmd_rules(args, home, ask, tty):
-    summary = {'restrictedApis': 'new Python builtin calls including direct import aliases, static analysis only',
+    summary = {'exceptionHandlers': 'Python placeholder exception handlers; continue and return-None advisories',
+               'restrictedDelays': 'Python synchronous time.sleep calls; ambiguous bindings are advisory',
+               'restrictedApis': 'new Python builtin calls including direct import aliases, static analysis only',
                'comments': 'no new comments/docstrings relative to an approved base commit',
                'sha256': 'listed files must match their pinned SHA-256', 'evidence': 'a current, successful local record of an approved command over the covered files'}
     emit({'versions': versions(), 'rules': {
@@ -343,6 +345,10 @@ def cmd_rules(args, home, ask, tty):
                **({'enforced': ['.py'], 'apis': list(core.PYTHON_APIS), 'extensionCaseSensitive': False,
                    'optIn': True, 'ambiguity': 'advisory', 'limitations': 'bounded branch joins, no dynamic resolution'}
                   if name == 'restrictedApis' else {}),
+               **({'enforced': ['.py'], 'extensionCaseSensitive': False, 'optIn': True,
+                   'advisories': ['continue-only', 'return-None-only'] if name == 'exceptionHandlers' else ['ambiguous binding'],
+                   'limitations': 'syntactic analysis; logging-only handlers are not checked'}
+                  if name in ('exceptionHandlers', 'restrictedDelays') else {}),
                **({'enforced': list(rule['enforced']), 'reportedOnly': list(rule['reported']),
                    'extensionCaseSensitive': False,
                    'onUnchecked': list(rule['onUnchecked']), 'onUncheckedDefault': 'report'} if 'enforced' in rule else {})}
@@ -375,6 +381,12 @@ def cmd_check(args, home, ask, tty):
         report['rules']['restrictedApis'] = {'violations': calls, 'advisories': advisories,
                                              'apis': list(policy.get('apis', core.PYTHON_APIS))}
         failed = failed or (bool(calls) and args.mode != 'inventory')
+    for name in ('exceptionHandlers', 'restrictedDelays'):
+        if name in rules:
+            advisories = []
+            found = core.scan_python_rule(root, rules[name], name, args.mode, advisories)
+            report['rules'][name] = {'violations': found, 'advisories': advisories}
+            failed = failed or (bool(found) and args.mode != 'inventory')
     for name in ('sha256', 'evidence'):
         if name in rules:
             report['notChecked'][name] = 'no ' + args.mode + ' semantics; the Stop hook and diagnose evaluate it'
@@ -453,6 +465,11 @@ def describe(root, agent, home):
         policy = rules['restrictedApis']
         lines.append(f"restrictedApis: Python {list(policy.get('apis', core.PYTHON_APIS))}; base {policy['base']}; "
                      f"include {policy.get('include', ['*'])}; exclude {policy.get('exclude', [])}")
+    for name in ('exceptionHandlers', 'restrictedDelays'):
+        if name in rules:
+            policy = rules[name]
+            lines.append(f"{name}: base {policy['base']}; include {policy.get('include', ['*'])}; "
+                         f"exclude {policy.get('exclude', [])}")
     if 'sha256' in rules:
         lines.append(f"sha256 protects {len(rules['sha256'])} file(s):")
         lines += [f'  {name}  {sha}' for name, sha in rules['sha256'].items()]
@@ -542,6 +559,9 @@ def deployment(home, root):
                       + ('; shallow clone, run `git fetch --unshallow`' if shallow else '; fetch the full history'))
     if 'restrictedApis' in rules and not core.has_commit(root, rules['restrictedApis']['base']):
         issues.append(f"git history: restrictedApis base {rules['restrictedApis']['base'][:12]} is unavailable; fetch the full history")
+    for name in ('exceptionHandlers', 'restrictedDelays'):
+        if name in rules and not core.has_commit(root, rules[name]['base']):
+            issues.append(f"git history: {name} base is unavailable; fetch the full history")
     for name, pinned in sorted(rules.get('sha256', {}).items()):
         problem = pin_problem(root, name, pinned)
         if problem == 'line-endings':

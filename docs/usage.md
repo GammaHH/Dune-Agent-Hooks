@@ -159,6 +159,8 @@ both exist their violations are reported together. See `examples/rules.json`.
 | --- | --- | --- |
 | `comments` | `base` (required), `include`/`exclude` patterns, optional `onUnchecked` | New comment or Python docstring relative to `base`, in the working tree or in `HEAD`. Python, Java and Go only |
 | [`restrictedApis`](cli.md#python-restricted-apis) | `base` (required), optional `apis`, `include`, `exclude` | New or changed Python builtin eval/exec calls |
+| [`exceptionHandlers`](cli.md#stage-2b-python-rules) | Required base, optional include/exclude | New placeholder handlers, with continue/return-None advisories |
+| [`restrictedDelays`](cli.md#stage-2b-python-rules) | Required base, optional include/exclude | Confirmed synchronous time.sleep calls, with ambiguity advisories |
 | `sha256` | `{"file": "<full sha256>"}` | Pinned file changed or missing (raw bytes, so line-ending conversion counts) |
 | `evidence` | `record`, `covers`, `command` | Record missing, incomplete, failed, or not matching the current covered files |
 
