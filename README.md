@@ -185,6 +185,8 @@ Project commands act on the Git root containing the current directory, or on `--
 | `dune diagnose` | Project state, approval, deployment problems and next commands. `--all` shows every registered scope. |
 | `dune rules` | Built-in rules, enforced languages, supported check modes and unchecked policies, and Core, adapter-schema and rule-contract versions. |
 | `dune check [--mode normal\|inventory\|staged]` | Read-only source checks. `staged` inspects the exact Git index blobs, `inventory` lists every finding in the working tree. Runs no project program and needs no approval. |
+| `dune policy inspect \| history \| compare \| compat` | Read-only rule lifecycle views: supported, selected, approved, installed and historical state; adapter history; configuration comparison; installed-Core compatibility. See [rule lifecycle](docs/lifecycle.md). |
+| `dune policy rollback --rule R --from REV` | Prepare a restore or rollback proposal from Git history. Applies nothing and approves nothing. |
 | `dune update --check` | Read-only update preview (scope flags or `--all`). |
 | `dune update` | Refresh the registered hook to the installed Core (scope flags, or `--all`). |
 | `dune remove --agent A (--global \| --project)` | Unregister the hook or remove the guidance block. |
@@ -194,6 +196,16 @@ Project commands act on the Git root containing the current directory, or on `--
 
 Install, update and remove always need `--agent` plus exactly one of `--global` or
 `--project [PATH]`; nothing registers both agents or changes another project by default.
+
+## Rule lifecycle
+
+Git is the history. `dune policy history` and `dune policy compare` read committed versions of
+`.dune-hook.json`; `dune policy inspect` shows which rules are supported by this Core, selected in the
+working tree, approved for each agent and present in installed Cores. Reviewed proposals (schema 2)
+can `disable`, `restore` or `rollback` one rule to a state named by a full commit ID. All of it is
+read-only: you apply the edit, then run `dune approve` again. A past approval never authorizes a
+restored policy, and no baseline, exclusion or enforcement level changes without a stated reason.
+Details and limits: [docs/lifecycle.md](docs/lifecycle.md).
 
 ## Updating
 
@@ -265,6 +277,7 @@ but the adapter comes from the working tree. See [matching details](docs/contrac
 ## More documentation
 
 - [`dune` command reference](docs/cli.md): init, approval, versions, deployment details
+- [Rule lifecycle](docs/lifecycle.md): history, comparison, disable, restore, rollback, compatibility
 - [Isolated installation, legacy migration, rollback](docs/usage.md)
 - [Adapter and JSON contract; native lifecycle limitations](docs/contracts.md)
 - [Source provenance and migration policy](docs/migration.md)

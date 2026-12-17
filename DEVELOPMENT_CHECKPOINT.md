@@ -834,3 +834,39 @@ Remaining sequence after review and separate authorization
 4. Complexity and redundancy, followed by operation governance (31–32). Keep tool-event enforcement distinct from source checks.
 5. Optional Git integration (24) after resolving adapter snapshot divergence and unknown extensions.
 6. Optional Lean verification, separately reviewed AST cleanup (21–23), then additional native providers (25–30).
+
+## Stage 5 rule lifecycle development (2026-12-17)
+
+Verified remote main and the worktree HEAD at the PR #14 merge
+c0e48501eef69f29b417d5ff42177847d19fdb33 before implementation (clean tree).
+Work is on claude/stage5-lifecycle, authorized by the owner for Stages 5-7 as
+separate PRs. Stage 6 and 7 are not started. No npm workspace, live setting,
+approval or OB-SF worktree was touched.
+
+Decision (owner confirmed): Git history of the adapter is the only history. No
+database, service, adapter field or rule contract is added; Core bytes and every
+approval proof are unchanged. Proposal schema 2 adds `history.commit` and the
+actions disable, restore and rollback; schema 1 is accepted unchanged. Disable is
+a removal allowed only when the exact configuration is committed at HEAD. Restore
+and rollback must equal the rule at a named full ancestor commit, and every field
+that differs from the latest committed configuration needs a stated reason.
+Historical approval never applies; review reports historicalApprovalApplies=false.
+Read-only `dune policy inspect|history|compare|compat|rollback` are new. Installed
+Cores are parsed statically and never run. Details and limits: docs/lifecycle.md.
+
+Local Windows Python 3.12.10 via tools/Invoke-Regression.ps1: 360 tests passed
+(313 retained, 47 new in tests/test_lifecycle.py), 124/124 mutation controls
+detected (103 retained, 21 new), sourceRestored=true, liveSettingsUnchanged=true,
+both runs completed=true exitCode=0. Evidence: .local/regression-20261217T1528473577947Z/.
+An earlier identical run was stopped on purpose after self-review found that a
+commit where the adapter path is a directory aborted the history walk; the source
+was fixed (now listed as invalid), a test and control were added, and the run was
+restarted. Its aborted evidence directory is retained. Before that, 46 new tests
+and 20 new controls had passed in focused runs.
+
+Not claimed: CI for the final PR head, independent review, native Skill discovery,
+natural-language interpretation quality, native hook lifecycle or deployment.
+Limits: history follows one path with default Git simplification; restore reasons
+compare against the newest 500 adapter commits; compat predictions cover rule
+names, contract numbers and schema, not field syntax of an older Core. Stage 5
+stops at independent technical review; no merge is performed.

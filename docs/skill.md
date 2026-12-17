@@ -74,6 +74,15 @@ Describe an implementation or existing linter candidate and fixtures. For exampl
 restrictedDelays recognizes synchronous calls but cannot prove exponential
 backoff. Advisory-only intent cannot be labeled as an existing blocking guarantee.
 
+## Rule lifecycle
+
+For an existing rule use `dune policy inspect`, `history`, `compare` and `compat` before proposing a
+change, and `dune policy rollback` to draft a restore or rollback. Proposal schema 2 adds the actions
+`disable`, `restore` and `rollback`, each bound to a full commit ID in `history.commit` that review
+verifies. Drafts leave the requirement, examples, limitations and reasons empty for a human to write.
+A past approval never applies; see [rule lifecycle](lifecycle.md). Structural validity still does not
+show that the model understood the request.
+
 ## Verification limits
 
 Exit zero from review means the structural contract is valid. Inspect prospective

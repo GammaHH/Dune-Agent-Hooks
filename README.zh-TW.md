@@ -166,6 +166,8 @@ dune record --agent claude
 | `dune diagnose` | 專案狀態、核准、部署問題與下一步。`--all` 顯示所有已註冊範圍。 |
 | `dune rules` | 內建規則、強制檢查的語言、支援的檢查模式與未檢查語言策略，以及 Core、adapter schema 與規則契約版本。 |
 | `dune check [--mode normal\|inventory\|staged]` | 唯讀原始碼檢查。`staged` 檢視 Git index 中的確切 blob，`inventory` 列出工作樹中所有發現。不執行任何專案程式，也不需要核准。 |
+| `dune policy inspect \| history \| compare \| compat` | 唯讀的規則生命週期檢視：支援、已選用、已核准、已安裝與歷史狀態；adapter 歷史；設定比較；已安裝 Core 的相容性。詳見[規則生命週期](docs/lifecycle.md)。 |
+| `dune policy rollback --rule R --from REV` | 依 Git 歷史準備還原或回復提案。不套用任何變更，也不核准。 |
 | `dune update --check` | 唯讀的更新預覽（範圍參數或 `--all`）。 |
 | `dune update` | 將已註冊的 Hook 更新到目前安裝的 Core（範圍參數或 `--all`）。 |
 | `dune remove --agent A (--global \| --project)` | 取消註冊 Hook 或移除 guidance 區塊。 |
@@ -175,6 +177,15 @@ dune record --agent claude
 
 install、update、remove 一律需要 `--agent` 加上 `--global` 或 `--project [PATH]` 擇一；
 不會同時註冊兩個 Agent，也不會預設更動其他專案。
+
+## 規則生命週期
+
+歷史以 Git 為準。`dune policy history` 與 `dune policy compare` 讀取 `.dune-hook.json` 已提交的版本；
+`dune policy inspect` 並列顯示各規則在此 Core 是否支援、工作樹是否選用、各 Agent 是否已核准，
+以及已安裝的 Core 是否包含它。經審閱的提案（schema 2）可對單一規則執行 `disable`、`restore`
+或 `rollback`，目標狀態以完整 commit ID 指定。以上全部唯讀：由你自行套用修改，再重新執行
+`dune approve`。過去的核准絕不會授權還原後的政策；基準、排除範圍或強制程度的任何改變都必須附上明確理由。
+細節與限制見 [docs/lifecycle.md](docs/lifecycle.md)（英文）。
 
 ## 更新
 
@@ -242,6 +253,7 @@ Go 原始碼若含 NUL 位元組，會回報解析失敗。Java 和 Go 僅做詞
 以下文件以英文撰寫：
 
 - [`dune` 指令參考](docs/cli.md)：init、核准、版本、部署細節
+- [規則生命週期](docs/lifecycle.md)：歷史、比較、disable、restore、rollback、相容性
 - [隔離安裝、舊版遷移、回滾](docs/usage.md)
 - [Adapter 與 JSON 契約；native 生命週期限制](docs/contracts.md)
 - [來源出處與遷移政策](docs/migration.md)

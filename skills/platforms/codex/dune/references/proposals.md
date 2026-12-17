@@ -26,6 +26,16 @@ Use the active interpreter's `dune policy discover` output. Proposed policy is t
 | adapterDigest / capabilitiesDigest | Copy exact values from discovery, refresh if stale |
 | changeReasons | Text map explaining deliberate changes to base/include/exclude/apis/onUnchecked, configuration, or remove |
 
+Schema 2 is schema 1 plus one field, `history`, and the actions disable, restore and rollback. `history` is null for add, modify, remove and unsupported, and exactly `{"commit": "<full lowercase commit ID>"}` for the new actions. The commit must exist, be an ancestor of HEAD and contain a valid adapter. Schema 1 proposals stay valid and have no `history` field.
+
+| Action | Requires | Reasons |
+|---|---|---|
+| disable | rule selected, its exact configuration committed at HEAD, `history.commit` equal to HEAD, `proposedConfiguration` null | disable |
+| restore | rule unselected, `proposedConfiguration` exactly equal to the rule at `history.commit` | restore, plus each field differing from the rule's latest committed configuration |
+| rollback | `proposedConfiguration` exactly equal to the rule at `history.commit`, or null when that commit did not select it | rollback, plus changed fields, plus remove when removing |
+
+`dune policy rollback` drafts restore and rollback proposals. Disable proposals are written by hand. Git history is evidence of past bytes only: review reports `historicalApprovalApplies: false` and the Core proof must be approved again after any edit.
+
 No unknown fields are accepted. For removal, scope/baseline metadata describes the previous rule. Only one rule may change in a proposal. Last rules-only removal is deferred to explicit release review. Rules not selected before stay unselected unless the proposal explicitly adds them. Existing checker and guidance remain unchanged.
 
 Use a separate proposal for a missing requirement even when a related rule exists. For example, requiring only bounded exponential backoff cannot be established by the synchronous-delay rule. An excluded wrapper permits calls there but does not prove bounds. Keep action unsupported until the necessary deterministic implementation exists.

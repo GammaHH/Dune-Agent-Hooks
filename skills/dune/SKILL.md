@@ -31,6 +31,24 @@ Keep the approved baseline until the user explicitly requests and reviews a chan
 
 When no deterministic implementation exists, choose action unsupported and keep policy unchanged. Name the missing capability, a suitable existing linter candidate when known, its required investigation and candidate fixtures. Do not install dependencies, add analyzers or call guidance enforced.
 
+## Manage the lifecycle of an existing rule
+
+Git history of `.dune-hook.json` is the only history. Keep these five things apart: supported (the Core's rule contracts), selected (the working-tree adapter), approved (the Core proof recorded per root and agent), installed (Core copies in the Dune home) and historical (committed adapter versions). Read-only commands, all of which write nothing and grant nothing:
+
+- `dune policy inspect --project <root>` shows the five states side by side, with approval status from the Core's proof comparison.
+- `dune policy history --project <root> [--rule <name>] [--max-count <1-500>]` lists commits that touched the adapter, including invalid and deleted versions.
+- `dune policy compare --project <root> --from <rev> [--to <rev>]` compares configurations, with informational review signals such as a changed base or added exclusions.
+- `dune policy compat --project <root>` checks installed Cores statically (never executed), predicts approval and lists the upgrade commands for a human to run.
+- `dune policy rollback --project <root> --rule <name> --from <rev>` prints a schema 2 restore or rollback proposal with empty human text. Complete it yourself; do not invent the requirement or the reasons.
+
+Schema 2 proposals add three actions, each with `history.commit` (a full commit ID that is an ancestor of HEAD) and a reason under the action's own name:
+
+- `disable` removes a rule whose exact current configuration is already committed at HEAD. HEAD is the restore point. Uncommitted configurations cannot be disabled; commit or remove them explicitly.
+- `restore` re-adds an unselected rule with exactly its configuration at `history.commit`. Every field that differs from the rule's most recent committed configuration needs its own reason, so an older weaker configuration is never restored silently.
+- `rollback` sets a rule to exactly its state at `history.commit`, or removes it when the commit did not select it. Changed fields and removal need reasons as usual.
+
+A past approval never authorizes a restored or modified policy. Any adapter edit needs the current proof approved again with `dune approve`. Do not move a baseline, broaden an exclusion or reactivate a rule to make this succeed. Dune cannot tell a removal from a disable after the fact; only the recorded commit identifies the restore point.
+
 ## Review, verify and obtain approval
 
 Run `dune policy review --project <root> --proposal <file.json>`. Inspect the diff, explicit change reasons, fresh discovery and prospective results. Structural validity does not prove that the model understood the requirement. Confirm that the proposed policy matches the user's intent and the documented rule behavior.

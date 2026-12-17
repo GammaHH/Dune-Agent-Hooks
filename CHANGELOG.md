@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased - Stage 5 rule lifecycle
+
+- Add read-only `dune policy inspect`, `history`, `compare`, `compat` and `rollback`
+  (see [lifecycle](docs/lifecycle.md)). Git history of the adapter is the only history.
+- Add proposal schema 2 with `history.commit` and the reviewed actions disable, restore and
+  rollback. Schema 1 proposals are unchanged. Older CLIs reject schema 2.
+- Historical approval never authorizes a restored policy; the current Core proof decides.
+- Core bytes, adapter schema 1 and every rule contract are unchanged, so no approval is invalidated.
+
 ## Unreleased - Stage 3 canonical Skill
 
 - Add one canonical explicit-invocation Skill and generated Codex/Claude staging artifacts.

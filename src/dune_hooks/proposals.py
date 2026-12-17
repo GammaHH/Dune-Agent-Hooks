@@ -14,7 +14,9 @@ FIELDS = {'schemaVersion', 'originalRequirement', 'objective', 'action', 'rule',
           'proposedConfiguration', 'previousPolicy', 'proposedPolicy', 'compatibility',
           'positiveExamples', 'negativeControls', 'limitations', 'requiredApproval',
           'project', 'adapterDigest', 'capabilitiesDigest', 'changeReasons'}
+LIFECYCLE = ('disable', 'restore', 'rollback')
 ACTIONS = ('add', 'modify', 'remove', 'unsupported')
+SCHEMAS = {1: (FIELDS, ACTIONS), 2: (FIELDS | {'history'}, ACTIONS + LIFECYCLE)}
 BEHAVIOR = {'comments': 'blocking', 'restrictedApis': 'blocking-with-advisories',
             'exceptionHandlers': 'blocking-with-advisories', 'restrictedDelays': 'blocking-with-advisories',
             'sha256': 'blocking', 'evidence': 'blocking'}
@@ -28,6 +30,26 @@ def encoded(value):
 
 def same_json(left, right):
     return encoded(left) == encoded(right)
+
+
+def field_risks(name, previous, configuration):
+    """Fields whose change weakens or redirects a rule and therefore needs an explicit reason."""
+    if isinstance(previous, dict) and isinstance(configuration, dict) and name in core.PYTHON_RULES + ('comments',):
+        return [field for field in ('base', 'include', 'exclude', 'apis', 'onUnchecked')
+                if not same_json(previous.get(field), configuration.get(field))]
+    return ['configuration']
+
+
+def apply_rule(policy, name, value):
+    """Copy of the policy with exactly one rule set, or removed when value is None."""
+    result = copy.deepcopy(policy)
+    if value is None:
+        result['rules'].pop(name)
+        if not result['rules']:
+            result.pop('rules')
+    else:
+        result.setdefault('rules', {})[name] = value
+    return result
 
 
 def adapter_bytes(root):
@@ -185,17 +207,26 @@ def examples(value, required):
 
 
 def review(root, home, proposal):
-    if not isinstance(proposal, dict) or set(proposal) != FIELDS:
-        raise ValueError('Proposal fields must match schema 1 exactly')
-    if type(proposal['schemaVersion']) is not int or proposal['schemaVersion'] != 1:
+    version = proposal.get('schemaVersion') if isinstance(proposal, dict) else None
+    if type(version) is not int or version not in SCHEMAS:
         raise ValueError('Unsupported proposal schema')
+    fields, actions = SCHEMAS[version]
+    if set(proposal) != fields:
+        raise ValueError(f'Proposal fields must match schema {version} exactly')
     for field in ('originalRequirement', 'objective', 'rule', 'analyzer', 'language', 'behavior', 'compatibility'):
         if not text(proposal[field]):
             raise ValueError('Proposal requires nonempty ' + field)
     if proposal['requiredApproval'] is not True:
         raise ValueError('Human approval must be required')
-    if proposal['action'] not in ACTIONS:
+    if proposal['action'] not in actions:
         raise ValueError('Unknown proposal action')
+    if version == 2:
+        named = proposal['history']
+        if proposal['action'] in LIFECYCLE:
+            if not isinstance(named, dict) or set(named) != {'commit'}:
+                raise ValueError('Lifecycle actions require exactly history.commit')
+        elif named is not None:
+            raise ValueError('history is valid only for disable, restore and rollback')
     if not examples(proposal['positiveExamples'], {'source', 'expected'}):
         raise ValueError('Provide positive regression examples')
     if any(item['expected'] not in ('allow', 'violation', 'advisory', 'unsupported')
@@ -241,7 +272,8 @@ def review(root, home, proposal):
         return {'contractValid': True, 'enforceable': False, 'interpretationVerified': False,
                 'configurationApplied': False, 'approvalGranted': False,
                 'missingCapability': proposal['objective'], 'candidateAnalyzer': proposal['analyzer'],
-                'diff': '', 'discovery': live, 'next': 'Review a deterministic implementation separately'}
+                'diff': '', 'discovery': live, 'historicalApprovalApplies': False,
+                'next': 'Review a deterministic implementation separately'}
     if name not in live['capabilities'] or name not in BEHAVIOR or proposal['analyzer'] != 'builtin':
         raise ValueError('Available built-in implementation required')
     if type(proposal['ruleContract']) is not int or proposal['ruleContract'] != live['capabilities'][name]['contract']:
@@ -249,35 +281,50 @@ def review(root, home, proposal):
     if proposal['behavior'] != BEHAVIOR[name] or proposal['language'] != LANGUAGES[name]:
         raise ValueError('Requested language or behavior differs from the built-in implementation')
     configuration = proposal['proposedConfiguration']
+    historical = None
+    if action in LIFECYCLE:
+        from . import lifecycle
+        historical = lifecycle.verify_history(root, proposal['history']['commit'], name)
     if action == 'add' and previous is not None:
         raise ValueError('Add requires an unselected rule')
-    if action in ('modify', 'remove') and previous is None:
+    if action in ('modify', 'remove', 'disable') and previous is None:
         raise ValueError('Modify/remove requires an existing rule')
-    if action == 'remove':
+    if action == 'restore' and previous is not None:
+        raise ValueError('Restore requires an unselected rule; use rollback for a selected rule')
+    if action == 'disable' and (historical['commit'] != lifecycle.head_commit(root)
+                                or not same_json(historical['configuration'], previous)):
+        raise ValueError('Disable requires the exact current rule to be committed at HEAD; commit it or remove it explicitly')
+    if action in ('restore', 'rollback'):
+        if action == 'restore' and historical['configuration'] is None:
+            raise ValueError('The historical adapter does not select this rule')
+        if not same_json(configuration, historical['configuration']):
+            raise ValueError('Proposed configuration must exactly equal the historical rule configuration')
+    if action in LIFECYCLE:
+        risks.append(action)
+    if action in ('remove', 'disable') or (action == 'rollback' and configuration is None):
         if configuration is not None:
             raise ValueError('Remove requires null proposedConfiguration')
-        after['rules'].pop(name)
-        if not after['rules']:
-            after.pop('rules')
-        risks.append('remove')
+        if previous is None:
+            raise ValueError('Rule already equals the historical configuration')
+        after = apply_rule(before, name, None)
+        if action != 'disable':
+            risks.append('remove')
     else:
         if same_json(configuration, previous):
             raise ValueError('Proposal makes no rule change')
-        after.setdefault('rules', {})[name] = configuration
-        if previous is not None:
-            if isinstance(previous, dict) and isinstance(configuration, dict) and name in core.PYTHON_RULES + ('comments',):
-                for field in ('base', 'include', 'exclude', 'apis', 'onUnchecked'):
-                    if not same_json(previous.get(field), configuration.get(field)):
-                        risks.append(field)
-            else:
-                risks.append('configuration')
+        after = apply_rule(before, name, configuration)
+        weaker = previous
+        if weaker is None and action in ('restore', 'rollback'):
+            weaker = lifecycle.last_selected(root, name)
+        if weaker is not None:
+            risks += field_risks(name, weaker, configuration)
     if not same_json(proposal['proposedPolicy'], after):
         raise ValueError('Only the named rule may change; preserve checker, guidance and other rules')
     if 'rules' not in after and 'checker' not in after:
         raise ValueError('Last rules-only removal needs a separate explicit dune release review')
     if 'rules' in after:
         core.validate_rules(after['rules'])
-    effective = previous if action == 'remove' else configuration
+    effective = previous if configuration is None else configuration
     source_rule = name in core.PYTHON_RULES + ('comments',)
     if source_rule:
         if (proposal['include'] != effective.get('include', ['*']) or
@@ -301,6 +348,12 @@ def review(root, home, proposal):
                                         fromfile='current/.dune-hook.json', tofile='proposed/.dune-hook.json'))
     return {'contractValid': True, 'enforceable': True, 'interpretationVerified': False,
             'configurationApplied': False, 'approvalGranted': False, 'diff': diff,
+            'historicalApprovalApplies': False,
+            'lifecycle': None if historical is None else {
+                'action': action, 'historyCommit': historical['commit'],
+                'historicalAdapterSha256': historical['adapterSha256'],
+                'restorePoint': historical['commit'] if action == 'disable' else None,
+                'approval': 'Git history is evidence of past bytes only; the Core proof must be approved again after any edit'},
             'explicitReviewReasons': {key: proposal['changeReasons'].get(key) for key in risks},
             'prospective': {'violations': violations, 'advisories': advisories, 'unchecked': unchecked,
                             'notExecuted': ['custom checker', 'evidence commands'],
