@@ -6,6 +6,10 @@ a native agent or a project program, and no approval is ever granted except by t
 """
 import copy
 import json
+import os
+import re
+import subprocess
+from unittest.mock import patch
 
 from test_dune_cli import Dune
 from test_seed import CORE, ROOT
@@ -13,6 +17,17 @@ from dune_hooks import lifecycle, proposals
 
 SOURCE_RULES = ('comments', 'restrictedApis', 'exceptionHandlers', 'restrictedDelays')
 REASON = 'Reviewed with the owner for this lifecycle test'
+
+
+def link_directory(link, target):
+    """A directory link without special privileges: symlink, or a junction on Windows."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError:
+        if os.name != 'nt':
+            raise
+        subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(link), str(target)],
+                       check=True, capture_output=True, timeout=30)
 
 
 class Fixture(Dune):
@@ -150,7 +165,7 @@ class History(Fixture):
                          [('deleted', 'absent'), ('broken', 'invalid')])
         self.assertIsNone(entries[0]['adapter']['sha256'])
         self.assertTrue(entries[1]['adapter']['message'])
-        self.assertEqual(entries[2]['adapter']['status'], 'valid')
+        self.assertEqual(entries[2]['adapter']['status'], lifecycle.VALID)
 
     def test_adapter_path_that_is_not_a_file_is_listed_as_invalid(self):
         self.chain()
@@ -160,7 +175,7 @@ class History(Fixture):
         entries = self.policy('history')['entries']
         self.assertEqual((entries[0]['subject'], entries[0]['adapter']['status']), ('directory', 'invalid'))
         self.assertIn('not a regular file', entries[0]['adapter']['message'])
-        self.assertEqual(entries[1]['adapter']['status'], 'valid')
+        self.assertEqual(entries[1]['adapter']['status'], lifecycle.VALID)
         self.assertEqual(self.policy('history', '--rule', 'comments')['entries'][-1]['subject'], 'c1')
 
     def test_working_tree_index_and_head_are_separate(self):
@@ -397,6 +412,26 @@ class Compatibility(Fixture):
             info = self.policy('compat')['installedCores'][0]
             self.assertTrue(info['integrity'].startswith('unparseable'), text)
             self.assertEqual(info['predictedApproval'], 'unknown')
+
+    def test_linked_release_folder_is_resolved_not_trusted_lexically(self):
+        data = self.source.encode('utf-8')
+        digest = CORE.digest(data)
+        real = self.directory / 'real' / digest
+        real.mkdir(parents=True)
+        (real / 'core.py').write_bytes(data)
+        (self.home / 'releases').mkdir(parents=True)
+        link_directory(self.home / 'releases' / digest, real)
+        CORE.save(self.home / 'installation.json', {'schemaVersion': 1, 'agents': {'claude': {
+            'path': str(self.directory / 'agent.json'), 'handler': {},
+            'core': str(self.home / 'releases' / digest / 'core.py')}}})
+        info = self.policy('compat')['installedCores'][0]
+        self.assertEqual((info['integrity'], info['predictedApproval']), ('outside-releases', 'unknown'))
+        self.assertIsNone(info['contracts'])
+        self.assertEqual(lifecycle.parse_core(data)[1], CORE.ADAPTER_SCHEMA)
+
+    def test_unlinked_release_folder_is_verified(self):
+        self.registered_core(self.source)
+        self.assertEqual(self.policy('compat')['installedCores'][0]['integrity'], 'verified')
 
     def test_invalid_manifest_is_refused(self):
         self.home.mkdir()
@@ -661,6 +696,240 @@ class Draft(Fixture):
         self.policy('rollback', '--rule', 'restrictedDelays', '--from', self.c[2])
         self.assertEqual(self.tree(self.repo), before)
         self.assertFalse(self.home.exists())
+
+
+class Structure(Fixture):
+    ACCEPTED = [
+        {'schemaVersion': 1, 'checker': 'tools/gone.py'},
+        {'schemaVersion': 1, 'checker': 'a.py', 'guidance': ['docs/gone.md'], 'timeout': 50},
+        {'schemaVersion': 1, 'rules': {'comments': {'base': 'a' * 40}}, 'guidance': ['x.md', 'y.md'], 'timeout': 1},
+        {'schemaVersion': 1, 'checker': 'c.py', 'rules': {'comments': {'base': 'a' * 40}}, 'guidance': []},
+    ]
+    REJECTED = [
+        ({'schemaVersion': 1}, 'checker or rules'),
+        ({'schemaVersion': 1, 'timeout': 9}, 'checker or rules'),
+        ({'schemaVersion': 1, 'guidance': ['x.md']}, 'checker or rules'),
+        ({'schemaVersion': 1, 'rules': {'comments': {'base': 'a' * 40}}, 'guidance': 5}, 'Guidance must be'),
+        ({'schemaVersion': 1, 'rules': {'comments': {'base': 'a' * 40}}, 'guidance': 'x.md'}, 'Guidance must be'),
+        ({'schemaVersion': 1, 'rules': {'comments': {'base': 'a' * 40}}, 'guidance': ['a.md', 'a.md']}, 'Guidance must be'),
+        ({'schemaVersion': 1, 'rules': {'comments': {'base': 'a' * 40}}, 'guidance': [1]}, 'Guidance must be'),
+        ({'schemaVersion': 1, 'rules': {'comments': {'base': 'a' * 40}}, 'guidance': ['']}, 'guidance'),
+        ({'schemaVersion': 1, 'rules': {'comments': {'base': 'a' * 40}}, 'guidance': ['/abs.md']}, 'guidance'),
+        ({'schemaVersion': 1, 'rules': {'comments': {'base': 'a' * 40}}, 'guidance': ['C:\\abs.md']}, 'guidance'),
+        ({'schemaVersion': 1, 'rules': {'comments': {'base': 'a' * 40}}, 'guidance': ['..\\up.md']}, 'guidance'),
+        ({'schemaVersion': 1, 'rules': {'comments': {'base': 'a' * 40}}, 'guidance': ['d/../../up.md']}, 'guidance'),
+        ({'schemaVersion': 1, 'checker': 5}, 'checker'),
+        ({'schemaVersion': 1, 'checker': ''}, 'checker'),
+        ({'schemaVersion': 1, 'checker': '/abs.py'}, 'checker'),
+        ({'schemaVersion': 1, 'checker': '\\rooted.py'}, 'checker'),
+        ({'schemaVersion': 1, 'checker': 'D:rel.py'}, 'checker'),
+        ({'schemaVersion': 1, 'checker': '../up.py'}, 'checker'),
+        ({'schemaVersion': 1, 'checker': 'a\\..\\up.py'}, 'checker'),
+        ({'schemaVersion': 1, 'checker': 'a\x00b.py'}, 'checker'),
+        ({'schemaVersion': 1, 'checker': None}, 'checker'),
+        ({'schemaVersion': 1, 'checker': 'c.py', 'timeout': 0}, 'timeout'),
+        ({'schemaVersion': 1, 'checker': 'c.py', 'timeout': 51}, 'timeout'),
+        ({'schemaVersion': 1, 'checker': 'c.py', 'timeout': 1.0}, 'timeout'),
+        ({'schemaVersion': 1, 'checker': 'c.py', 'timeout': True}, 'timeout'),
+        ({'schemaVersion': 1, 'checker': 'c.py', 'extra': 1}, 'Unknown'),
+        ({'schemaVersion': 2, 'checker': 'c.py'}, 'schema'),
+        ({'schemaVersion': True, 'checker': 'c.py'}, 'schema'),
+        ({'schemaVersion': 1, 'rules': {}}, 'rules'),
+        ({'schemaVersion': 1, 'rules': {'nonsense': {}}}, 'rules'),
+    ]
+
+    def classify(self, value):
+        return lifecycle.parse(json.dumps(value).encode('utf-8'))
+
+    def test_every_core_structural_requirement_is_applied_to_history(self):
+        for value in self.ACCEPTED:
+            with self.subTest(value=value):
+                state = self.classify(value)
+                self.assertEqual((state['status'], state['message']), (lifecycle.VALID, None))
+        for value, message in self.REJECTED:
+            with self.subTest(value=value):
+                state = self.classify(value)
+                self.assertEqual(state['status'], 'invalid')
+                self.assertIn(message, state['message'])
+                self.assertIsNone(state['policy'])
+
+    def test_structure_agrees_with_the_core_adapter_validator(self):
+        """Differential check: with the declared files present the Core accepts exactly what is structurally valid."""
+        for index, (value, accepted) in enumerate([(v, True) for v in self.ACCEPTED] + [(v, False) for v, _ in self.REJECTED]):
+            root = self.directory / f'differential {index}'
+            root.mkdir()
+            declared = [value.get('checker')] + (value['guidance'] if isinstance(value.get('guidance'), list) else [])
+            for name in declared:
+                if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_./-]*', name) and '..' not in name:
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_text('x', encoding='utf-8')
+            (root / '.dune-hook.json').write_text(json.dumps(value), encoding='utf-8')
+            try:
+                CORE.adapter(root)
+                core_accepts = True
+            except (OSError, ValueError, KeyError, TypeError):
+                core_accepts = False
+            with self.subTest(value=value):
+                self.assertEqual(core_accepts, accepted)
+                self.assertEqual(self.classify(value)['status'] == lifecycle.VALID, accepted)
+
+    def test_declared_files_need_not_exist_and_validation_scope_is_stated(self):
+        self.chain()
+        gone = {'schemaVersion': 1, 'checker': 'gone.py', 'guidance': ['gone.md'],
+                'rules': {'comments': {'base': self.base}, 'restrictedDelays': self.strong}}
+        self.save(gone)
+        self.commit('declares files that no longer exist')
+        selected = self.git('rev-parse', 'HEAD')
+        self.save({'schemaVersion': 1, 'rules': {'comments': {'base': self.base}}})
+        self.commit('without them')
+        entry = self.policy('history')['entries'][1]
+        self.assertEqual((entry['commit'], entry['adapter']['status']), (selected, lifecycle.VALID))
+        self.assertEqual(entry['adapter']['validation'], 'structure-only')
+        self.assertEqual(lifecycle.verify_history(self.repo, selected, 'restrictedDelays')['configuration'], self.strong)
+        result = self.review(self.proposal('restore', 'restrictedDelays', self.strong, selected, ['restore']))
+        self.assertTrue(result['enforceable'])
+        self.assertFalse((self.repo / 'gone.py').exists())
+        for report in (self.policy('inspect')['adapter']['head'], self.policy('compare', '--from', selected)['from'],
+                       self.policy('history')['workingTree']):
+            self.assertEqual(report['validation'], 'structure-only')
+
+    def test_invalid_historical_structure_cannot_be_restored_from(self):
+        self.chain()
+        self.save({'schemaVersion': 1, 'guidance': 5, 'rules': {'comments': {'base': self.base},
+                                                                 'restrictedDelays': self.strong}})
+        self.commit('guidance is an integer')
+        broken = self.git('rev-parse', 'HEAD')
+        self.save({'schemaVersion': 1, 'rules': {'comments': {'base': self.base}}})
+        self.commit('fixed')
+        with self.assertRaisesRegex(ValueError, 'is invalid: Guidance must be'):
+            lifecycle.verify_history(self.repo, broken, 'restrictedDelays')
+        self.assertIn('Guidance must be', self.refused('compare', '--from', broken))
+        self.assertEqual(lifecycle.last_selected(self.repo, 'restrictedDelays'), self.strong)
+        self.assertEqual(self.policy('history')['entries'][1]['adapter']['status'], 'invalid')
+
+
+class ObjectKinds(Fixture):
+    """Git objects built directly, so symbolic-link privileges are never needed."""
+
+    def setUp(self):
+        super().setUp()
+        self.chain()
+        self.text = json.dumps({'schemaVersion': 1, 'rules': {'comments': {'base': self.base}}})
+
+    def blob(self, text):
+        return subprocess.run(['git', '-C', str(self.repo), 'hash-object', '-w', '--stdin'], input=text.encode('utf-8'),
+                              capture_output=True, check=True, timeout=30).stdout.decode('ascii').strip()
+
+    def stage(self, mode, oid, name='.dune-hook.json'):
+        self.git('update-index', '--add', '--cacheinfo', f'{mode},{oid},{name}')
+
+    def commit_entry(self, mode, text, message):
+        self.stage(mode, self.blob(text))
+        self.git('commit', '-m', message)
+        return self.git('rev-parse', 'HEAD')
+
+    def entry(self, subject):
+        return next(e for e in self.policy('history')['entries'] if e['subject'] == subject)
+
+    def test_symbolic_link_target_bytes_are_never_adapter_json(self):
+        link = self.commit_entry('120000', self.text, 'link')
+        entry = self.entry('link')
+        self.assertEqual(entry['adapter']['status'], 'invalid')
+        self.assertIn('symbolic link', entry['adapter']['message'])
+        self.assertIsNone(entry['adapter']['sha256'])
+        self.assertEqual(entry['rules'], {})
+        with self.assertRaisesRegex(ValueError, 'is invalid: .*symbolic link'):
+            lifecycle.verify_history(self.repo, link, 'comments')
+        self.assertIn('symbolic link', self.refused('compare', '--from', link))
+        self.assertEqual(lifecycle.last_selected(self.repo, 'comments'), {'base': self.base})
+        self.assertEqual(self.policy('inspect')['adapter']['head']['status'], 'invalid')
+
+    def test_executable_regular_file_mode_is_accepted(self):
+        self.commit_entry('100755', self.text, 'executable')
+        self.assertEqual(self.entry('executable')['adapter']['status'], lifecycle.VALID)
+
+    def test_gitlink_is_not_an_adapter(self):
+        self.stage('160000', self.git('rev-parse', 'HEAD'))
+        self.git('commit', '-m', 'submodule')
+        entry = self.entry('submodule')
+        self.assertEqual(entry['adapter']['status'], 'invalid')
+        self.assertIn('gitlink', entry['adapter']['message'])
+
+    def test_directory_descendants_are_not_the_adapter_in_any_view(self):
+        (self.repo / '.dune-hook.json').unlink()
+        self.write('.dune-hook.json/inner.json', self.text)
+        self.git('rm', '--cached', '-q', '.dune-hook.json')
+        self.git('add', '.dune-hook.json/inner.json')
+        index = lifecycle.index_state(self.repo)
+        self.assertEqual(index['status'], 'invalid')
+        self.assertIn('directory', index['message'])
+        self.git('commit', '-m', 'directory adapter')
+        views = {'index': index, 'history': self.entry('directory adapter')['adapter'],
+                 'working tree': lifecycle.worktree_state(self.repo)}
+        for name, state in views.items():
+            with self.subTest(view=name):
+                self.assertEqual(state['status'], 'invalid')
+                self.assertIn('not a regular file: directory', state['message'])
+                self.assertIsNone(state['sha256'])
+        self.assertEqual(self.policy('inspect')['adapter']['index']['status'], 'invalid')
+
+    def test_look_alike_names_are_not_the_adapter(self):
+        self.git('rm', '-q', '.dune-hook.json')
+        for name in ('x.dune-hook.json', '.dune-hook.json.bak', 'sub/.dune-hook.json', '.dune-hook.jsonx'):
+            self.write(name, self.text)
+        self.commit('look-alikes only')
+        self.assertEqual(self.entry('look-alikes only')['adapter']['status'], 'absent')
+        self.assertEqual(lifecycle.index_state(self.repo)['status'], 'absent')
+        self.assertEqual(lifecycle.worktree_state(self.repo)['status'], 'absent')
+
+    def test_working_tree_link_is_refused_and_agrees_with_other_views(self):
+        self.commit_entry('120000', self.text, 'link')
+        history = self.entry('link')['adapter']
+        index = lifecycle.index_state(self.repo)
+        target = self.directory / 'target.json'
+        target.write_text(self.text, encoding='utf-8')
+        (self.repo / '.dune-hook.json').unlink()
+        try:
+            os.symlink(target, self.repo / '.dune-hook.json')
+            real = True
+        except OSError:
+            self.write('.dune-hook.json', self.text)
+            real = False
+        if real:
+            work = lifecycle.worktree_state(self.repo)
+        else:
+            with patch.object(lifecycle, 'is_link', return_value=True):
+                work = lifecycle.worktree_state(self.repo)
+        for name, state in (('history', history), ('index', index), ('working tree', work)):
+            with self.subTest(view=name):
+                self.assertEqual(state['status'], 'invalid')
+                self.assertIn('not a regular file', state['message'])
+        self.assertEqual(work['message'], 'the adapter path is not a regular file: symbolic link or reparse point')
+        self.assertEqual(history['message'], 'the adapter path is not a regular file: symbolic link')
+
+    def test_inspection_with_a_staged_link_is_invalid_and_read_only(self):
+        self.stage('120000', self.blob(self.text))
+        before = self.tree(self.repo)
+        report = self.policy('inspect')
+        self.assertEqual(report['adapter']['index']['status'], 'invalid')
+        self.assertFalse(report['adapter']['indexMatchesHead'])
+        self.assertEqual(self.tree(self.repo), before)
+
+    def test_unmerged_index_entries_are_ambiguous_not_adapters(self):
+        one, two = self.blob(self.text), self.blob(self.text + '\n')
+        subprocess.run(['git', '-C', str(self.repo), 'update-index', '--index-info'], check=True, timeout=30,
+                       input=f'0 {"0" * 40}\t.dune-hook.json\n100644 {one} 1\t.dune-hook.json\n'
+                             f'100644 {two} 2\t.dune-hook.json\n'.encode('ascii'), capture_output=True)
+        state = lifecycle.index_state(self.repo)
+        self.assertEqual((state['status'], state['message']), ('invalid', 'unmerged or ambiguous index entry'))
+
+    def test_tree_entry_is_an_exact_name_match(self):
+        tree = b'100644 a.json\x00' + b'\x01' * 20 + b'100644 .dune-hook.json\x00' + b'\x02' * 20
+        self.assertEqual(lifecycle.tree_entry(tree, b'.dune-hook.json', 20), (b'100644', '02' * 20))
+        self.assertIsNone(lifecycle.tree_entry(tree, b'dune-hook.json', 20))
+        self.assertIsNone(lifecycle.tree_entry(b'', b'.dune-hook.json', 20))
+        self.assertTrue(lifecycle.regular(b'100644') and lifecycle.regular(b'100755'))
+        self.assertFalse(any(lifecycle.regular(mode) for mode in (b'120000', b'160000', b'40000')))
 
 
 class Options(Fixture):

@@ -2,13 +2,17 @@
 import ast
 import difflib
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+import stat
 import subprocess
 
 from . import cli, core, proposals
 
 ADAPTER = '.dune-hook.json'
+VALID = 'structurally-valid'
+NOT_REGULAR = 'the adapter path is not a regular file: '
+MODE_KINDS = {b'120000': 'symbolic link', b'160000': 'gitlink (submodule)', b'40000': 'directory'}
 FULL_ID = re.compile('[0-9a-f]{40}|[0-9a-f]{64}')
 MAX_COUNT = 500
 SOURCE_RULES = ('comments',) + core.PYTHON_RULES
@@ -47,8 +51,22 @@ def is_ancestor(root, commit, descendant):
     return True
 
 
+def declared_name(name, what):
+    """The filesystem-free part of core.project_file: a nonempty project-relative filename declaration."""
+    if not isinstance(name, str) or not name or '\x00' in name:
+        raise ValueError(f'Dune adapter {what} must be a nonempty project-relative filename')
+    posix, windows = PurePosixPath(name), PureWindowsPath(name)
+    if (posix.is_absolute() or windows.drive or windows.root
+            or '..' in posix.parts or '..' in windows.parts):
+        raise ValueError(f'Dune adapter {what} must stay inside the project: ' + name)
+
+
 def structure(policy):
-    """Adapter shape without touching files: the part of core.adapter that needs only the JSON."""
+    """Everything core.adapter checks that needs only the JSON text.
+
+    Whether a declared checker or guidance file exists, whether bases are commits, and
+    whether anything was approved are runtime questions that are deliberately not asked here.
+    """
     if (not isinstance(policy, dict) or type(policy.get('schemaVersion')) is not int
             or policy['schemaVersion'] != core.ADAPTER_SCHEMA):
         raise ValueError('Unsupported Dune project adapter schema')
@@ -56,50 +74,115 @@ def structure(policy):
         raise ValueError('Unknown Dune adapter fields')
     if 'rules' in policy:
         core.validate_rules(policy['rules'])
+    if 'checker' in policy:
+        declared_name(policy['checker'], 'checker')
+    elif 'rules' not in policy:
+        raise ValueError('Dune adapter needs a checker or rules')
     timeout = policy.get('timeout', 45)
     if type(timeout) is not int or not 1 <= timeout <= 50:
         raise ValueError('Dune timeout must be between 1 and 50 seconds')
+    names = policy.get('guidance', [])
+    if not isinstance(names, list) or any(not isinstance(n, str) for n in names) or len(names) != len(set(names)):
+        raise ValueError('Guidance must be a list of unique filenames')
+    for name in names:
+        declared_name(name, 'guidance')
 
 
 def invalid(message):
     return {'status': 'invalid', 'sha256': None, 'message': message, 'policy': None}
 
 
+def regular(mode):
+    """Git regular-file modes (100644, 100755 and historical variants)."""
+    return mode.startswith(b'100')
+
+
+def is_link(path):
+    """A symbolic link or, on Windows, any reparse point such as a junction."""
+    if path.is_symlink():
+        return True
+    try:
+        attributes = getattr(path.lstat(), 'st_file_attributes', 0)
+    except OSError:
+        return False
+    return bool(attributes & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))
+
+
 def parse(data):
     """Classify adapter bytes: absent, invalid (with the reason) or valid."""
     if data is None:
         return {'status': 'absent', 'sha256': None, 'message': None, 'policy': None}
-    if data is False:
-        return invalid('the adapter path is not a regular file')
+    if isinstance(data, str):
+        return invalid(NOT_REGULAR + data)
     result = {'sha256': core.digest(data), 'policy': None}
     try:
         policy = core.strict_json(data.decode('utf-8-sig'))
         structure(policy)
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         return {**result, 'status': 'invalid', 'message': str(error)}
-    return {**result, 'status': 'valid', 'message': None, 'policy': policy}
+    return {**result, 'status': VALID, 'message': None, 'policy': policy}
 
 
-def blobs(root, commits):
-    """Adapter bytes (or None when absent) at each commit, read by one git process."""
-    if not commits:
-        return {}
-    request = ''.join(f'{commit}:{ADAPTER}\n' for commit in commits).encode('ascii')
+def git_batch(root, specs):
+    """(type, bytes) of each object spec, or None when missing, from one git process."""
+    request = ''.join(spec + '\n' for spec in specs).encode('ascii')
     output = subprocess.run(git_command(root, 'cat-file', '--batch'), input=request, capture_output=True,
                             timeout=60, check=True).stdout
-    result, position = {}, 0
-    for commit in commits:
+    found, position = [], 0
+    for spec in specs:
         end = output.index(b'\n', position)
         header = output[position:end].split()
         position = end + 1
         if len(header) == 2 and header[1] == b'missing':
+            found.append(None)
+            continue
+        if len(header) != 3:
+            raise ValueError('Unexpected git cat-file output for ' + spec)
+        size = int(header[2])
+        found.append((header[1], output[position:position + size]))
+        position += size + 1
+    return found
+
+
+def tree_entry(tree, name, width):
+    """(mode, object id) of one exact entry name in a raw Git tree, or None."""
+    position = 0
+    while position < len(tree):
+        space = tree.index(b' ', position)
+        end = tree.index(b'\0', space)
+        found = tree[space + 1:end]
+        oid = tree[end + 1:end + 1 + width]
+        if found == name:
+            return tree[position:space], oid.hex()
+        position = end + 1 + width
+    return None
+
+
+def blobs(root, commits):
+    """Adapter bytes at each commit: bytes, None when absent, or a text reason when not a regular file.
+
+    The exact root entry name and its Git mode are read from the commit's tree, so a symbolic link
+    (mode 120000), gitlink, directory or look-alike name is never interpreted as adapter JSON.
+    """
+    commits = list(dict.fromkeys(commits))
+    if not commits:
+        return {}
+    entries = {}
+    for commit, tree in zip(commits, git_batch(root, [f'{commit}^{{tree}}' for commit in commits])):
+        if tree is None or tree[0] != b'tree':
+            raise ValueError('Not a commit with a tree: ' + commit)
+        entries[commit] = tree_entry(tree[1], ADAPTER.encode(), len(commit) // 2)
+    wanted = sorted({entry[1] for entry in entries.values() if entry and regular(entry[0])})
+    contents = dict(zip(wanted, git_batch(root, wanted))) if wanted else {}
+    result = {}
+    for commit, entry in entries.items():
+        if entry is None:
             result[commit] = None
-        elif len(header) == 3:
-            size = int(header[2])
-            result[commit] = output[position:position + size] if header[1] == b'blob' else False
-            position += size + 1
+        elif not regular(entry[0]):
+            result[commit] = MODE_KINDS.get(entry[0], 'mode ' + entry[0].decode('ascii'))
         else:
-            raise ValueError('Unexpected git cat-file output for ' + commit)
+            blob = contents[entry[1]]
+            result[commit] = blob[1] if blob and blob[0] == b'blob' else 'not a blob object'
     return result
 
 
@@ -109,10 +192,12 @@ def adapter_at(root, commit):
 
 def worktree_state(root):
     path = root / ADAPTER
-    if path.is_symlink():
-        return invalid('symlink adapter refused')
+    if is_link(path):
+        return parse('symbolic link or reparse point')
     if not path.exists():
         return parse(None)
+    if path.is_dir():
+        return parse('directory')
     try:
         return parse(core.project_file(root, ADAPTER).read_bytes())
     except (OSError, ValueError) as error:
@@ -120,16 +205,28 @@ def worktree_state(root):
 
 
 def index_state(root):
-    entries = [item for item in core.git_output(root, 'ls-files', '--stage', '-z', '--', ADAPTER).split(b'\0') if item]
-    if not entries:
+    """The index entry named exactly ADAPTER. Descendants of a directory of that name are not the adapter."""
+    found = []
+    for item in core.git_output(root, 'ls-files', '--stage', '-z', '--', ':(literal)' + ADAPTER).split(b'\0'):
+        if item:
+            meta, name = item.split(b'\t', 1)
+            mode, oid, stage = meta.split()
+            found.append((name, mode, oid.decode('ascii'), stage))
+    if not found:
         return parse(None)
-    if len(entries) != 1 or entries[0].split(b'\t', 1)[0].split()[2] != b'0':
+    exact = [entry for entry in found if entry[0] == ADAPTER.encode()]
+    if not exact:
+        return parse('directory')
+    if len(exact) != len(found) or len(exact) != 1 or exact[0][3] != b'0':
         return invalid('unmerged or ambiguous index entry')
-    return parse(core.git_output(root, 'cat-file', 'blob', entries[0].split(b'\t', 1)[0].split()[1].decode('ascii')))
+    _, mode, oid, _ = exact[0]
+    if not regular(mode):
+        return parse(MODE_KINDS.get(mode, 'mode ' + mode.decode('ascii')))
+    return parse(core.git_output(root, 'cat-file', 'blob', oid))
 
 
 def summary(state):
-    return {key: state[key] for key in ('status', 'sha256', 'message')}
+    return {**{key: state[key] for key in ('status', 'sha256', 'message')}, 'validation': 'structure-only'}
 
 
 def rule_digest(value):
@@ -145,7 +242,7 @@ def walk(root, max_count):
     head = head_commit(root)
     if head is None:
         return []
-    log = core.git_output(root, 'log', f'--max-count={max_count}', '--format=%H%x1f%P%x1f%cI%x1f%s%x1e', head, '--', ADAPTER)
+    log = core.git_output(root, 'log', f'--max-count={max_count}', '--format=%H%x1f%P%x1f%cI%x1f%s%x1e', head, '--', ':(literal)' + ADAPTER)
     entries = []
     for record in log.decode('utf-8', 'replace').split('\x1e'):
         if record.strip():
@@ -208,7 +305,7 @@ def verify_history(root, commit, rule):
     if head is None or not is_ancestor(root, commit, head):
         raise ValueError('history.commit is not an ancestor of HEAD')
     state = adapter_at(root, commit)
-    if state['status'] != 'valid':
+    if state['status'] != VALID:
         raise ValueError(f'The adapter at {commit[:12]} is {state["status"]}' +
                          (': ' + state['message'] if state['message'] else ''))
     return {'commit': commit, 'adapterSha256': state['sha256'], 'policy': state['policy'],
@@ -218,7 +315,7 @@ def verify_history(root, commit, rule):
 def last_selected(root, rule):
     """Newest committed configuration of a rule, within the scanned window, else None."""
     for entry in walk(root, MAX_COUNT):
-        if entry['state']['status'] == 'valid' and rule in entry['state']['policy'].get('rules', {}):
+        if entry['state']['status'] == VALID and rule in entry['state']['policy'].get('rules', {}):
             return entry['state']['policy']['rules'][rule]
     return None
 
@@ -331,7 +428,9 @@ def describe_core(home, scope, agent, entry):
         return {**info, 'integrity': 'invalid-manifest-entry'}
     path = Path(entry['core'])
     info['core'] = str(path)
-    if path.name != 'core.py' or not same_path(path.parent.parent, home / 'releases'):
+    resolved = Path(os.path.realpath(path))
+    if (path.name != 'core.py' or not same_path(path.parent.parent, home / 'releases')
+            or not same_path(resolved.parent.parent, os.path.realpath(home / 'releases'))):
         return {**info, 'integrity': 'outside-releases'}
     if not path.is_file():
         return {**info, 'integrity': 'missing'}
@@ -413,7 +512,7 @@ def inspect(root, home):
         item = {'supported': rule['contract'], 'selected': name in selected,
                 'configuration': selected.get(name), 'committedAtHead': where}
         if name not in selected:
-            past = next((e for e in entries if e['state']['status'] == 'valid'
+            past = next((e for e in entries if e['state']['status'] == VALID
                          and name in e['state']['policy'].get('rules', {})), None)
             item['lastSelectedInHistory'] = None if past is None else {
                 'commit': past['commit'], 'date': past['date'],

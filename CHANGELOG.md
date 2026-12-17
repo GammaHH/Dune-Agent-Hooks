@@ -8,6 +8,10 @@
   rollback. Schema 1 proposals are unchanged. Older CLIs reject schema 2.
 - Historical approval never authorizes a restored policy; the current Core proof decides.
 - Core bytes, adapter schema 1 and every rule contract are unchanged, so no approval is invalidated.
+- Historical adapters are classified structurally-valid only after every JSON-level check of the Core,
+  including checker, guidance and the checker-or-rules rule, and are labelled structure-only.
+- Adapters are read by exact path and Git mode: symbolic links, gitlinks, directories and look-alike names are never parsed.
+  Installed Core paths are resolved, so a linked release folder is reported as outside the releases folder.
 
 ## Unreleased - Stage 3 canonical Skill
 

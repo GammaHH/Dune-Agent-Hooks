@@ -870,3 +870,35 @@ Limits: history follows one path with default Git simplification; restore reason
 compare against the newest 500 adapter commits; compat predictions cover rule
 names, contract numbers and schema, not field syntax of an older Core. Stage 5
 stops at independent technical review; no merge is performed.
+
+### PR #15 independent review corrections (2026-12-18)
+
+Reviewed head 4090ed16883f81b74751338fbc794a28ef44a6ae passed CI; the review required
+two targeted fixes, both made without touching Core bytes, adapter schema 1, rule
+contracts, proposal schema 1 or approval behaviour.
+
+F1: historical adapters are now checked against every JSON-level rule of the Core
+adapter validator (checker or rules, checker and guidance declarations, timeout,
+unique project-relative names) and labelled structurally-valid with
+validation=structure-only. Declared checker and guidance files are not required to
+exist. A differential test compares the Core validator with the structural check.
+F2: history reads the exact root tree entry and its Git mode; symbolic links,
+gitlinks, directories and look-alike names are never parsed as adapter JSON. The
+index view accepts only the exact entry, and the working tree refuses links and
+reparse points. Installed Core paths are resolved, so a linked release folder is
+reported as outside-releases. Fixtures build Git objects directly; Windows uses a
+junction when symlink privilege is missing, and no test is skipped.
+
+The new tests failed on the reviewed sources (27 failures, retained in
+.local/pr15-review-fixes/new-tests-against-4090ed1.txt). Local Windows Python 3.12.10
+via tools/Invoke-Regression.ps1: 375 tests passed (360 retained, 15 new), 136/136
+mutation controls detected (124 retained, 12 new), sourceRestored=true,
+liveSettingsUnchanged=true, both runs completed=true exitCode=0; core SHA-256
+cd13cf1cf487d5a51e35ec288451e8cc39e1380027d1b5d554c2a55e7eb1bc31 unchanged.
+Evidence: .local/regression-20261217T1612197096114Z/. An empty stray file created by
+a failed edit command was removed before the run's results were used; it was outside
+every test and mutation directory.
+
+Still not claimed: CI for the corrected head, independent re-review, native Skill
+invocation, interpretation quality, native lifecycle or deployment. No merge; Stage 6
+does not start before re-review and owner merge.
