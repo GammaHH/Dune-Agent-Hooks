@@ -11,6 +11,12 @@ Dune 讓 Claude Code 與 Codex 在結束一輪工作前，先檢查自己的成�
 
 ## dune init 預設草擬的三項規則
 
+[Canonical Dune Skill](docs/skill.md) 以實際能力盤點準備自然語言提案，
+支援六項規則的新增、修改與移除，也會說明不支援的要求。
+由單一來源產生 Codex／Claude 安裝用副本，須明確安裝及呼叫。
+原生 Skill 載入與理解品質仍須人工評估。唯讀指令 `dune policy discover`
+和 `dune policy review --proposal <file>` 不會啟用規則或授予核准。
+
 | 規則 | 檢查內容 |
 | --- | --- |
 | **comments** | 自核准的基準 commit 之後，不得新增註解或 docstring。 |

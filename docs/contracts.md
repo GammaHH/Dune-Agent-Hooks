@@ -111,6 +111,14 @@ Unchanged base content retains the normal baseline exemption. Java and Go use le
 
 ## Trust boundary
 
+Stage 3 adds proposal schema 1 outside adapter schema 1. Proposals have no
+approval authority. Their adapter/capability digests reject stale review inputs.
+Only the named rule can change, with explicit reasons for policy scope,
+baseline or removal edits. Structural validation does not establish intent,
+acceptance or native execution. All existing rule contracts and approval
+proofs remain unchanged. New CLI code does not automatically update pinned
+deployed Cores. See [the Skill workflow](skill.md).
+
 Dune approval is an explicit **project-execution** authorization, separate from
 vendor hook trust. It is scoped to canonical root and agent, records hashes of
 adapter, checker and guidance, and must be renewed when they change. It does not

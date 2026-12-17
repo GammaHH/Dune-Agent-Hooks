@@ -761,6 +761,51 @@ of this milestone. The working-tree adapter versus staged source limitation
 and unknown-extension disclosure remain pre-commit prerequisites. Dune Skill,
 npm, Test Execution Gate, Agent Operation Governance and Lean remain deferred.
 
+## Stage 3 canonical Skill development (2026-12-17)
+
+Verified PR #13 merged at 443e1279852ba43d80203ebe3bdc1941c7c1a844, with
+accepted head f6cc0d1827544cb13bb11bd93bf9e89967757629 and identical source
+tree. Its accepted baseline is 263 tests, 84 Windows / 83 Linux controls and
+six optional built-ins. The existing clean codex/stage3 branch was preserved
+at its original head. Work follows this repository's AGENTS.md branch
+codex/portable-core, fast-forwarded to remote main before implementation.
+No separate npm workspace was inspected or modified.
+
+Canonical instructions and proposal reference live under skills/dune/.
+tools/build_dune_skill.py generates committed staging artifacts for Codex and
+Claude Code. Official discovery paths and explicit-invocation metadata were
+verified from native documentation, cited in docs/skill.md. Artifacts remain
+outside active native skill directories. No live installation was performed.
+
+Read-only dune policy discover invokes the five actual CLI discovery entry
+points. Schema 1 proposal review validates add/modify/remove or unsupported
+requests, stale adapter/capability bindings, a single-rule diff and explicit
+reasons for scope, baseline, configuration or removal changes. Prospective
+checks reuse existing normal-mode source/hash checks. It never writes policy,
+executes project programs or grants approval. Current Core bytes, adapter
+schema and existing rule contracts are unchanged.
+
+34 new permanent tests distinguish deterministic contracts from manual
+interpretation evaluation. The initial 30 and expanded 34 focused tests passed.
+The initial controls run detected 92/94; two guard mutations produced KeyError
+while reporting absent change reasons. Safe output lookup now preserves the
+guards and lets their tests detect the actual missing rejection. The next
+run detected 94/94, with restored source and unchanged monitored settings.
+Evidence is retained under .local/stage3-controls/ and .local/s3-controls2-20261217T145608885/.
+The final discovery identity check was placed after policy data reads to bind
+the returned policy to the captured digest. Windows Python 3.12.10 passed the
+complete 297-test suite (263 retained and 34 new), exitCode=0, under
+.local/s3-full-20261217T145755242/. The final controls run detected 94/94,
+exitCode=0, with restored source and unchanged monitored settings, under
+.local/s3-controls3-20261217T150150827/ and the final stage3-controls summary.
+
+Pending acceptance is exact-head four-environment CI and independent source
+review. Native Skill discovery/invocation and LLM interpretation quality require
+separate manual evaluation, as do lifecycle and deployment acceptance. A
+structurally valid proposal is never evidence of correct user-intent translation.
+All previously deferred analyzers, distribution, operation governance and formal
+verification remain separate milestones.
+
 Remaining sequence after review and separate authorization
 
 1. Stage 2B exception handlers and configurable source delays (11–13).

@@ -633,6 +633,9 @@ def parser():
     restore.add_argument('--backup', type=Path, required=True)
     restore.add_argument('--all', action='store_true', help='the scopes recorded in this Dune home (batch update)')
     sub.add_parser('rules', parents=[common], help='built-in rules, supported scope and contract versions')
+    policy = sub.add_parser('policy', parents=[common, current], help='read-only capability discovery and policy proposal review')
+    policy.add_argument('operation', choices=['discover', 'review'])
+    policy.add_argument('--proposal', type=Path, help='schema 1 proposal JSON, required for review')
     check = sub.add_parser('check', parents=[common, current], help='read-only source checks: normal, inventory or staged')
     check.add_argument('--mode', choices=core.MODES, default='normal')
     for name in ('approve', 'record'):
@@ -644,7 +647,21 @@ def parser():
     return top
 
 
-COMMANDS = {'init': cmd_init, 'install': cmd_install, 'update': cmd_install, 'remove': cmd_install,
+def cmd_policy(args, home, ask, tty):
+    from . import proposals
+    root = detect(args.project)
+    if args.operation == 'discover':
+        if args.proposal:
+            raise ValueError('discover does not accept a proposal')
+        emit(proposals.discover(root, home))
+    else:
+        if not args.proposal:
+            raise ValueError('review requires --proposal')
+        emit(proposals.review(root, home, core.read_json(args.proposal)))
+    return 0
+
+
+COMMANDS = {'policy': cmd_policy, 'init': cmd_init, 'install': cmd_install, 'update': cmd_install, 'remove': cmd_install,
             'restore': cmd_restore, 'rules': cmd_rules, 'check': cmd_check, 'approve': cmd_approve, 'record': cmd_record, 'release': cmd_release,
             'diagnose': cmd_diagnose}
 

@@ -152,6 +152,10 @@ Approval is never automated: review the files, then `approve` each root.
 
 ## Built-in rules (no project checker needed)
 
+Use the optional [Dune Skill](skill.md) for natural-language proposals.
+The proposal helper validates existing capabilities and keeps adapter edits,
+human approval and native activation as separately reviewed steps.
+
 `schemaVersion` stays 1. Add `rules`; `checker` then becomes optional, and when
 both exist their violations are reported together. See `examples/rules.json`.
 

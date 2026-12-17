@@ -199,6 +199,30 @@ MUTATIONS += [
      STAGE2B + 'Command.test_advisory_cli'),
 ]
 
+SKILL = 'test_skill.'
+MUTATIONS += [
+    ('proposal-stale-adapter', "proposal['adapterDigest'] != live['adapterDigest']", 'False',
+     SKILL + 'Proposals.test_stale_adapter'),
+    ('proposal-stale-capabilities', "proposal['capabilitiesDigest'] != live['capabilitiesDigest']", 'False',
+     SKILL + 'Proposals.test_stale_catalog'),
+    ('proposal-human-approval', "proposal['requiredApproval'] is not True", 'False',
+     SKILL + 'Proposals.test_invalid_fields'),
+    ('proposal-other-rules', "proposal['proposedPolicy'] != after", 'False',
+     SKILL + 'Proposals.test_other_rules_preserved'),
+    ('proposal-scope-reason', "not text(proposal['changeReasons'].get(risk))", 'False',
+     SKILL + 'Proposals.test_modify_explicit_scope_reason'),
+    ('proposal-baseline-reason', 'for risk in risks:', 'for risk in []:',
+     SKILL + 'Proposals.test_baseline_never_reset'),
+    ('proposal-unsupported-enforcement', "'enforceable': False", "'enforceable': True",
+     SKILL + 'Proposals.test_unsupported'),
+    ('proposal-rule-contract', "proposal['ruleContract'] != live['capabilities'][name]['contract']", 'False',
+     SKILL + 'Proposals.test_unavailable_contract'),
+    ('proposal-claims-approval', "'approvalGranted': False", "'approvalGranted': True",
+     SKILL + 'Proposals.test_add_readonly'),
+    ('skill-implicit-invocation', 'allow_implicit_invocation: false', 'allow_implicit_invocation: true',
+     SKILL + 'Artifacts.test_platform_invocation'),
+]
+
 if os.name == 'nt':
     MUTATIONS.append(('evidence-command-resolution',
                       "    return [find_program(root, command[0]) or (str(root / command[0]) if pathlike else command[0]), *command[1:]]",
@@ -223,15 +247,17 @@ def main():
         profile = isolated / 'profile'
         sandbox = {**os.environ, 'HOME': str(profile), 'USERPROFILE': str(profile),
                    'CODEX_HOME': str(profile / '.codex'), 'CLAUDE_CONFIG_DIR': str(profile / '.claude')}
-        for directory in ['src', 'tests', 'tools']:
+        for directory in ['src', 'tests', 'tools', 'skills']:
             shutil.copytree(ROOT / directory, isolated / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         for name, old, new, test in MUTATIONS:
-            source = isolated / ('tools/native_acceptance_lab.py' if name.startswith('lab-')
+            source = isolated / ('src/dune_hooks/proposals.py' if name.startswith('proposal-')
+                                 else 'tools/build_dune_skill.py' if name.startswith('skill-')
+                                 else 'tools/native_acceptance_lab.py' if name.startswith('lab-')
                                  else 'src/dune_hooks/cli.py' if name.startswith('cli-') else 'src/dune_hooks/core.py')
             original = source.read_bytes()
             text = original.decode('utf-8-sig')
-            expected = 2 if name == 'rollback-integrity' else 1
+            expected = 2 if name in ('rollback-integrity', 'proposal-claims-approval') else 1
             if text.count(old) != expected:
                 raise RuntimeError('Mutation anchor changed: ' + name)
             try:
