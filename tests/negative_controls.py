@@ -156,6 +156,27 @@ MUTATIONS += [
      API + 'Command.test_check'),
 ]
 
+BINDINGS = 'test_bindings.Bindings.'
+MUTATIONS += [
+    ('exception-target-leaks', '            self.clear(node.name)', '            pass', BINDINGS + 'test_cleanup'),
+    ('exception-local-fallback', "elif self.scope == 'function' and name not in self.globals:",
+     'elif False:', BINDINGS + 'test_function_cleanup'),
+    ('exception-type-shadowed', '        if node.type:\n            self.visit(node.type)',
+     '        if node.type:\n            self.names[node.name] = None\n            self.visit(node.type)',
+     BINDINGS + 'test_type_order'),
+    ('class-comprehension-leak', 'self.names = (outer if parent is None else parent).copy()\n        self.enclosing = None\n        for index',
+     'self.names = outer.copy()\n        self.enclosing = None\n        for index', BINDINGS + 'test_class_comprehensions'),
+    ('first-iterable-skipped', 'self.visit(node.generators[0].iter)', 'pass', BINDINGS + 'test_first_iterable'),
+    ('match-capture-missed', 'matched[pattern.name] = None', 'pass', BINDINGS + 'test_capture'),
+    ('match-no-fallback', 'outcomes.append(pending)', 'pass', BINDINGS + 'test_capture_paths'),
+    ('conditional-last-wins', 'else frozenset(choices)', 'else None', BINDINGS + 'test_conditional'),
+    ('loop-always-runs', 'self.joined([self.names, self.branch(body, self.names)])',
+     'self.branch(body, self.names)', BINDINGS + 'test_zero_iterations'),
+    ('advisory-blocks', 'self.advisories.append((node.lineno', 'self.calls.append((node.lineno',
+     'test_bindings.Advisory.test_stop'),
+    ('cli-advisory-dropped', "'advisories': advisories", "'advisories': []", 'test_bindings.Modes.test_snapshots'),
+]
+
 if os.name == 'nt':
     MUTATIONS.append(('evidence-command-resolution',
                       "    return [find_program(root, command[0]) or (str(root / command[0]) if pathlike else command[0]), *command[1:]]",

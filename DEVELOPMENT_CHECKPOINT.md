@@ -668,6 +668,55 @@ filename. Its failed log is retained in `.local/s2a-target-20261216233901732/`.
 The corrected fixture keeps the same binary bytes and all three mode assertions.
 Exact-head CI and independent review are required for this PR.
 
+## PR #12 targeted review corrections resumed (2026-12-17)
+
+Uncommitted corrections address exception target cleanup, exception type ordering,
+class comprehensions, match captures and advisory ambiguity. The prior full log
+records 236 passing tests (219 retained and 17 new); 72 Windows mutation controls
+were detected with restored source and unchanged monitored settings. The saved
+mutation Core hash matches current bytes. Full process completion evidence is
+incomplete. No new CI certifies these uncommitted inputs.
+
+The latest user instruction reserves full regression for manual execution and
+forbids publication. No commit or push was performed during this resumption.
+Preserve all existing changes and the untracked tests/test_bindings.py. Durable
+Traditional Chinese handoff and foreground manual commands are under
+.local/pr12-resume-20261217/HANDOFF.md. Native lifecycle and deployment acceptance
+remain open. Test Execution Gate is a later independent feature only.
+
+## PR #12 manual Windows acceptance verified (2026-12-17)
+
+The owner completed acceptance under .local/pr12-manual-20261217T133613832.
+Both regression and negative-controls completion records show completed=true
+and exitCode=0. The regression log records 236 passing tests, including all 17
+test_bindings tests and the retained 219 tests. The mutation summary records
+72/72 detected, sourceRestored=true and liveSettingsUnchanged=true. Its Core
+digest also matches current bytes. This supersedes the missing completion
+evidence noted above.
+
+All four SHA-256 entries in input-hashes.csv match the current core.py, cli.py,
+tests/test_bindings.py and tests/negative_controls.py. The current branch is
+codex/portable-core at 7a67984108c40815c94b8b5ecd32d187bf3c9a85. The ten-file
+delivery comprises CHANGELOG.md, this checkpoint, README.md, README.zh-TW.md,
+docs/cli.md, docs/contracts.md, src/dune_hooks/cli.py, src/dune_hooks/core.py,
+tests/negative_controls.py and the still-untracked tests/test_bindings.py.
+Include that new permanent test explicitly in any future commit.
+
+Reviewed the complete tracked diff and new test file. F1–F5 corrections,
+non-blocking advisory reporting, category-specific baseline comparison, source
+snapshot behavior and compatibility disclosures are covered by the reviewed
+changes and manual evidence. No implementation edits were made during this
+verification. No full regression or mutation controls were rerun.
+
+Commit text, PR #12 replacement summary, ten-file review inventory and current
+file hashes are prepared locally under .local/pr12-publication-prep-20261217/.
+No staging, commit, push or remote PR update has been performed. Await explicit
+manual publication authorization. The four CI environments must still certify
+the eventual final PR HEAD before renewed source acceptance. Older CI on
+7a67984 does not certify these corrections. Independent re-review, native
+lifecycle and deployment acceptance remain outstanding. Test Execution Gate
+remains a separate deferred feature.
+
 Remaining sequence after review and separate authorization
 
 1. Stage 2B exception handlers and configurable source delays (11–13).

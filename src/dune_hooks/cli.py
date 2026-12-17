@@ -341,7 +341,7 @@ def cmd_rules(args, home, ask, tty):
         name: {'contract': rule['contract'], 'summary': summary[name],
                'modes': list(rule['modes']), 'executesProjectCode': False,
                **({'enforced': ['.py'], 'apis': list(core.PYTHON_APIS), 'extensionCaseSensitive': False,
-                   'optIn': True, 'limitations': 'no dynamic resolution or control-flow analysis'}
+                   'optIn': True, 'ambiguity': 'advisory', 'limitations': 'bounded branch joins, no dynamic resolution'}
                   if name == 'restrictedApis' else {}),
                **({'enforced': list(rule['enforced']), 'reportedOnly': list(rule['reported']),
                    'extensionCaseSensitive': False,
@@ -370,8 +370,10 @@ def cmd_check(args, home, ask, tty):
         failed = bool(found) and args.mode != 'inventory'
     if 'restrictedApis' in rules:
         policy = rules['restrictedApis']
-        calls = core.scan_restricted_apis(root, policy, args.mode)
-        report['rules']['restrictedApis'] = {'violations': calls, 'apis': list(policy.get('apis', core.PYTHON_APIS))}
+        advisories = []
+        calls = core.scan_restricted_apis(root, policy, args.mode, advisories)
+        report['rules']['restrictedApis'] = {'violations': calls, 'advisories': advisories,
+                                             'apis': list(policy.get('apis', core.PYTHON_APIS))}
         failed = failed or (bool(calls) and args.mode != 'inventory')
     for name in ('sha256', 'evidence'):
         if name in rules:

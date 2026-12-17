@@ -30,6 +30,8 @@ Dune 讓 Claude Code 與 Codex 在結束一輪工作前，先檢查自己的成�
 
 檢查器辨識 `.py` 檔案中的直接呼叫、`builtins.eval`、`builtins.exec` 及明確匯入的別名。
 `ast.literal_eval`、`compile` 和 subprocess 呼叫不在限制範圍內。
+確認命中受限的呼叫時可阻擋驗收。若不同分支對同一名稱的綁定不同，`dune check` 會在
+`advisories` 列出可能的呼叫，Stop 只提示，不會因此阻擋。確認與受限 API 無關的綁定不會列出。
 動態查找和複雜的名稱重新綁定可能造成漏報或誤報。詳見[設定範例與限制](docs/cli.md#python-restricted-apis)。
 
 ## 系統需求

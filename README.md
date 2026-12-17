@@ -32,7 +32,10 @@ approve the edit for each agent before relying on Stop enforcement.
 
 The scanner handles direct calls, `builtins.eval`, `builtins.exec` and explicit import
 aliases in `.py` files. It leaves `ast.literal_eval`, `compile` and subprocess calls
-alone. Dynamic lookup and complex rebinding can evade or confuse static analysis.
+alone. Confirmed restricted calls can block. When branches disagree about a
+binding, `dune check` lists possible calls in `advisories` and Stop shows a
+non-blocking message. Clearly unrelated bindings produce no finding.
+Dynamic lookup and complex rebinding can evade or confuse static analysis.
 See the [configuration example and limitations](docs/cli.md#python-restricted-apis).
 
 ## Requirements

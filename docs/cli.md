@@ -107,8 +107,8 @@ you intend to approve it. The `.py` suffix itself ignores case.
 
 1. Check `dune rules` for contract 1 support before changing the adapter.
 2. Run `dune check --mode inventory` for existing calls, then `dune check` and
-   `dune check --mode staged` to review what would fail. A configured rule with
-   findings exits 1 in these last two modes. Inventory remains advisory.
+   `dune check --mode staged` to review what would fail. Violations cause exit 1
+   in these last two modes. Advisories alone exit 0. Inventory remains advisory.
 3. Review the base, API selection and exceptions in the agent-specific approval
    preview. Each adapter edit requires renewed human approval for Stop.
 
@@ -120,10 +120,37 @@ when only an argument line changed. An unchanged call also counts if its import
 now resolves to a restricted API. Matching unchanged calls stay grandfathered.
 If an old file cannot be parsed, no call in the new version receives that exemption.
 
-This is a syntactic rule. Dynamic lookup, assignment aliases, wildcard imports,
-late bindings, conditional control flow and runtime changes to builtins can cause
-missed or spurious findings. Other objects' methods, `ast.literal_eval`, `compile`
-and subprocess calls are outside this rule. It does not inspect shell activity.
+### How Python names are resolved
+
+| Static outcome | CLI and Stop behavior |
+|---|---|
+| A selected builtin is the only resolved target | Report in `rules.restrictedApis.violations`. New calls block normal and staged checks. |
+| A parameter, capture or other unrelated binding shadows the builtin | No restricted-call finding. |
+| A selected builtin is one of several possible targets | Report the possible API in `rules.restrictedApis.advisories`. Stop includes the count and up to five examples in `systemMessage`. These entries never request continuation or change a pass into a block. |
+
+The same scope and API filters apply to both lists. Each category is compared
+independently with the base. A call that becomes confirmed after a binding edit
+can block even if it was advisory at the base. Existing parse and snapshot
+errors remain violations.
+
+The scanner evaluates exception types before binding their targets. Cleanup
+deletes the target. At module scope this can expose a builtin, in a class it can
+expose a module binding, and in a function a cleared local stays unbound.
+For comprehensions, the first iterable uses the enclosing scope. The remaining
+expressions skip class locals. Match captures shadow names in guards and bodies.
+
+The scanner joins alternatives from if/else, conditional expressions, short-circuit
+operands, zero or one loop iteration, match cases and ordinary try/handler paths.
+It keeps at most four meanings per name (eval, exec, builtins module, other).
+It deliberately does not evaluate conditions. Even `if False: eval = str` followed
+by `eval(x)` produces an advisory. A later unconditional binding can settle the name.
+
+This bounded analysis does not model general reachability, early exits, repeated
+iterations, exact exception paths, exception-group sequencing, nonlocal effects,
+late bindings, wildcard imports, assignment aliases or dynamic lookup. Unsupported
+patterns may produce missed or spurious results without an advisory. Other objects'
+methods, `ast.literal_eval`, `compile` and subprocess calls are outside this rule.
+It does not inspect shell activity.
 
 ## `dune init`
 

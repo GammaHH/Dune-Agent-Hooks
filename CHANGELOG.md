@@ -2,6 +2,10 @@
 
 ## Unreleased - Stage 2A Python restricted APIs
 
+- Correct exception target lifetimes, exception type evaluation, class
+  comprehensions and pattern captures. Report ambiguous bindings separately
+  without blocking or triggering continuation.
+
 - Add optional `rules.restrictedApis` contract 1 for Python eval and exec,
   including explicit builtins and statically resolved import aliases.
 - Support normal, inventory and staged checks, Stop, approval previews,

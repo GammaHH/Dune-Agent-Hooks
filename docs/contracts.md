@@ -72,6 +72,10 @@ changes the adapter digest. Contract 1 adds no separate proof entry.
 Existing adapters retain their verdicts and proofs. Earlier Cores reject the
 unknown rule. Before rollback, restore a compatible policy and verify approval.
 No change to comments contract 2 or the native response format is required.
+During pre-release review, contract 1 gained separate non-gating `advisories`
+for ambiguous calls. Only confirmed calls enter the restricted-call violation
+list. Stop uses the existing `systemMessage` field for advisories, including
+when a separate violation blocks acceptance.
 
 ## Comments contract 2
 
