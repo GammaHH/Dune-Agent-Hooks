@@ -46,6 +46,13 @@ systems use `python -m pip install --user .`. `dune diagnose` also reports `cli.
 
 ## Versions, rules and updating
 
+The optional [canonical Skill workflow](skill.md) uses `dune policy discover`
+to capture the five existing read-only discovery commands. Use
+`dune policy review --proposal <file.json> --project <root>` for structural
+validation, a policy diff and prospective normal-mode built-in checks.
+Neither command applies configuration, executes project programs or grants
+approval. A valid proposal may still contain findings requiring review.
+
 - `dune rules` lists the built-in rules, what each enforces (`comments`: enforced languages and
   reported-only languages), and the versions: CLI, Core (version and pinned SHA-256), adapter
   schema and per-rule contract. `dune diagnose` repeats the versions.

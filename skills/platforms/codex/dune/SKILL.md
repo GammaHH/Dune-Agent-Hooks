@@ -1,0 +1,44 @@
+---
+name: dune
+description: Prepare reviewable Dune quality-policy proposals when the user explicitly invokes Dune governance.
+---
+
+# Dune quality governance
+
+Use this skill only when explicitly invoked. Preserve the user's original requirement verbatim. Clarify ambiguous intent before proposing a stronger blocking policy.
+
+## Discover actual capabilities
+
+Use the installed Dune interpreter and the intended project root. Run these read-only commands and inspect their JSON and exit status.
+
+- `dune rules`
+- `dune diagnose --project <root>`
+- `dune check --project <root> --mode inventory`
+- `dune check --project <root>`
+- `dune check --project <root> --mode staged`
+
+`dune policy discover --project <root>` captures those same five entry points in the active Dune interpreter. Keep its project, adapterDigest and capabilitiesDigest for the proposal. Stop on stale or incomplete discovery. A normal/staged exit 1 can represent findings. Read the result before concluding infrastructure failed.
+
+Use the live catalog to identify available rules and contracts. Read the effective adapter. Distinguish configured enforcement, optional configuration, advisory patterns and unsupported requests. Documentation and roadmap entries do not establish implementation. Keep source rules distinct from agent operations. Do not run a custom checker, evidence command or installer as part of discovery.
+
+## Propose a precise policy
+
+Read [the proposal contract](references/proposals.md) when drafting or reviewing a proposal. Produce the complete schema 1 JSON and a human-readable explanation.
+
+For add, modify or remove, preserve other adapter fields and rules. Include the original requirement, objective, implementation, contract, language, scope, baseline, behavior, proposed rule configuration, previous/proposed policy, compatibility, regression examples, negative controls, limitations and required approval. Describe every changed baseline, scope, selected API or removed rule with an explicit reason.
+
+Keep the approved baseline until the user explicitly requests and reviews a change. Never broaden exclusions or weaken another rule to make checks pass. Show debt in inventory. A path called retry or tests confers no exception. An advisory capability cannot satisfy a requested blocking guarantee without further implementation.
+
+When no deterministic implementation exists, choose action unsupported and keep policy unchanged. Name the missing capability, a suitable existing linter candidate when known, its required investigation and candidate fixtures. Do not install dependencies, add analyzers or call guidance enforced.
+
+## Review, verify and obtain approval
+
+Run `dune policy review --project <root> --proposal <file.json>`. Inspect the diff, explicit change reasons, fresh discovery and prospective results. Structural validity does not prove that the model understood the requirement. Confirm that the proposed policy matches the user's intent and the documented rule behavior.
+
+This command writes no policy, grants no approval and executes no fixture. Source/hash prospective checks are normal-mode diagnostics. Evidence commands and custom checkers are not run, and new approval-bound evidence may be needed.
+
+Present the diff and verification to the user. Obtain authorization before editing the adapter. After an authorized edit, repeat all three check modes and diagnose, preserving failures and uncertainty. Use the existing typed `dune approve --agent <agent> --project <root>` review for each agent. A proposal, a passing check or Git publication never substitutes for approval.
+
+For unavailable contracts, review `dune update --check --all` and compatibility first. Core updates and native hook review require their own authorization. Removing the last rules-only policy needs a separate explicit `dune release` review.
+
+Stop at the requested review boundary. Keep native lifecycle, deployed version and human interpretation acceptance separate from structural tests. Do not change native trust, live hook settings or approval records directly.

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased - Stage 3 canonical Skill
+
+- Add one canonical explicit-invocation Skill and generated Codex/Claude staging artifacts.
+- Add read-only policy discovery and schema 1 proposal review with diffs,
+  stale-input checks, explicit change reasons and prospective built-in diagnostics.
+- Preserve existing approval, source rule contracts and model-independent Core.
+- Keep native Skill acceptance and natural-language quality evaluation manual.
+
 ## Unreleased - Stage 2B Python handlers and delays
 
 - Add independent opt-in exceptionHandlers and restrictedDelays rules at contract 1.

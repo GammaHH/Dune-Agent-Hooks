@@ -199,6 +199,48 @@ MUTATIONS += [
      STAGE2B + 'Command.test_advisory_cli'),
 ]
 
+SKILL = 'test_skill.'
+MUTATIONS += [
+    ('proposal-stale-adapter', "proposal['adapterDigest'] != live['adapterDigest']", 'False',
+     SKILL + 'Proposals.test_stale_adapter'),
+    ('proposal-stale-capabilities', "proposal['capabilitiesDigest'] != live['capabilitiesDigest']", 'False',
+     SKILL + 'Proposals.test_stale_catalog'),
+    ('proposal-human-approval', "proposal['requiredApproval'] is not True", 'False',
+     SKILL + 'Proposals.test_invalid_fields'),
+    ('proposal-previous-type', "not same_json(proposal['previousPolicy'], live['policy'])",
+     "proposal['previousPolicy'] != live['policy']", SKILL + 'Proposals.test_previous_json_types'),
+    ('proposal-proposed-type', "not same_json(proposal['proposedPolicy'], after)",
+     "proposal['proposedPolicy'] != after", SKILL + 'Proposals.test_proposed_json_types'),
+    ('proposal-unsupported-type', "not same_json(proposal['proposedPolicy'], before)",
+     "proposal['proposedPolicy'] != before", SKILL + 'Proposals.test_unsupported_json_types'),
+    ('proposal-nested-json', 'return encoded(left) == encoded(right)', 'return left == right',
+     SKILL + 'Proposals.test_configuration_json_equality'),
+    ('proposal-incomplete-review', "if live['completeness'] != 'complete':", 'if False:',
+     SKILL + 'Proposals.test_check_failure_blocks_review'),
+    ('proposal-diagnose-exit', "if command[0] == 'diagnose' and code != 0:", 'if False:',
+     SKILL + 'Proposals.test_diagnose_failure_blocks_review'),
+    ('proposal-false-violation', 'if code != expected:', 'if code not in (0, 1):',
+     SKILL + 'Proposals.test_unexpected_check_exit'),
+    ('proposal-wrong-mode', "or report.get('mode') != mode", '',
+     SKILL + 'Proposals.test_wrong_mode_or_partial_report'),
+    ('proposal-git-error', "return 'inspection-failed'", "return 'violations'",
+     SKILL + 'Proposals.test_git_acquisition_error_is_not_violation'),
+    ('proposal-other-rules', "not same_json(proposal['proposedPolicy'], after)", 'False',
+     SKILL + 'Proposals.test_other_rules_preserved'),
+    ('proposal-scope-reason', "not text(proposal['changeReasons'].get(risk))", 'False',
+     SKILL + 'Proposals.test_modify_explicit_scope_reason'),
+    ('proposal-baseline-reason', 'for risk in risks:', 'for risk in []:',
+     SKILL + 'Proposals.test_baseline_never_reset'),
+    ('proposal-unsupported-enforcement', "'enforceable': False", "'enforceable': True",
+     SKILL + 'Proposals.test_unsupported'),
+    ('proposal-rule-contract', "proposal['ruleContract'] != live['capabilities'][name]['contract']", 'False',
+     SKILL + 'Proposals.test_unavailable_contract'),
+    ('proposal-claims-approval', "'approvalGranted': False", "'approvalGranted': True",
+     SKILL + 'Proposals.test_add_readonly'),
+    ('skill-implicit-invocation', 'allow_implicit_invocation: false', 'allow_implicit_invocation: true',
+     SKILL + 'Artifacts.test_platform_invocation'),
+]
+
 if os.name == 'nt':
     MUTATIONS.append(('evidence-command-resolution',
                       "    return [find_program(root, command[0]) or (str(root / command[0]) if pathlike else command[0]), *command[1:]]",
@@ -223,15 +265,17 @@ def main():
         profile = isolated / 'profile'
         sandbox = {**os.environ, 'HOME': str(profile), 'USERPROFILE': str(profile),
                    'CODEX_HOME': str(profile / '.codex'), 'CLAUDE_CONFIG_DIR': str(profile / '.claude')}
-        for directory in ['src', 'tests', 'tools']:
+        for directory in ['src', 'tests', 'tools', 'skills']:
             shutil.copytree(ROOT / directory, isolated / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         for name, old, new, test in MUTATIONS:
-            source = isolated / ('tools/native_acceptance_lab.py' if name.startswith('lab-')
+            source = isolated / ('src/dune_hooks/proposals.py' if name.startswith('proposal-')
+                                 else 'tools/build_dune_skill.py' if name.startswith('skill-')
+                                 else 'tools/native_acceptance_lab.py' if name.startswith('lab-')
                                  else 'src/dune_hooks/cli.py' if name.startswith('cli-') else 'src/dune_hooks/core.py')
             original = source.read_bytes()
             text = original.decode('utf-8-sig')
-            expected = 2 if name == 'rollback-integrity' else 1
+            expected = 2 if name in ('rollback-integrity', 'proposal-claims-approval') else 1
             if text.count(old) != expected:
                 raise RuntimeError('Mutation anchor changed: ' + name)
             try:

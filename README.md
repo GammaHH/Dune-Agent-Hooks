@@ -13,6 +13,13 @@ project can never change the code that judges it.
 
 ## Three rules proposed by dune init
 
+The [canonical Dune Skill](docs/skill.md) prepares natural-language proposals using
+live capability discovery. It supports add, modify and remove proposals for the
+six rules and explains unsupported requests. Generated Codex and Claude copies
+require explicit installation and invocation. Native Skill acceptance and
+interpretation quality remain manual. The read-only commands `dune policy discover`
+and `dune policy review --proposal <file>` never activate rules or grant approval.
+
 | Rule | What it enforces |
 | --- | --- |
 | **comments** | No new comments or docstrings in lines changed since an approved base commit. |
