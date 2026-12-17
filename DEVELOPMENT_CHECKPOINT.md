@@ -806,6 +806,26 @@ structurally valid proposal is never evidence of correct user-intent translation
 All previously deferred analyzers, distribution, operation governance and formal
 verification remain separate milestones.
 
+## PR #14 targeted correctness review (2026-12-17)
+
+The reviewed starting point was 80a85a6f55e921f90c97a80f69d2241d20add077.
+F1 compares sorted JSON for previous, proposed and unsupported policies and
+rule configurations. F2 classifies each discovery result and gates both review
+paths on complete inspection. Inventory findings and normal/staged violations
+remain reviewable. Core, adapter schema and rule contracts are unchanged.
+
+Local Python 3.12 passed all 313 tests (297 retained, 16 added) and detected
+103 Windows controls (94 retained, 9 added). Source restoration and unchanged
+monitored settings were confirmed. Evidence under .local/ includes
+pr14-full-20261217T2231562165576 and pr14-mutations/20261217T143513953260Z.
+Earlier fixture setup failures are retained under pr14-oldskill-*.
+Local offline tests isolated inherited Sites Git environment entries after
+Windows environment restoration lost their empty values.
+
+Require four passing environments on this PR head and independent re-review.
+Native discovery, invocation and interpretation quality remain separate manual
+gates. No deployment, approval, npm workspace work or merge is part of this cycle.
+
 Remaining sequence after review and separate authorization
 
 1. Stage 2B exception handlers and configurable source delays (11–13).

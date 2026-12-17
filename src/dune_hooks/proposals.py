@@ -4,6 +4,7 @@ import copy
 import difflib
 import io
 import json
+import subprocess
 
 from . import core
 
@@ -25,6 +26,10 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + '\n'
 
 
+def same_json(left, right):
+    return encoded(left) == encoded(right)
+
+
 def adapter_bytes(root):
     path = root / '.dune-hook.json'
     if not path.exists():
@@ -37,6 +42,80 @@ def identity(root):
     return {'adapterDigest': core.digest(data) if data is not None else None,
             'head': core.git_output(root, 'rev-parse', 'HEAD').decode().strip(),
             'indexDigest': core.digest(core.git_output(root, 'ls-files', '--stage', '-z'))}
+
+
+def valid_catalog(catalog):
+    rules = catalog.get('rules') if isinstance(catalog, dict) else None
+    return (isinstance(rules, dict) and rules.keys() == core.RULES.keys()
+            and all(isinstance(rule, dict)
+                    and same_json(rule.get('contract'), core.RULES[name]['contract'])
+                    and rule.get('modes') == list(core.RULES[name]['modes'])
+                    and rule.get('executesProjectCode') is False
+                    for name, rule in rules.items()))
+
+
+def check_status(report, mode, root, policy, code):
+    if (report.get('project') != str(root) or report.get('mode') != mode
+            or report.get('writes') != 'none' or report.get('executed') != 'no project-controlled program'
+            or not isinstance(report.get('rules'), dict) or not isinstance(report.get('notChecked'), dict)):
+        return 'invalid-report'
+    selected = set(policy.get('rules', {}))
+    checked = selected.intersection((*core.PYTHON_RULES, 'comments'))
+    deferred = selected - checked
+    if 'checker' in policy:
+        deferred.add('checker')
+    if (report['rules'].keys() != checked or report['notChecked'].keys() != deferred
+            or not all(text(reason) for reason in report['notChecked'].values())):
+        return 'invalid-report'
+    findings = False
+    for name, result in report['rules'].items():
+        if not isinstance(result, dict):
+            return 'invalid-report'
+        for key in (('violations',) if name == 'comments' else ('violations', 'advisories')):
+            if not isinstance(result.get(key), list) or not all(
+                    isinstance(item, dict) and item.get('rule') == name and item.get('scope') == mode
+                    and text(item.get('file')) and text(item.get('message')) for item in result[key]):
+                return 'invalid-report'
+        if name == 'comments' and not isinstance(result.get('unchecked'), list):
+            return 'invalid-report'
+        # Core currently reports these acquisition errors as structured findings.
+        for item in result['violations']:
+            if (item['message'].startswith(('cannot read (', 'cannot read index blob (', 'unmerged index entry;'))
+                    or (item['file'] == '.dune-hook.json' and item['message'].startswith('base commit '))):
+                return 'inspection-failed'
+        findings = findings or bool(result['violations'])
+    expected = 1 if findings and mode != 'inventory' else 0
+    if code != expected:
+        return 'unexpected-exit'
+    return 'violations' if findings else 'success'
+
+
+def inspection_status(command, result, root, policy):
+    code, data = result['exitCode'], result['result']
+    if code is None:
+        return 'command-failed'
+    if type(code) is not int:
+        return 'unexpected-exit'
+    if command[0] == 'diagnose' and code != 0:
+        return 'diagnose-failed'
+    if command[0] == 'check' and policy is None and code == 1 and not result['outputPresent'] and (
+            result['diagnostic'].strip() == 'dune: Expected an existing project-relative file: .dune-hook.json'):
+        return 'needs-init'
+    if not isinstance(data, dict):
+        return 'command-failed' if code and result['diagnostic'] else 'invalid-json'
+    if command[0] == 'diagnose':
+        deployment = data.get('deployment')
+        if (not isinstance(deployment, dict) or deployment.get('root') != str(root)
+                or not isinstance(deployment.get('issues'), list)
+                or not isinstance(data.get('agents'), dict) or not isinstance(data.get('versions'), dict)):
+            return 'invalid-report'
+        if policy is None and deployment.get('adapter') == 'absent':
+            return 'needs-init'
+        return 'success' if deployment.get('adapter') == 'valid' else 'invalid-adapter'
+    if not isinstance(policy, dict) or not isinstance(policy.get('rules', {}), dict):
+        return 'invalid-adapter'
+    mode = command[-1] if len(command) > 1 else 'normal'
+    return check_status(data, mode, root, policy, code)
 
 
 def discover(root, home):
@@ -52,28 +131,45 @@ def discover(root, home):
             argv += ['--project', str(root)]
         stdout, stderr = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            code = cli.main(argv, interactive=False)
+            try:
+                code = cli.main(argv, interactive=False)
+            except (OSError, subprocess.SubprocessError) as error:
+                code = None
+                stderr.write(str(error))
         try:
             data = core.strict_json(stdout.getvalue())
         except (ValueError, TypeError):
             data = None
         results.append({'command': ['dune', *command], 'exitCode': code,
-                        'result': data, 'diagnostic': stderr.getvalue()})
+                        'result': data, 'outputPresent': bool(stdout.getvalue().strip()),
+                        'diagnostic': stderr.getvalue()})
     catalog = results[0]['result']
-    if results[0]['exitCode'] != 0 or not isinstance(catalog, dict) or not isinstance(catalog.get('rules'), dict):
-        raise ValueError('Live dune rules capability discovery failed')
+    if not same_json(results[0]['exitCode'], 0) or not valid_catalog(catalog):
+        raise ValueError('Live dune rules capability discovery failed: ' +
+                         (results[0]['diagnostic'] or 'invalid catalog or exit status'))
+    results[0]['status'] = 'success'
     policy = core.read_json(root / '.dune-hook.json', None)
-    selected = policy.get('rules', {}) if isinstance(policy, dict) else {}
+    for command, result in zip(commands[1:], results[1:]):
+        result['status'] = inspection_status(command, result, root, policy)
+    statuses = {result['status'] for result in results}
+    if statuses <= {'success', 'violations'}:
+        completeness = 'complete'
+    elif statuses == {'success', 'needs-init'}:
+        completeness = 'needs-init'
+    else:
+        completeness = 'incomplete'
+    selected = policy['rules'] if isinstance(policy, dict) and isinstance(policy.get('rules'), dict) else {}
     capabilities = {
         name: {'available': True, 'configurable': True, 'selected': name in selected,
                'contract': rule['contract'], 'modes': rule['modes'],
-               'advisoryOnlyPatterns': rule.get('advisories', [])}
+               'advisoryOnlyPatterns': rule.get('advisories', ['ambiguous binding']
+                                                if rule.get('ambiguity') == 'advisory' else [])}
         for name, rule in catalog['rules'].items()}
     if identity(root) != before:
         raise ValueError('Project configuration or snapshot changed during discovery')
     return {'schemaVersion': 1, 'project': str(root), **before,
             'capabilitiesDigest': core.digest(encoded(catalog).encode()),
-            'capabilities': capabilities, 'commands': results,
+            'capabilities': capabilities, 'commands': results, 'completeness': completeness,
             'policy': policy, 'writes': 'none', 'projectProgramsExecuted': False,
             'interpretationVerified': False}
 
@@ -116,11 +212,17 @@ def review(root, home, proposal):
         if not isinstance(proposal[key], list) or any(not text(v) for v in proposal[key]):
             raise ValueError('Scope metadata must contain text patterns')
     live = discover(root, home)
+    if live['completeness'] != 'complete':
+        failures = [' '.join(item['command']) + ': ' + item['status'] + ' ' + item['diagnostic'].strip()
+                    for item in live['commands'] if item['status'] not in ('success', 'violations')]
+        if live['completeness'] == 'needs-init':
+            raise ValueError('Missing adapter; review dune init separately')
+        raise ValueError('Incomplete discovery; inspect dune policy discover: ' + '; '.join(failures))
     if proposal['project'] != str(root) or proposal['adapterDigest'] != live['adapterDigest']:
         raise ValueError('Stale proposal project or adapter digest')
     if proposal['capabilitiesDigest'] != live['capabilitiesDigest']:
         raise ValueError('Stale proposal capability catalog')
-    if proposal['previousPolicy'] != live['policy']:
+    if not same_json(proposal['previousPolicy'], live['policy']):
         raise ValueError('Previous policy differs from the current adapter')
     before = live['policy']
     if not isinstance(before, dict):
@@ -132,7 +234,7 @@ def review(root, home, proposal):
     risks = []
     if action == 'unsupported':
         if (proposal['ruleContract'] is not None or proposal['behavior'] != 'unsupported'
-                or proposal['proposedConfiguration'] is not None or proposal['proposedPolicy'] != before):
+                or proposal['proposedConfiguration'] is not None or not same_json(proposal['proposedPolicy'], before)):
             raise ValueError('Unsupported proposals cannot claim enforcement or change policy')
         if name in live['capabilities'] and proposal['analyzer'] == 'builtin':
             raise ValueError('Describe the unsupported requirement without mislabeling a live rule')
@@ -159,17 +261,17 @@ def review(root, home, proposal):
             after.pop('rules')
         risks.append('remove')
     else:
-        if configuration == previous:
+        if same_json(configuration, previous):
             raise ValueError('Proposal makes no rule change')
         after.setdefault('rules', {})[name] = configuration
         if previous is not None:
             if isinstance(previous, dict) and isinstance(configuration, dict) and name in core.PYTHON_RULES + ('comments',):
                 for field in ('base', 'include', 'exclude', 'apis', 'onUnchecked'):
-                    if previous.get(field) != configuration.get(field):
+                    if not same_json(previous.get(field), configuration.get(field)):
                         risks.append(field)
             else:
                 risks.append('configuration')
-    if proposal['proposedPolicy'] != after:
+    if not same_json(proposal['proposedPolicy'], after):
         raise ValueError('Only the named rule may change; preserve checker, guidance and other rules')
     if 'rules' not in after and 'checker' not in after:
         raise ValueError('Last rules-only removal needs a separate explicit dune release review')

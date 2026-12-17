@@ -4,6 +4,8 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 from unittest.mock import patch
 
 from test_dune_cli import Dune, ROOT, cli
@@ -82,6 +84,134 @@ class Proposals(Dune):
         with patch.object(cli, 'main', return_value=1):
             with self.assertRaisesRegex(ValueError, 'discovery failed'):
                 self.live()
+
+    def inject(self, index, code, output, diagnostic=''):
+        original = cli.main
+        calls = iter(range(5))
+
+        def run(argv, **kwargs):
+            if next(calls) != index:
+                return original(argv, **kwargs)
+            sys.stdout.write(output)
+            sys.stderr.write(diagnostic)
+            return code
+
+        return patch.object(cli, 'main', side_effect=run)
+
+    def test_discovery_complete(self):
+        live = self.live()
+        self.assertEqual(live['completeness'], 'complete')
+        for name in cli.core.PYTHON_RULES:
+            self.assertTrue(live['capabilities'][name]['advisoryOnlyPatterns'])
+
+    def test_missing_adapter_requires_init(self):
+        proposal = self.proposal()
+        (self.repo / '.dune-hook.json').unlink()
+        self.assertEqual(self.live()['completeness'], 'needs-init')
+        with self.assertRaisesRegex(ValueError, 'dune init'):
+            self.review(proposal)
+
+    def test_valid_violations_remain_reviewable(self):
+        self.write('src/change.py', '# new comment\n')
+        self.git('add', 'src/change.py')
+        live = self.review(self.proposal())['discovery']
+        self.assertEqual(live['completeness'], 'complete')
+        self.assertEqual([(x['exitCode'], x['status']) for x in live['commands'][2:]],
+                         [(0, 'violations'), (1, 'violations'), (1, 'violations')])
+
+    def test_diagnose_failure_blocks_review(self):
+        proposal = self.unsupported()
+        output = json.dumps(self.live()['commands'][1]['result'])
+        with self.inject(1, 1, output, 'diagnosis failed'):
+            with self.assertRaisesRegex(ValueError, 'diagnose-failed.*diagnosis failed'):
+                self.review(proposal)
+
+    def test_malformed_inspection(self):
+        for index, output in ((1, '{}'), (2, '{'), (3, ''), (4, 'null')):
+            with self.subTest(index=index), self.inject(index, 0, output):
+                live = self.live()
+                self.assertEqual(live['completeness'], 'incomplete')
+                self.assertIn(live['commands'][index]['status'], ('invalid-json', 'invalid-report'))
+
+    def test_empty_catalog(self):
+        with self.inject(0, 0, '{"rules": {}}'):
+            with self.assertRaisesRegex(ValueError, 'discovery failed'):
+                self.live()
+
+    def test_check_failure_blocks_review(self):
+        proposal = self.proposal()
+        with self.inject(4, 1, '', 'fatal: git index unavailable'):
+            with self.assertRaisesRegex(ValueError, 'Incomplete discovery.*staged.*git index unavailable'):
+                self.review(proposal)
+
+    def test_unexpected_check_exit(self):
+        report = self.live()['commands'][3]['result']
+        with self.inject(3, 1, json.dumps(report)):
+            live = self.live()
+            self.assertEqual(live['commands'][3]['status'], 'unexpected-exit')
+            self.assertEqual(live['completeness'], 'incomplete')
+
+    def test_wrong_mode_or_partial_report(self):
+        report = self.live()['commands'][2]['result']
+        with self.inject(4, 0, json.dumps(report)):
+            self.assertEqual(self.live()['completeness'], 'incomplete')
+        report['rules'].clear()
+        with self.inject(2, 0, json.dumps(report)):
+            self.assertEqual(self.live()['completeness'], 'incomplete')
+
+    def test_git_acquisition_error_is_not_violation(self):
+        report = self.live()['commands'][4]['result']
+        report['rules']['comments']['violations'] = [
+            cli.core.violation('comments', 'a.py', 'cannot read index blob (git failed)', scope='staged')]
+        with self.inject(4, 1, json.dumps(report)):
+            live = self.live()
+            self.assertEqual(live['commands'][4]['status'], 'inspection-failed')
+            self.assertEqual(live['completeness'], 'incomplete')
+
+    def test_git_exception_preserves_diagnostic(self):
+        with patch.object(cli, 'cmd_check', side_effect=subprocess.SubprocessError('git failed')):
+            with patch.dict(cli.COMMANDS, check=cli.cmd_check):
+                live = self.live()
+        self.assertEqual(live['completeness'], 'incomplete')
+        self.assertIn('git failed', live['commands'][3]['diagnostic'])
+
+    def test_previous_json_types(self):
+        proposal = self.proposal()
+        for value in (True, 1.0):
+            proposal['previousPolicy']['schemaVersion'] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'Previous policy'):
+                self.review(proposal)
+
+    def test_proposed_json_types(self):
+        self.current['timeout'] = 1
+        self.save(self.current)
+        proposal = self.proposal()
+        for field, value in (('schemaVersion', True), ('timeout', 1.0)):
+            mutated = copy.deepcopy(proposal)
+            mutated['proposedPolicy'][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'Only the named rule'):
+                self.review(mutated)
+
+    def test_unsupported_json_types(self):
+        proposal = self.unsupported()
+        for value in (True, 1.0):
+            proposal['proposedPolicy'] = dict(proposal['previousPolicy'], schemaVersion=value)
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'Unsupported'):
+                self.review(proposal)
+
+    def test_configuration_json_equality(self):
+        self.assertTrue(proposals.same_json({'b': [1], 'a': False}, {'a': False, 'b': [1]}))
+        for value in (True, 1.0):
+            self.assertFalse(proposals.same_json({'items': [1]}, {'items': [value]}))
+        self.assertFalse(proposals.same_json([1, 2], [2, 1]))
+
+    def test_policy_key_order(self):
+        proposal = self.proposal()
+        for key in ('previousPolicy', 'proposedPolicy'):
+            proposal[key] = dict(reversed(list(proposal[key].items())))
+        result = self.review(proposal)
+        self.assertTrue(result['contractValid'])
+        self.assertIn('restrictedDelays', result['diff'])
 
     def test_add_readonly(self):
         proposal = self.proposal()

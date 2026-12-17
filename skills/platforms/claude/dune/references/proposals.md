@@ -32,6 +32,8 @@ Use a separate proposal for a missing requirement even when a related rule exist
 
 The helper does not infer arbitrary pattern inclusion relationships. It requests explicit reasons for any scope or API selection edit, pin/evidence configuration change, baseline change or removal. Reasons make weakening visible. Human review decides whether the change is acceptable.
 
-Discovery reports the installed CLI's actual catalog and the effective adapter, including return codes and unsupported checks. It does not attest native activation, approval validity for a future adapter or semantic understanding.
+Proceed only when discovery reports `completeness: complete`. Inspect each command status and diagnostic. Resolve incomplete inspection first. For `needs-init`, review initialization separately. Matching adapter, HEAD and index identities cannot establish that unstaged or untracked files stayed unchanged. Repeat discovery after edits.
+
+When adding a source rule, explain the baseline choice and any exclusions in `changeReasons.base` and `changeReasons.exclude`. Human review evaluates these choices. Keep all preserved JSON values and types intact.
 
 Prospective verification reuses normal-mode built-in checks against proposed rule data without writing an adapter. Evidence validation needs new approval-bound records after policy changes. Custom checkers and external analyzers remain unexecuted. Fixture examples and mutation descriptions are review material; add and execute permanent tests under the project's separately authorized acceptance process.

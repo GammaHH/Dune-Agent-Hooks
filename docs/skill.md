@@ -83,9 +83,18 @@ Built-in source/hash prospective checks use normal mode. Evidence needs fresh
 approval-bound records after policy edits. Results explicitly report
 configurationApplied=false, approvalGranted=false and interpretationVerified=false.
 
-Check findings can yield expected exit 1. Missing/invalid adapters, failed
-discovery and unsupported modes remain visible. New projects need a separately
-reviewed dune init before proposal review. Discovery requires a Git HEAD.
+Only discovery with `completeness` equal to `complete` permits review. Inspect
+the status, result, diagnostic and exit code of each command. Normal and staged
+checks return 1 for violations. Inventory reports findings with exit 0. Neither
+outcome grants approval. Missing adapters require a separately reviewed
+`dune init` (`needs-init`). Failed diagnosis, invalid reports or failed source
+acquisition make discovery incomplete. An unusable rule catalog or inability to
+establish Git identity stops discovery with an error.
+
+Discovery compares adapter bytes, HEAD and index entries. These identities do
+not cover unstaged edits or untracked files. Keep the working tree stable during
+inspection and repeat discovery after edits. Policy comparison ignores object
+key order but preserves array order and distinguishes true, 1 and 1.0.
 
 Permanent tests cover structural contracts, actual discovery, artifact consistency,
 stale configuration, approval boundaries and read-only behavior. Separately evaluate
