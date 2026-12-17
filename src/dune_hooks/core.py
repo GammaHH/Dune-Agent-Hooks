@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import tokenize
 import tomllib
 
@@ -30,6 +31,12 @@ DOCUMENTS = {'claude': 'CLAUDE.md', 'codex': 'AGENTS.md'}
 COMMENTED = ('.py', '.java', '.go')
 UNCHECKED = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx', '.ps1', '.psm1', '.c', '.h', '.cc',
              '.cpp', '.hpp', '.cs', '.rs', '.rb', '.sh', '.kt', '.swift', '.php', '.lua', '.sql', '.bat', '.cmd')
+JS_FAMILY = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx')
+ANALYZER_PROTOCOL = 1
+ANALYZERS = {'js-family': {'contract': 1, 'version': '1.0.0', 'suffixes': JS_FAMILY,
+                           'capabilities': ('comments', 'syntax'), 'parsers': ('@babel/parser',)}}
+ANALYZER_LIMITS = {'files': 100, 'bytes': 8 * 1024 * 1024, 'file': 2 * 1024 * 1024, 'seconds': 20,
+                   'budget': 30, 'output': 16 * 1024 * 1024, 'parser': 16 * 1024 * 1024}
 ADAPTER_SCHEMA = 1
 MODES = ('normal', 'inventory', 'staged')
 UNCHECKED_POLICIES = ('report', 'block')
@@ -198,6 +205,18 @@ def strings(value):
     return isinstance(value, list) and bool(value) and all(isinstance(v, str) and v for v in value)
 
 
+def validate_analyzers(value):
+    """Opt-in analyzer selection: the analyzer, its parser and the SHA-256 of the one parser file it may load."""
+    if not isinstance(value, dict) or not value or set(value) - set(ANALYZERS):
+        raise ValueError('rules.comments.analyzers must select known analyzers: ' + ', '.join(ANALYZERS))
+    for name, pin in value.items():
+        if (not isinstance(pin, dict) or set(pin) != {'parser', 'sha256'}
+                or not isinstance(pin['parser'], str) or pin['parser'] not in ANALYZERS[name]['parsers']
+                or not isinstance(pin['sha256'], str) or not re.fullmatch('[0-9a-f]{64}', pin['sha256'])):
+            raise ValueError(f'rules.comments.analyzers.{name} needs parser ({", ".join(ANALYZERS[name]["parsers"])}) '
+                             'and the full SHA-256 of that parser file')
+
+
 def validate_rules(rules):
     if not isinstance(rules, dict) or not rules or set(rules) - set(RULES):
         raise ValueError('rules contain unknown or no rule names')
@@ -222,9 +241,11 @@ def validate_rules(rules):
             raise ValueError('rules.restrictedApis.base must be a full commit id')
     if 'comments' in rules:
         value = rules['comments']
-        if (not isinstance(value, dict) or set(value) - {'base', 'include', 'exclude', 'onUnchecked'}
-                or any(not strings(v) for k, v in value.items() if k not in ('base', 'onUnchecked'))):
-            raise ValueError('rules.comments accepts base, include/exclude pattern lists and onUnchecked')
+        if (not isinstance(value, dict) or set(value) - {'base', 'include', 'exclude', 'onUnchecked', 'analyzers'}
+                or any(not strings(v) for k, v in value.items() if k not in ('base', 'onUnchecked', 'analyzers'))):
+            raise ValueError('rules.comments accepts base, include/exclude pattern lists, onUnchecked and analyzers')
+        if 'analyzers' in value:
+            validate_analyzers(value['analyzers'])
         if 'onUnchecked' in value and value['onUnchecked'] not in UNCHECKED_POLICIES:
             raise ValueError('rules.comments.onUnchecked must be "report" or "block"')
         if not isinstance(value.get('base'), str) or not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', value['base']):
@@ -673,8 +694,419 @@ def changed_calls(calls, baseline, unchanged, selected):
     return result
 
 
-def scan_comments(root, rule, mode='normal'):
-    return scan_source(root, rule, mode, 'comments')
+JS_FAMILY_SCRIPT = r'''
+'use strict';
+const fs = require('fs');
+const crypto = require('crypto');
+const Module = require('module');
+const VERSION = '1.0.0';
+const DIRECTIVES = new Set(['use strict', 'use asm', 'use client', 'use server']);
+const IGNORED = new Set(['start', 'end', 'loc', 'extra', 'range', 'comments', 'leadingComments', 'trailingComments',
+    'innerComments', 'tokens']);
+
+function failure(status, message) { return [3, {protocol: 1, status: status, message: message}]; }
+
+function analyze(parser, file, syntax) {
+    const text = file.text;
+    const starts = [0];
+    for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
+    const lineOf = position => {
+        let low = 0, high = starts.length - 1;
+        while (low < high) {
+            const mid = (low + high + 1) >> 1;
+            if (starts[mid] <= position) low = mid; else high = mid - 1;
+        }
+        return low + 1;
+    };
+    const typed = /\.[cm]?tsx?$/i.test(file.name), jsx = /\.[jt]sx$/i.test(file.name);
+    let tree;
+    try {
+        tree = parser.parse(text, {sourceType: 'unambiguous',
+            plugins: [].concat(typed ? ['typescript'] : [], jsx ? ['jsx'] : [])});
+    } catch (error) {
+        return {id: file.id, status: 'parse-error',
+            message: String((error && error.message) || error).split('\n')[0].slice(0, 300)};
+    }
+    const ranges = [], preserved = [];
+    const comment = (start, end) => {
+        const value = text.slice(start, end);
+        if (start === 0 && value.startsWith('#!')) return;
+        if (typed && /^\/\/\/\s*<reference\b/.test(value)) return;
+        const license = /@license\b|@preserve\b|SPDX-License-Identifier:|\bcopyright\b/i.test(value);
+        const directive = /^\s*(?:[#@]\s*source(?:Mapping)?URL=|[#@]__PURE__\b|@ts-(?:check|nocheck|ignore|expect-error)\b|@jsx(?:Runtime|ImportSource|Frag)?\b)/.test(value.slice(2));
+        if (license || directive) preserved.push({start: start, end: end, reason: license ? 'license' : 'compiler-directive'});
+        else ranges.push({start: start, end: end, kind: 'comment'});
+    };
+    for (const value of tree.comments || []) comment(value.start, value.end);
+    const visit = node => {
+        if (!node || typeof node !== 'object') return;
+        if (node.type === 'ExpressionStatement' && node.expression && node.expression.type === 'StringLiteral')
+            ranges.push({start: node.start, end: node.end, kind: 'statement'});
+        if (node.type === 'Directive' && !DIRECTIVES.has(node.value.value))
+            ranges.push({start: node.start, end: node.end, kind: 'statement'});
+        if (node.type === 'JSXExpressionContainer' && node.expression.type === 'JSXEmptyExpression' &&
+            node.expression.innerComments && node.expression.innerComments.length &&
+            !node.expression.innerComments.some(value => preserved.some(item => item.start === value.start)))
+            ranges.push({start: node.start, end: node.end, kind: 'jsx'});
+        for (const key of Object.keys(node)) {
+            if (IGNORED.has(key)) continue;
+            const value = node[key];
+            if (Array.isArray(value)) value.forEach(visit); else if (value && typeof value === 'object') visit(value);
+        }
+    };
+    visit(tree.program);
+    let hash = null;
+    if (syntax) {
+        const discarded = new Set(ranges.filter(value => value.kind !== 'comment').map(value => value.start + ':' + value.end));
+        const normalize = value => {
+            if (!value || typeof value !== 'object') return value;
+            if (Array.isArray(value)) return value.map(normalize).filter(item => item !== undefined);
+            if (discarded.has(value.start + ':' + value.end)) return undefined;
+            const result = {};
+            for (const key of Object.keys(value).filter(name => !IGNORED.has(name)).sort()) result[key] = normalize(value[key]);
+            return result;
+        };
+        hash = crypto.createHash('sha256').update(JSON.stringify(normalize(tree.program))).digest('hex');
+    }
+    ranges.sort((a, b) => a.start - b.start || a.end - b.end);
+    return {id: file.id, status: 'ok', syntaxHash: hash,
+        comments: ranges.map(value => ({first: lineOf(value.start), last: lineOf(Math.max(value.start, value.end - 1)), kind: value.kind})),
+        preserved: preserved.map(value => ({line: lineOf(value.start), reason: value.reason}))};
+}
+
+function main() {
+    let request;
+    try { request = JSON.parse(fs.readFileSync(0, 'utf8')); }
+    catch (error) { return [1, {protocol: 1, status: 'failed', message: 'the request is not JSON'}]; }
+    if (request.protocol !== 1 || (request.capability !== 'comments' && request.capability !== 'syntax'))
+        return failure('incompatible', 'unsupported protocol or capability');
+    let bytes;
+    try { bytes = fs.readFileSync(request.parser.file); }
+    catch (error) { return failure('unavailable', 'the parser file cannot be read'); }
+    if (crypto.createHash('sha256').update(bytes).digest('hex') !== request.parser.sha256)
+        return failure('unavailable', 'the parser file changed after its pin was checked');
+    let parser;
+    try {
+        const loaded = new Module(request.parser.file, null);
+        loaded.filename = request.parser.file;
+        loaded.paths = [];
+        loaded._compile(bytes.toString('utf8'), request.parser.file);
+        parser = loaded.exports;
+    } catch (error) { return failure('incompatible', 'the parser file cannot be loaded as one CommonJS file'); }
+    if (!parser || typeof parser.parse !== 'function') return failure('incompatible', 'the parser exports no parse function');
+    const syntax = request.capability === 'syntax';
+    return [0, {protocol: 1, analyzer: {id: 'js-family', version: VERSION,
+        parser: {name: request.parser.name, version: request.parser.version, sha256: request.parser.sha256}},
+        results: request.files.map(file => analyze(parser, file, syntax))}];
+}
+
+const outcome = main();
+process.stdout.write(JSON.stringify(outcome[1]));
+process.exitCode = outcome[0];
+'''
+
+
+class AnalyzerProblem(Exception):
+    """The analyzer cannot run: `status` is unavailable or incompatible."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def linked(root, path):
+    """True when any component below the project root is a symbolic link or Windows reparse point."""
+    reparse = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+    while path != root and root in path.parents:
+        if path.is_symlink() or (path.exists() and getattr(path.lstat(), 'st_file_attributes', 0) & reparse):
+            return True
+        path = path.parent
+    return False
+
+
+def locate_parser(root, parser):
+    """The single parser file the analyzer may load: (path, version). Reads package metadata; runs nothing."""
+    package = root.joinpath('node_modules', *parser.split('/'))
+    manifest = package / 'package.json'
+    if linked(root, manifest):
+        raise AnalyzerProblem('unavailable', f'{parser} is reached through a symbolic link or junction')
+    if not manifest.is_file():
+        raise AnalyzerProblem('unavailable', f'{parser} is not installed in the project node_modules')
+    try:
+        info = strict_json(manifest.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError) as error:
+        raise AnalyzerProblem('incompatible', f'{parser} package.json is unusable ({error})') from None
+    if not isinstance(info, dict) or info.get('name') != parser or not isinstance(info.get('version'), str):
+        raise AnalyzerProblem('incompatible', f'{parser} package.json does not identify that package and version')
+    if info.get('type') == 'module':
+        raise AnalyzerProblem('incompatible', f'{parser} {info["version"]} is an ES module package; this analyzer '
+                              'loads one CommonJS file (use a CommonJS release of the parser)')
+    main = info.get('main', 'index.js')
+    if not isinstance(main, str) or not main or '\x00' in main:
+        raise AnalyzerProblem('incompatible', f'{parser} package.json has no usable main file')
+    file = Path(os.path.normpath(package / main))
+    if not file.is_file() and (file.parent / (file.name + '.js')).is_file():
+        file = file.parent / (file.name + '.js')
+    if not file.is_relative_to(package) or not file.is_file() or linked(root, file):
+        raise AnalyzerProblem('unavailable', f'the main file of {parser} is missing or outside its package')
+    if file.stat().st_size > ANALYZER_LIMITS['parser']:
+        raise AnalyzerProblem('incompatible', f'the main file of {parser} is larger than the analyzer limit')
+    return file, info['version']
+
+
+def parser_report(root):
+    """Availability only: package metadata and the SHA-256 a pin must carry. No project program runs."""
+    report = {}
+    for name, analyzer in ANALYZERS.items():
+        for parser in analyzer['parsers']:
+            try:
+                file, version = locate_parser(root, parser)
+                item = {'available': True, 'version': version, 'file': file.relative_to(root).as_posix(),
+                        'sha256': digest(file.read_bytes()), 'message': None}
+            except AnalyzerProblem as problem:
+                item = {'available': False, 'version': None, 'file': None, 'sha256': None,
+                        'message': str(problem), 'status': problem.status}
+            report[f'{name}:{parser}'] = item
+    return report
+
+
+def analyzer_command(root, name, pins, workdir):
+    """(argv, parser identity) after the pinned parser file has been located and its SHA-256 compared."""
+    pin = pins[name]
+    node = shutil.which('node')
+    if node is None:
+        raise AnalyzerProblem('unavailable', 'the node executable was not found on PATH')
+    file, version = locate_parser(root, pin['parser'])
+    actual = digest(file.read_bytes())
+    if actual != pin['sha256']:
+        raise AnalyzerProblem('unavailable', f'the parser file changed: pinned {pin["sha256"][:12]}, found {actual[:12]}')
+    script = Path(workdir) / 'analyzer.js'
+    script.write_text(JS_FAMILY_SCRIPT, encoding='utf-8')
+    return [node, '--no-warnings', str(script)], {'name': pin['parser'], 'version': version, 'sha256': actual,
+                                                    'file': str(file)}
+
+
+def whole(value, minimum=1):
+    return type(value) is int and value >= minimum
+
+
+def validate_analysis(response, name, parser, sent):
+    """Strict protocol 1 response -> {id: result}. Anything else is invalid output, never a pass."""
+    if (not isinstance(response, dict) or set(response) != {'protocol', 'analyzer', 'results'}
+            or not whole(response['protocol']) or response['protocol'] != ANALYZER_PROTOCOL):
+        raise ValueError('response is not a protocol 1 analysis')
+    identity = response['analyzer']
+    expected = {'name': parser['name'], 'version': parser['version'], 'sha256': parser['sha256']}
+    if (not isinstance(identity, dict) or set(identity) != {'id', 'version', 'parser'} or identity['id'] != name
+            or identity['version'] != ANALYZERS[name]['version'] or identity['parser'] != expected):
+        raise ValueError('analyzer identity, version or parser does not match the request')
+    results = response['results']
+    if not isinstance(results, list) or len(results) != len(sent):
+        raise ValueError('results do not cover each requested file exactly once')
+    found = {}
+    for item in results:
+        if not isinstance(item, dict) or not isinstance(item.get('id'), str) or item['id'] not in sent or item['id'] in found:
+            raise ValueError('result names an unknown or repeated file')
+        lines = sent[item['id']]
+        if item.get('status') == 'parse-error':
+            if set(item) != {'id', 'status', 'message'} or not isinstance(item['message'], str) or not item['message'].strip():
+                raise ValueError('parse-error result needs a message')
+        elif item.get('status') == 'ok':
+            if (set(item) != {'id', 'status', 'syntaxHash', 'comments', 'preserved'}
+                    or not (item['syntaxHash'] is None or (isinstance(item['syntaxHash'], str)
+                                                           and re.fullmatch('[0-9a-f]{64}', item['syntaxHash'])))
+                    or not isinstance(item['comments'], list) or not isinstance(item['preserved'], list)):
+                raise ValueError('ok result has unexpected fields')
+            for span in item['comments']:
+                if (not isinstance(span, dict) or set(span) != {'first', 'last', 'kind'}
+                        or not whole(span['first']) or not whole(span['last']) or not span['first'] <= span['last'] <= lines
+                        or span['kind'] not in ('comment', 'statement', 'jsx')):
+                    raise ValueError('comment range is outside the file')
+            for span in item['preserved']:
+                if (not isinstance(span, dict) or set(span) != {'line', 'reason'} or not whole(span['line'])
+                        or span['line'] > lines or span['reason'] not in ('license', 'compiler-directive')):
+                    raise ValueError('preserved range is outside the file')
+        else:
+            raise ValueError('result status must be ok or parse-error')
+        found[item['id']] = item
+    return found
+
+
+def run_analyzer(root, name, pins, capability, files, deadline):
+    """One protocol exchange. Always returns a status; only 'ok' carries results.
+
+    files: [(id, display name, normalized text)]. Exit 0 = response on stdout, exit 3 = the analyzer reports itself
+    unavailable or incompatible (JSON), anything else = failed. A timeout and unreadable output are their own statuses.
+    """
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return {'status': 'timeout', 'message': 'the analysis time budget is exhausted'}
+    with tempfile.TemporaryDirectory(prefix='dune-analyzer-') as workdir:
+        try:
+            command, parser = analyzer_command(root, name, pins, workdir)
+        except AnalyzerProblem as problem:
+            return {'status': problem.status, 'message': str(problem)}
+        except OSError as error:
+            return {'status': 'unavailable', 'message': f'the analyzer cannot be prepared ({error})'}
+        request = json.dumps({'protocol': ANALYZER_PROTOCOL, 'analyzer': name, 'capability': capability,
+                              'parser': parser, 'files': [{'id': i, 'name': n, 'text': t} for i, n, t in files]})
+        environment = {k: v for k, v in os.environ.items() if not k.upper().startswith('NODE_')}
+        try:
+            result = subprocess.run(command, input=request.encode('ascii'), capture_output=True, cwd=workdir,
+                                    env=environment, timeout=max(1, min(ANALYZER_LIMITS['seconds'], left)))
+        except subprocess.TimeoutExpired:
+            return {'status': 'timeout', 'message': f'the analyzer did not finish within {ANALYZER_LIMITS["seconds"]}s'}
+        except OSError as error:
+            return {'status': 'unavailable', 'message': f'the analyzer cannot start ({error})'}
+    if len(result.stdout) > ANALYZER_LIMITS['output']:
+        return {'status': 'invalid-output', 'message': 'the analyzer output exceeds the limit'}
+    problem = (result.stderr.decode('utf-8', 'replace').strip().splitlines() or [''])[0][:300]
+    try:
+        response = strict_json(result.stdout.decode('utf-8'))
+    except ValueError:
+        response = None
+    if result.returncode == 3:
+        if (isinstance(response, dict) and set(response) == {'protocol', 'status', 'message'}
+                and response['protocol'] == ANALYZER_PROTOCOL and response['status'] in ('unavailable', 'incompatible')
+                and isinstance(response['message'], str) and response['message'].strip()):
+            return {'status': response['status'], 'message': response['message'][:300]}
+        return {'status': 'invalid-output', 'message': 'the analyzer exit status 3 carried no valid report'}
+    if result.returncode != 0:
+        return {'status': 'failed', 'message': f'the analyzer exited with status {result.returncode}'
+                + (': ' + problem if problem else '')}
+    if response is None:
+        return {'status': 'invalid-output', 'message': 'the analyzer output is not one JSON value'}
+    try:
+        results = validate_analysis(response, name, parser, {i: t.count('\n') + 1 for i, _, t in files})
+    except ValueError as error:
+        return {'status': 'invalid-output', 'message': str(error)}
+    return {'status': 'ok', 'message': None, 'parser': {k: v for k, v in parser.items() if k != 'file'},
+            'results': results}
+
+
+class AnalyzerRun:
+    """Batched exchanges for one scan. Selection is the adapter's, authorization is the caller's.
+
+    `active` is False when the caller did not authorize execution; files then stay unchecked and say so.
+    """
+
+    FIXES = {'unavailable': 'install the pinned parser, or remove rules.comments.analyzers (re-approval required)',
+             'incompatible': 'use a CommonJS release of the pinned parser, or remove rules.comments.analyzers',
+             'timeout': 'reduce the changed JavaScript-family files or inspect them with a project checker',
+             'failed': 'inspect the analyzer failure; Dune will not treat the files as checked',
+             'invalid-output': 'the analyzer violated protocol 1; Dune will not treat the files as checked',
+             'limit': 'split the change or inspect the file with a project checker'}
+
+    def __init__(self, root, pins, active):
+        self.root, self.pins, self.active = root, pins, active
+        self.suffixes = {s for name in pins for s in ANALYZERS[name]['suffixes']}
+        self.deadline = time.monotonic() + ANALYZER_LIMITS['budget']
+        self.outcomes, self.state = {}, {name: {'status': 'not-run', 'message': 'selected; execution was not authorized '
+                                                'for this read-only check', 'parser': None, 'files': 0} for name in pins}
+
+    def selects(self, suffix):
+        return suffix in self.suffixes
+
+    @staticmethod
+    def prepare_text(data):
+        return re.sub(rb'\r\n?', b'\n', data).decode('utf-8-sig')
+
+    def key(self, name, data):
+        return Path(name).suffix.lower(), digest(re.sub(rb'\r\n?', b'\n', data))
+
+    def prepare(self, items):
+        """Analyze every distinct (name, bytes) once, in bounded batches, before the scan reads results."""
+        if not self.active:
+            return
+        batches, current, size = [], [], 0
+        for name, data in items:
+            key = self.key(name, data)
+            if key in self.outcomes or any(key == k for k, _, _ in current):
+                continue
+            try:
+                text = self.prepare_text(data)
+            except UnicodeDecodeError:
+                self.outcomes[key] = {'status': 'parse-error', 'message': 'the file is not valid UTF-8'}
+                continue
+            if len(data) > ANALYZER_LIMITS['file']:
+                self.outcomes[key] = {'status': 'limit', 'message': 'the file is larger than the analyzer limit'}
+                continue
+            if current and (len(current) >= ANALYZER_LIMITS['files'] or size + len(data) > ANALYZER_LIMITS['bytes']):
+                batches.append(current)
+                current, size = [], 0
+            current.append((key, name, text))
+            size += len(data)
+        if current:
+            batches.append(current)
+        for batch in batches:
+            files = [(str(index), name, text) for index, (_, name, text) in enumerate(batch)]
+            for analyzer in self.pins:
+                result = run_analyzer(self.root, analyzer, self.pins, 'comments', files, self.deadline)
+                state = self.state[analyzer]
+                if result['status'] != 'ok':
+                    state.update(status=result['status'], message=result['message'])
+                    for key, _, _ in batch:
+                        self.outcomes[key] = {'status': result['status'], 'message': result['message']}
+                    continue
+                if state['status'] == 'not-run':
+                    state.update(status='ok', message=None)
+                state.update(parser=result['parser'], files=state['files'] + len(batch))
+                for (key, _, _), file in zip(batch, files):
+                    item = result['results'][file[0]]
+                    self.outcomes[key] = (
+                        {'status': 'parse-error', 'message': item['message']} if item['status'] == 'parse-error' else
+                        {'status': 'ok', 'comments': sorted({(s['first'], s['last']) for s in item['comments']}),
+                         'preserved': item['preserved']})
+
+    def outcome(self, name, data):
+        """What the scan needs for one file: ok + ranges, or a status with a message and a fix."""
+        if not self.active:
+            return {'status': 'not-run'}
+        item = self.outcomes.get(self.key(name, data))
+        if item is None:
+            return {'status': 'failed', 'message': 'the analyzer produced no result for this file',
+                    'fix': self.FIXES['failed']}
+        if item['status'] in ('ok', 'parse-error'):
+            return item if item['status'] == 'ok' else {**item, 'fix': 'fix the file'}
+        return {**item, 'fix': self.FIXES[item['status']]}
+
+    def report(self):
+        return {name: dict(state) for name, state in self.state.items()}
+
+
+def syntax_compare(root, pins, name, before, after):
+    """Normalized syntax comparison of two versions of one file through the pinned analyzer.
+
+    Equal means only that the parser produced the same tree once positions, comments and string statements are
+    ignored. It is not evidence that behaviour, types, evaluation order or runtime effects are the same.
+    """
+    suffix = Path(name).suffix.lower()
+    analyzer = next((n for n in pins if suffix in ANALYZERS[n]['suffixes'] and 'syntax' in ANALYZERS[n]['capabilities']), None)
+    if analyzer is None:
+        raise ValueError('No selected analyzer handles ' + suffix)
+    run = AnalyzerRun(root, pins, True)
+    texts = []
+    for data in (before, after):
+        try:
+            texts.append(run.prepare_text(data))
+        except UnicodeDecodeError:
+            return {'status': 'parse-error', 'message': 'the file is not valid UTF-8', 'analyzer': analyzer}
+    files = [(str(i), name, t) for i, t in enumerate(texts)]
+    result = run_analyzer(root, analyzer, pins, 'syntax', files, time.monotonic() + ANALYZER_LIMITS['budget'])
+    if result['status'] != 'ok':
+        return {'status': result['status'], 'message': result['message'], 'analyzer': analyzer}
+    items = [result['results'][i] for i, _, _ in files]
+    failed = [item for item in items if item['status'] != 'ok']
+    if failed:
+        return {'status': 'parse-error', 'message': failed[0]['message'], 'analyzer': analyzer}
+    if any(item['syntaxHash'] is None for item in items):
+        return {'status': 'invalid-output', 'message': 'the analyzer returned no syntax digest', 'analyzer': analyzer}
+    return {'status': 'ok', 'analyzer': analyzer, 'parser': result['parser'], 'equal': items[0]['syntaxHash'] == items[1]['syntaxHash'],
+            'beforeSyntaxSha256': items[0]['syntaxHash'], 'afterSyntaxSha256': items[1]['syntaxHash']}
+
+
+def scan_comments(root, rule, mode='normal', analysis=None, run_analyzers=False):
+    return scan_source(root, rule, mode, 'comments', analysis=analysis, run_analyzers=run_analyzers)
 
 
 def scan_restricted_apis(root, rule, mode='normal', advisories=None):
@@ -698,13 +1130,14 @@ def scan_python_rule(root, rule, rule_name, mode='normal', advisories=None):
     return scan_source(root, rule, mode, rule_name, advisories)[0]
 
 
-def scan_source(root, rule, mode, rule_name, advisories=None):
+def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run_analyzers=False):
     """Shared Git snapshots for the two built-in source checks.
 
     normal    working tree and HEAD against the approved base
     staged    the exact index blobs against the approved base; the working tree is never read
     inventory all working-tree findings, base-independent; reports, never gates
-    No mode runs project-controlled programs.
+    No mode runs project-controlled programs, except the analyzers the adapter selected and the caller
+    authorized with run_analyzers (the Stop hook after approval, or an explicit check --analyzers).
     """
     if mode not in MODES:
         raise ValueError('Unknown check mode: ' + str(mode))
@@ -746,6 +1179,29 @@ def scan_source(root, rule, mode, rule_name, advisories=None):
         committed = rename_sources(root, original, head.__contains__, include, exclude, suffixes)
         available = rename_sources(root, original, working_file, include, exclude, suffixes)
 
+    run = None
+    if rule_name == 'comments' and rule.get('analyzers'):
+        run = AnalyzerRun(root, rule['analyzers'], run_analyzers)
+        pending = []
+        for name in sorted(names) if run.active else ():
+            if not run.selects(Path(name).suffix.lower()) or not matches(name, include) or matches(name, exclude):
+                continue
+            blobs = []
+            try:
+                if mode == 'staged':
+                    if not any(stage for _, _, stage in entries[name]) and entries[name][0][0] in ('100644', '100755'):
+                        blobs.append(git_output(root, 'cat-file', 'blob', entries[name][0][1]))
+                else:
+                    if working_file(name):
+                        blobs.append(project_file(root, name).read_bytes())
+                    if mode == 'normal' and name in head and head[name] != original.get(name):
+                        blobs.append(git_output(root, 'cat-file', 'blob', head[name]))
+            except (OSError, ValueError, subprocess.CalledProcessError):
+                continue
+            pending += [(name, data) for data in blobs
+                        if (mode == 'inventory' or blob_id(data, base) != original.get(name)) and b'\0' not in data]
+        run.prepare(pending)
+
     for name in sorted(names):
         suffix = Path(name).suffix.lower()
         if suffix not in suffixes or not matches(name, include) or matches(name, exclude):
@@ -780,6 +1236,9 @@ def scan_source(root, rule, mode, rule_name, advisories=None):
                 if oid == original.get(name):
                     continue
             if suffix in COMMENTED and b'\0' in data:
+                note(name, f'cannot parse{where} (NUL byte)', fix='fix the file')
+                continue
+            if run is not None and run.active and run.selects(suffix) and b'\0' in data:
                 note(name, f'cannot parse{where} (NUL byte)', fix='fix the file')
                 continue
             if mode != 'inventory':
@@ -819,13 +1278,22 @@ def scan_source(root, rule, mode, rule_name, advisories=None):
                 lines = added_lines(previous, data) if name in original else None
                 if lines == set():
                     continue
+            result = None
             if suffix in UNCHECKED:
-                if not reported_unchecked:
-                    unchecked.append(name)
-                    reported_unchecked = True
-                continue
+                result = run.outcome(name, data) if run is not None and run.selects(suffix) else {'status': 'not-run'}
+                if result['status'] == 'not-run':
+                    if not reported_unchecked:
+                        unchecked.append(name)
+                        reported_unchecked = True
+                    continue
+                if result['status'] != 'ok':
+                    prefix = ('cannot parse' if result['status'] == 'parse-error'
+                              else f'analyzer js-family {result["status"]}: ')
+                    note(name, (f'{prefix}{where} ({result["message"]})' if result['status'] == 'parse-error'
+                                else f'{prefix}{result["message"]}{where}'), fix=result['fix'])
+                    continue
             try:
-                comments = comment_lines(name, data)
+                comments = result['comments'] if result else comment_lines(name, data)
             except (SyntaxError, ValueError, tokenize.TokenError) as error:
                 note(name, f'cannot parse{where} ({error})', fix='fix the file')
                 continue
@@ -839,15 +1307,17 @@ def scan_source(root, rule, mode, rule_name, advisories=None):
                             fix='check it with a project checker, or set rules.comments.onUnchecked to "report" '
                                 '(the adapter change needs re-approval)', scope=mode) for name in unchecked]
         unchecked = []
+    if analysis is not None and run is not None:
+        analysis.update(run.report())
     return found, unchecked
 
 
-def check_comments(root, rule, mode='normal'):
+def check_comments(root, rule, mode='normal', run_analyzers=False):
     """Compare HEAD and the working tree with the approved base; commits never move it.
 
     Blob bytes are compared directly, so index flags, replace refs and diff attributes do not matter.
     """
-    found, unchecked = scan_comments(root, rule, mode)
+    found, unchecked = scan_comments(root, rule, mode, run_analyzers=run_analyzers)
     return [render(item) for item in found], unchecked
 
 
@@ -930,8 +1400,8 @@ def check_evidence(root, entries):
     return [render(item) for item in evidence_violations(root, entries)]
 
 
-def check_rules(root, rules, home, agent, advisories=None):
-    found, unchecked = check_comments(root, rules['comments']) if 'comments' in rules else ([], [])
+def check_rules(root, rules, home, agent, advisories=None, run_analyzers=False):
+    found, unchecked = check_comments(root, rules['comments'], run_analyzers=run_analyzers) if 'comments' in rules else ([], [])
     if 'restrictedApis' in rules:
         found += [render(item) for item in scan_restricted_apis(root, rules['restrictedApis'], advisories=advisories)]
     for name in ('exceptionHandlers', 'restrictedDelays'):
@@ -1102,6 +1572,8 @@ def adapter(root):
     proof = {str(path.relative_to(root)): digest(path.read_bytes())
              for path in [config_path, checker, *guidance] if path is not None}
     advanced = {name: RULES[name]['contract'] for name in config.get('rules', {}) if RULES[name]['contract'] > 1}
+    advanced.update({'analyzer:' + name: ANALYZERS[name]['contract']
+                     for name in config.get('rules', {}).get('comments', {}).get('analyzers', {})})
     if advanced:
         proof['dune:rule-contracts'] = digest(encode(advanced))
     return checker, timeout, guidance, proof
@@ -1238,7 +1710,8 @@ def dispatch(payload, home, agent='codex', codex_home=None):
     # Global ownership is unconditional: declarations prove neither trust nor execution.
     rules = read_json(config_path).get('rules')
     advisories = []
-    violations, unchecked = check_rules(root, rules, home, agent, advisories) if rules else ([], [])
+    # The adapter proof, which pins any analyzer parser, was approved above: selected analyzers may run now.
+    violations, unchecked = check_rules(root, rules, home, agent, advisories, True) if rules else ([], [])
     response = {}
     if checker is not None:
         result = subprocess.run([sys.executable, '-X', 'utf8', str(checker), '--agent', agent],

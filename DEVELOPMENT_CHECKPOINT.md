@@ -902,3 +902,30 @@ every test and mutation directory.
 Still not claimed: CI for the corrected head, independent re-review, native Skill
 invocation, interpretation quality, native lifecycle or deployment. No merge; Stage 6
 does not start before re-review and owner merge.
+
+## Stage 6 analyzer protocol and JavaScript-family pack (2026-12-18)
+
+Branch claude/stage6-analyzers, cut from main 1533db21281fa97ee6bdf9cf4f64d515dfad7d55 (PR #15 merged). Decision record:
+docs/analyzers.md. Stage 7 is a separate dependent branch and is not part of this PR.
+
+Decisions: analyzers are opt-in (rules.comments.analyzers); availability, selection and authorization are separate; the
+adapter pins the SHA-256 of one CommonJS @babel/parser file and the approval proof binds it; the parser bytes that are
+hashed are the bytes loaded; read-only check, discovery and proposal review never run an analyzer; a selected, authorized
+analyzer that is unavailable, incompatible, failed, timed out or invalid blocks; Babel 8 (ES module, multiple packages)
+is reported incompatible rather than loaded. Adapter schema 1, every rule contract and proposal schemas 1 and 2 are
+unchanged. Core bytes changed: SHA-256 e65a93602f741afa6bbc8bbf428e9f5d29cd2db0c8fb148a199ef1bd62f960db (was
+cd13cf1cf487d5a51e35ec288451e8cc39e1380027d1b5d554c2a55e7eb1bc31).
+
+Evidence (local Windows, Python 3.12.10, Node 24.19.0, tools/Invoke-Regression.ps1): 432 permanent tests passed
+(375 retained, 57 new in tests/test_analyzers.py), 178/178 mutation controls detected (136 retained, 42 new),
+sourceRestored=true, liveSettingsUnchanged=true, all three runs completed=true exitCode=0.
+Evidence: .local/regression-20261217T1730251312465Z/.
+
+Preserved failed evidence: .local/regression-20261217T1715157130335Z/ and .local/regression-20261217T1722538270407Z/.
+Both permanent suites passed; the control run aborted on "Mutation anchor changed" because my edits had rewritten text
+that older controls anchor on (cli-check-runs-checker, then binary-source). The code was restructured so the original
+anchored text is intact; no control or assertion was weakened. Two new controls were first not detected because the
+tests raised KeyError instead of failing an assertion; the tests were hardened and the controls re-run.
+
+Not claimed: CI for this head, independent review, native Skill invocation, interpretation quality, native hook
+lifecycle, deployment. TypeScript compiler API, Flow and JSX in .js are not supported. Node is not pinned.

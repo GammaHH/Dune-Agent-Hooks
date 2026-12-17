@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased - Stage 6 analyzer protocol and JavaScript-family pack
+
+- Add analyzer protocol 1 and the opt-in `js-family` pack: parser-based comment inspection for
+  `.js .cjs .mjs .jsx .ts .cts .mts .tsx` through `rules.comments.analyzers` (see [analyzers](docs/analyzers.md)).
+  The Core still works without Node or any parser; adapters that do not opt in behave exactly as before.
+- Availability, selection and authorization are separate: the adapter pins the SHA-256 of one CommonJS `@babel/parser`
+  file, the approval proof binds it, and only the approved Stop hook or `dune check --analyzers` runs it. A missing,
+  changed, incompatible, failing, timed-out or invalid analyzer blocks; it is never a pass.
+- Add `dune policy analyzers` (read-only availability and pin) and `dune policy syntax` (normalized syntax comparison,
+  which is not behavioural equivalence). Read-only `check`, discovery and proposal review execute nothing.
+- Core bytes change; adapter schema 1, every rule contract and proposal schemas 1 and 2 are unchanged, so existing
+  approvals stay current. `policy compat` knows the analyzer table of installed Cores.
+- Tests: synthetic protocol analyzers plus a real `@babel/parser` integration (pinned in `tests/parsers`, provisioned by
+  `npm ci --ignore-scripts` in CI and `tools/Invoke-Regression.ps1`), and mutation controls for each behaviour.
 ## Unreleased - Stage 5 rule lifecycle
 
 - Add read-only `dune policy inspect`, `history`, `compare`, `compat` and `rollback`

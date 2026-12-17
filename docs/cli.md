@@ -95,6 +95,22 @@ even the Dune home). It exits 1 on violations in `normal` and `staged`, and alwa
 unchecked-language file is a violation; `inventory` still only lists them). The field is part of the adapter bytes, so
 changing it needs re-approval, and a Core that predates it rejects the adapter instead of ignoring the field.
 
+### Analyzers: `check --analyzers`, `policy analyzers`, `policy syntax`
+
+A `comments` rule may select the built-in `js-family` analyzer (see [analyzers](analyzers.md)). Selecting it does not
+run it. Plain `dune check` stays read-only and executes no project program: the selected analyzer reports `not-run`
+and changed JavaScript-family files are listed as unchecked. `dune check --analyzers` runs it, and refuses unless the
+current adapter is already approved for an agent (exit 1, nothing executed). Reports then carry
+`rules.comments.analyzers` (status, parser name/version/sha256, file count) and `executed` names the pinned analyzer.
+
+`dune policy analyzers --project <root>` is a read-only availability report: the catalog, whether `node` is on `PATH`,
+the installed parser's version, file and SHA-256 (the value a pin needs), whether each selected pin matches, and the
+current approval status per agent. It reads package metadata only and executes nothing.
+
+`dune policy syntax --project <root> --file <path> [--from <rev>]` compares the normalized syntax tree of the working
+tree file with the same file at a revision (default `HEAD`). It runs the pinned analyzer, so it needs an approved
+adapter. Equal syntax is not evidence of equal behaviour.
+
 ## Python restricted APIs
 
 This optional schema 1 example enables both calls. Replace the placeholder with

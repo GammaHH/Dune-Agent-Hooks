@@ -119,6 +119,16 @@ proof equals the recorded proof. Proposal schema 2 (adds `history`; actions `dis
 `rollback`) lives outside adapter schema 1 and the approval proof. Adapter bytes, rule contracts and
 Core bytes are unchanged. See [rule lifecycle](lifecycle.md).
 
+## Analyzer protocol 1
+
+Stage 6 adds an opt-in analyzer protocol outside adapter schema 1 and every rule contract. Selecting
+`rules.comments.analyzers` (analyzer, parser and the SHA-256 of one parser file) adds `analyzer:<id>` to the
+`dune:rule-contracts` proof digest. A Core without the analyzer table rejects such an adapter; adapters that do not
+select analyzers keep their exact proofs. Availability (Node and a parser package exist), selection (the adapter) and
+authorization (an approved current proof) are separate, and only the Stop hook after approval, or an explicit
+`dune check --analyzers` on an approved adapter, ever starts one. A selected analyzer that cannot run is a blocking
+finding, never a pass. See [analyzers](analyzers.md).
+
 ## Trust boundary
 
 Stage 3 adds proposal schema 1 outside adapter schema 1. Proposals have no
