@@ -543,6 +543,37 @@ MUTATIONS += [
      AZ + 'Documentation.test_every_document_that_describes_analyzers_agrees_on_the_entries_and_the_proof'),
 ]
 
+CX = 'test_complexity.'
+MUTATIONS += [
+    ('complexity-bool-operands', 'return len(node.values) - 1', 'return 1', CX + 'Metrics.test_cyclomatic_counts_each_decision_and_nothing_else'),
+    ('complexity-comprehension-conditions', 'return 1 + len(node.ifs)', 'return 1', CX + 'Metrics.test_cyclomatic_counts_each_decision_and_nothing_else'),
+    ('complexity-wildcard-case', 'return 0 if irrefutable else 1', 'return 1', CX + 'Metrics.test_cyclomatic_counts_each_decision_and_nothing_else'),
+    ('complexity-except-handler', 'ast.While, ast.ExceptHandler)):', 'ast.While)):', CX + 'Metrics.test_cyclomatic_counts_each_decision_and_nothing_else'),
+    ('complexity-nested-function-separate', 'if isinstance(node, DEFINITIONS):\n            continue\n        cyclomatic +=',
+     'if False:\n            continue\n        cyclomatic +=', CX + 'Golden.test_every_golden_case_matches_its_hand_derived_metrics'),
+    ('complexity-elif-chain', 'and block[0].col_offset == statement.col_offset)', 'and False)',
+     CX + 'Metrics.test_nesting_counts_control_structures_not_expressions_or_definitions'),
+    ('complexity-length', 'function.end_lineno - function.lineno + 1', 'function.end_lineno - function.lineno',
+     CX + 'Metrics.test_length_is_physical_lines_from_the_def_line_to_the_last_line'),
+    ('complexity-parameters-variadic', '(arguments.vararg is not None) + (arguments.kwarg is not None))}', '(arguments.vararg is not None))}',
+     CX + 'Metrics.test_parameters_count_every_kind_once'),
+    ('complexity-parameters-positional-only', 'len(arguments.posonlyargs) + ', '',
+     CX + 'Metrics.test_parameters_count_every_kind_once'),
+    ('complexity-identity-ordinal', "record['identity'] = qualified if seen[qualified] == 1 else f'{qualified}#{seen[qualified]}'",
+     "record['identity'] = qualified", CX + 'Metrics.test_identity_is_lexical_and_never_a_line_number'),
+    ('complexity-limit-bytes', "if len(data) > COMPLEXITY_LIMITS['bytes']:", 'if False:',
+     CX + 'Metrics.test_unparsable_oversized_or_over_populated_sources_are_never_a_pass'),
+    ('complexity-limit-functions', "if len(records) >= COMPLEXITY_LIMITS['functions']:", 'if False:',
+     CX + 'Metrics.test_unparsable_oversized_or_over_populated_sources_are_never_a_pass'),
+    ('complexity-threshold-equal-passes', 'if limit is None or item[metric] <= limit:', 'if limit is None or item[metric] < limit:',
+     CX + 'Thresholds.test_a_value_equal_to_its_threshold_passes_one_more_fails'),
+    ('complexity-threshold-explicit', 'or any(type(limit) is not int or limit < 1 for limit in value.values())):', '):',
+     CX + 'Thresholds.test_there_are_no_implicit_thresholds'),
+    ('complexity-ratchet-no-worse', 'if before is not None and item[metric] <= before:', 'if before is not None:',
+     CX + 'Ratchet.test_an_existing_function_is_tolerated_while_it_is_no_worse_than_the_base'),
+    ('complexity-ratchet-opt-in', "if ratchet and base is not None and base['status'] == 'ok':", "if base is not None and base['status'] == 'ok':",
+     CX + 'Ratchet.test_without_the_ratchet_every_function_over_the_limit_is_reported'),
+]
 RS = 'test_stage7_remediation.'
 MUTATIONS += [
     ('boundary-occurrence-count', "tolerated[(boundary, target)] -= 1", 'pass',

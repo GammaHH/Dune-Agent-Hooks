@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased - Stage 8A complexity evaluator (evaluator only, PROVISIONAL)
+
+- Add the deterministic Python complexity evaluator to `core.py` (cyclomatic, nesting, length, parameters, lexical function identity, explicit thresholds, opt-in base-relative ratchet, resource limits). It is not wired to any rule, hook or approval proof yet; rule integration and JavaScript are conditional. See [complexity](docs/complexity.md).
+
 ## Unreleased - Stage 7 dependency boundaries (stacked on Stage 6)
 
 - Add the `dependencyBoundaries` rule (contract 1): directional import boundaries between project areas with

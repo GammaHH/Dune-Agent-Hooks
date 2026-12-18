@@ -1386,6 +1386,133 @@ def syntax_compare(root, pins, name, before, after, guard=None):
             'beforeSyntaxSha256': items[0]['syntaxHash'], 'afterSyntaxSha256': items[1]['syntaxHash']}
 
 
+COMPLEXITY_METRICS = ('cyclomatic', 'nesting', 'length', 'parameters')
+COMPLEXITY_LIMITS = {'bytes': 1 << 20, 'functions': 5000}
+DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+NESTING_STATEMENTS = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.Match)
+
+
+def decision_points(node):
+    """What one syntax node adds to cyclomatic complexity (McCabe): one per branch that can be skipped or repeated."""
+    if isinstance(node, (ast.If, ast.IfExp, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler)):
+        return 1
+    if isinstance(node, ast.BoolOp):
+        return len(node.values) - 1
+    if isinstance(node, ast.comprehension):
+        return 1 + len(node.ifs)
+    if isinstance(node, ast.match_case):
+        irrefutable = isinstance(node.pattern, ast.MatchAs) and node.pattern.pattern is None and node.guard is None
+        return 0 if irrefutable else 1
+    return 0
+
+
+def nesting_blocks(node):
+    if isinstance(node, ast.Match):
+        return [case.body for case in node.cases]
+    blocks = [node.body] if isinstance(node.body, list) else []
+    blocks += [handler.body for handler in getattr(node, 'handlers', [])]
+    return blocks + [getattr(node, 'orelse', []), getattr(node, 'finalbody', [])]
+
+
+def nesting_depth(statements, depth, chained=False):
+    """Deepest control-structure nesting below `statements`; `elif` continues its chain instead of nesting."""
+    deepest = depth
+    for statement in statements:
+        if isinstance(statement, DEFINITIONS) or not isinstance(statement, NESTING_STATEMENTS):
+            continue
+        level = depth if chained else depth + 1
+        deepest = max(deepest, level)
+        for index, block in enumerate(nesting_blocks(statement)):
+            elif_chain = (isinstance(statement, ast.If) and len(block) == 1 and isinstance(block[0], ast.If)
+                          and block is statement.orelse and block[0].col_offset == statement.col_offset)
+            deepest = max(deepest, nesting_depth(block, level, elif_chain))
+    return deepest
+
+
+def function_record(function, qualname):
+    cyclomatic, pending = 1, list(reversed(function.body))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, DEFINITIONS):
+            continue
+        cyclomatic += decision_points(node)
+        pending.extend(reversed(list(ast.iter_child_nodes(node))))
+    arguments = function.args
+    return {'qualname': qualname, 'line': function.lineno, 'cyclomatic': cyclomatic,
+            'nesting': nesting_depth(function.body, 0), 'length': function.end_lineno - function.lineno + 1,
+            'parameters': (len(arguments.posonlyargs) + len(arguments.args) + len(arguments.kwonlyargs)
+                           + (arguments.vararg is not None) + (arguments.kwarg is not None))}
+
+
+def function_metrics(data):
+    """Deterministic complexity metrics of every function and method of one Python source.
+
+    `identity` is the lexical qualified name (`Class.method`, `outer.<locals>.inner`), with `#2`, `#3` for further
+    definitions of the same name in source order; it never depends on line numbers. Lambdas are expressions of their
+    enclosing function. Statements of a class body belong to no function. Status is `ok`, `parse-error` or `limit`.
+    """
+    if len(data) > COMPLEXITY_LIMITS['bytes']:
+        return {'status': 'limit', 'message': f"larger than {COMPLEXITY_LIMITS['bytes']} bytes", 'functions': []}
+    try:
+        tree = ast.parse(data)
+    except (SyntaxError, ValueError) as error:
+        return {'status': 'parse-error', 'message': str(error), 'functions': []}
+    except (RecursionError, MemoryError):
+        return {'status': 'limit', 'message': 'too deeply nested to parse', 'functions': []}
+    records, seen, pending = [], Counter(), [(node, '') for node in reversed(tree.body)]
+    while pending:
+        node, scope = pending.pop()
+        if isinstance(node, ast.ClassDef):
+            name, inner = node.name, node.name
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            name, inner = node.name, node.name + '.<locals>'
+        else:
+            pending.extend((child, scope) for child in reversed(list(ast.iter_child_nodes(node))))
+            continue
+        qualified = scope + name
+        if not isinstance(node, ast.ClassDef):
+            seen[qualified] += 1
+            if len(records) >= COMPLEXITY_LIMITS['functions']:
+                return {'status': 'limit', 'message': f"more than {COMPLEXITY_LIMITS['functions']} functions", 'functions': []}
+            record = function_record(node, qualified)
+            record['identity'] = qualified if seen[qualified] == 1 else f'{qualified}#{seen[qualified]}'
+            records.append(record)
+        pending.extend((child, scope + inner + '.') for child in reversed(list(ast.iter_child_nodes(node))))
+    return {'status': 'ok', 'functions': records}
+
+
+def complexity_thresholds(value):
+    """Explicit thresholds only: no metric is checked unless the adapter names its limit."""
+    if (not isinstance(value, dict) or not value or set(value) - set(COMPLEXITY_METRICS)
+            or any(type(limit) is not int or limit < 1 for limit in value.values())):
+        raise ValueError(f'thresholds must name at least one of {list(COMPLEXITY_METRICS)} with an integer limit of 1 or more')
+    return value
+
+
+def complexity_findings(current, base, thresholds, ratchet=False):
+    """Functions of `current` whose metric exceeds its threshold (value > limit; equal passes).
+
+    With `ratchet`, an exceeding function that exists at the approved base with the same identity is tolerated while it
+    is no worse than at the base. A base that is missing or could not be measured tolerates nothing.
+    """
+    complexity_thresholds(thresholds)
+    earlier = {}
+    if ratchet and base is not None and base['status'] == 'ok':
+        earlier = {item['identity']: item for item in base['functions']}
+    found = []
+    for item in current['functions']:
+        for metric in COMPLEXITY_METRICS:
+            limit = thresholds.get(metric)
+            if limit is None or item[metric] <= limit:
+                continue
+            before = earlier.get(item['identity'], {}).get(metric)
+            if before is not None and item[metric] <= before:
+                continue
+            found.append({'identity': item['identity'], 'line': item['line'], 'metric': metric, 'value': item[metric],
+                          'threshold': limit, 'base': before})
+    return sorted(found, key=lambda hit: (hit['line'], COMPLEXITY_METRICS.index(hit['metric'])))
+
+
 JS_RESOLVE = ('.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.json')
 JS_SWAPS = {'.js': ('.ts', '.tsx'), '.jsx': ('.tsx',), '.mjs': ('.mts',), '.cjs': ('.cts',)}
 DYNAMIC_CALLS = ('__import__', 'import_module', 'importlib.import_module')
