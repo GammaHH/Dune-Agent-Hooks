@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased - Track C cross-rule invariant tests (PROVISIONAL)
+
+- Add `tests/test_invariants.py` (22 tests) and eight mutation controls covering invariants INV-01..INV-10 with `comments` and `dependencyBoundaries` selected together; see [invariants](docs/invariants.md). No source change: no new defect was found.
+
+## Unreleased - Stage 7 dependency boundaries (stacked on Stage 6)
+
+- Add the `dependencyBoundaries` rule (contract 1): directional import boundaries between project areas with
+  an explicit `allow` interface, rule-local scope, an approved `base` and baseline tolerance for edges that already
+  existed, Python source `roots`, JavaScript `aliases`, and `onUnresolved` (`report` by default). Python imports use
+  the standard library parser; JavaScript-family imports use the new `imports` capability of the opt-in `js-family`
+  analyzer (pack version 1.1.0, analyzer contract 2). Failure semantics match Stage 6: a selected, authorized analyzer
+  that cannot run blocks; an unauthorized one leaves files unchecked. See [boundaries](docs/boundaries.md).
+- Core bytes change again. Adapter schema 1, existing rule contracts and proposal schemas are unchanged; an older Core
+  rejects an adapter that selects the new rule. Acceptance is conditional on Stage 6 (PR #16).
+- Existing ESLint, Ruff and dependency-cruiser configuration is never read, edited or weakened.
+- Stage 7 remediation (provisional integration): the approved base and each current snapshot resolve imports against
+  their own file lists; an importer unchanged since the base is judged again when a project file it could resolve to
+  was removed, moved or (matching a forbid pattern) added; baseline tolerance counts occurrences, so a second import of a
+  tolerated target or a second non-literal dynamic import is new; every path in the rule must be canonical (no `./`,
+  trailing `/`, `..`, empty segments or surrounding whitespace) or the adapter is rejected; a file outside every
+  `from` scope is never read as a finding; two different pins for one analyzer in one adapter are rejected, and the
+  approval text lists the analyzer contracts of both rules.
+## Unreleased - Stage 6 analyzer protocol and JavaScript-family pack
+
+- Add analyzer protocol 1 and the opt-in `js-family` pack: parser-based comment inspection for
+  `.js .cjs .mjs .jsx .ts .cts .mts .tsx` through `rules.comments.analyzers` (see [analyzers](docs/analyzers.md)).
+  The Core still works without Node or any parser; adapters that do not opt in behave exactly as before.
+- Availability, selection and authorization are separate: the adapter pins the SHA-256 of one CommonJS `@babel/parser`
+  file, the approval proof binds it, and only the approved Stop hook, `dune check --analyzers` or `dune policy syntax`
+  runs it, each on one adapter snapshot whose bytes are re-verified before every analyzer starts. A missing, changed,
+  incompatible, failing, timed-out or invalid analyzer blocks, also for deletion-only changes; it is never a pass.
+- Review remediation: the parser file is the only module the analyzer loads (a loader restriction, not an OS sandbox);
+  each of the eight extensions has an explicit module format and `.mts`/`.cts` TypeScript rules; comment scans and
+  syntax comparison share one input limit; requests are limited by serialized size; stdout and stderr are read with
+  bounds; timeout and cancellation are defined for Windows and Linux.
+- Round 2 remediation (analyzer contract 2, protocol 1): files that need no analysis (rename exemption, unchanged,
+  out of scope) are no longer sent to the analyzer, and an analyzer failure is never masked by a rename or the
+  baseline; `dune approve` uses one validated approval snapshot and stores only the proof the human confirmed (a change
+  during review refuses with nothing approved); an interrupted or timed-out exchange kills and reaps the direct child
+  and shares one grace deadline between its reader threads; `.cts` top-level await is `cannot parse`. The pack's
+  analyzer contract is now 2: this is a prerelease, so no published approval exists, but approvals recorded against
+  contract 1 are stale and need explicit re-approval. Adapters without analyzers, every rule contract and every schema
+  are unchanged. Inventory never gates because of findings (exit 0 when the check completed); an authorized analyzer
+  that did not finish (or any operational error) exits 1 with the partial report kept (`analysisIncomplete`); unchecked
+  or unauthorized analysis still exits 0.
+- Add `dune policy analyzers` (read-only availability and pin) and `dune policy syntax` (normalized syntax comparison,
+  which is not behavioural equivalence). Read-only `check`, discovery and proposal review execute nothing.
+- Core bytes change; adapter schema 1, every rule contract and proposal schemas 1 and 2 are unchanged, so existing
+  approvals of adapters without analyzers stay current. `policy compat` knows the analyzer table of installed Cores.
+- Tests: synthetic protocol analyzers plus a real `@babel/parser` integration (pinned in `tests/parsers`, provisioned by
+  `npm ci --ignore-scripts` in CI and `tools/Invoke-Regression.ps1`), and mutation controls for each behaviour.
 ## Unreleased - Stage 5 rule lifecycle
 
 - Add read-only `dune policy inspect`, `history`, `compare`, `compat` and `rollback`

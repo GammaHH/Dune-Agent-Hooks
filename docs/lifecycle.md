@@ -54,7 +54,12 @@ scope metadata.
 | `restore` | rule unselected; configuration exactly equal to the rule at `history.commit` | `restore` + each field that differs from the rule's latest committed configuration |
 | `rollback` | configuration exactly equal to the rule at `history.commit`, or null when that commit did not select it; must change something | `rollback` + changed fields (+ `remove` when removing) |
 
-The fields compared are `base`, `include`, `exclude`, `apis` and `onUnchecked` for source rules, and the
+Compatibility prediction judges an installed Core by its own analyzer table: a Core whose `ANALYZERS` lists
+`js-family` at contract 1 predicts `stale` for a proof made under analyzer contract 2, and the reverse, while a Core
+without the table predicts `incompatible` for an adapter that selects analyzers.
+
+The fields compared are `base`, `include`, `exclude`, `apis`, `onUnchecked` and `analyzers` for source rules
+(returning to a different analyzer selection needs `changeReasons.analyzers`; see [analyzers](analyzers.md)), and the
 whole value for `sha256` and `evidence`. Dune does not infer glob containment: any difference needs a
 stated reason, so an older and weaker configuration cannot return silently. A baseline is never moved
 by these actions.
