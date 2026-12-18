@@ -378,22 +378,23 @@ def authorize_analyzers(home, root, proof):
 
 def cmd_check(args, home, ask, tty):
     root = detect(args.project)
-    core.adapter(root)
-    config = core.read_json(root / '.dune-hook.json')
-    rules = config.get('rules', {})
+    snapshot = core.adapter_snapshot(root)
+    config = snapshot.config
+    rules = snapshot.rules
     report = {'mode': args.mode, 'project': str(root), 'executed': 'no project-controlled program',
               'writes': 'none', 'rules': {}, 'notChecked': {}}
     if args.analyzers:
         selected = rules.get('comments', {}).get('analyzers')
         if not selected:
             raise ValueError('The adapter selects no analyzers; nothing was executed')
-        authorize_analyzers(home, root, core.adapter(root)[3])
+        authorize_analyzers(home, root, snapshot.proof)
         report['executed'] = ('pinned analyzers ' + ', '.join(selected)
                               + ' (node and the pinned parser file) under an approved adapter')
     failed = False
     if 'comments' in rules:
         analysis = {}
-        found, unchecked = core.scan_comments(root, rules['comments'], args.mode, analysis, bool(args.analyzers))
+        found, unchecked = core.scan_comments(root, rules['comments'], args.mode, analysis, bool(args.analyzers),
+                                              core.snapshot_guard(root, snapshot) if args.analyzers else None)
         report['rules']['comments'] = {'violations': found, 'unchecked': sorted(unchecked),
                                        'onUnchecked': rules['comments'].get('onUnchecked', 'report'),
                                        **({'analyzers': analysis} if analysis else {})}
@@ -711,18 +712,19 @@ def analyzer_report(root, home):
 
 def syntax_report(root, home, name, revision):
     from . import lifecycle
-    rule = core.read_json(root / '.dune-hook.json').get('rules', {}).get('comments', {}) if core.adapter_present(root) else {}
-    pins = rule.get('analyzers')
+    snapshot = core.adapter_snapshot(root) if core.adapter_present(root) else None
+    pins = snapshot.rules.get('comments', {}).get('analyzers') if snapshot else None
     if not pins:
         raise ValueError('The adapter selects no analyzers; nothing was executed')
-    authorize_analyzers(home, root, core.adapter(root)[3])
+    authorize_analyzers(home, root, snapshot.proof)
     relative = core.relative_name(name)
     after = core.project_file(root, relative).read_bytes()
     commit = lifecycle.resolve_commit(root, revision or 'HEAD')
     oid = core.tree_files(root, commit).get(relative)
     if oid is None:
         raise ValueError(f'{relative} is not a regular file at {commit[:12]}')
-    result = core.syntax_compare(root, pins, relative, core.git_output(root, 'cat-file', 'blob', oid), after)
+    result = core.syntax_compare(root, pins, relative, core.git_output(root, 'cat-file', 'blob', oid), after,
+                                 core.snapshot_guard(root, snapshot))
     return {'project': str(root), 'file': relative, 'revision': commit, **result,
             'comparison': 'parser syntax tree with positions, comments and non-directive string statements ignored',
             'limitation': 'equal normalized syntax is not evidence of equal behaviour, types, evaluation order or runtime effects',

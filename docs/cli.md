@@ -99,9 +99,12 @@ changing it needs re-approval, and a Core that predates it rejects the adapter i
 
 A `comments` rule may select the built-in `js-family` analyzer (see [analyzers](analyzers.md)). Selecting it does not
 run it. Plain `dune check` stays read-only and executes no project program: the selected analyzer reports `not-run`
-and changed JavaScript-family files are listed as unchecked. `dune check --analyzers` runs it, and refuses unless the
-current adapter is already approved for an agent (exit 1, nothing executed). Reports then carry
-`rules.comments.analyzers` (status, parser name/version/sha256, file count) and `executed` names the pinned analyzer.
+and changed JavaScript-family files are listed as unchecked. Three entries can run it, always on one adapter snapshot
+that must be approved: the Stop hook, `dune check --analyzers` and `dune policy syntax`. `dune check --analyzers`
+refuses unless the current adapter is already approved for an agent (exit 1, nothing executed), and so does
+`dune policy syntax`; if the adapter changes after the snapshot is read, no analyzer starts and the command exits 1.
+Reports then carry `rules.comments.analyzers` (status, parser name/version/sha256, file count) and `executed` names
+the pinned analyzer. In `inventory` the exit code stays 0 even when an analyzer failed.
 
 `dune policy analyzers --project <root>` is a read-only availability report: the catalog, whether `node` is on `PATH`,
 the installed parser's version, file and SHA-256 (the value a pin needs), whether each selected pin matches, and the

@@ -125,9 +125,12 @@ Stage 6 adds an opt-in analyzer protocol outside adapter schema 1 and every rule
 `rules.comments.analyzers` (analyzer, parser and the SHA-256 of one parser file) adds `analyzer:<id>` to the
 `dune:rule-contracts` proof digest. A Core without the analyzer table rejects such an adapter; adapters that do not
 select analyzers keep their exact proofs. Availability (Node and a parser package exist), selection (the adapter) and
-authorization (an approved current proof) are separate, and only the Stop hook after approval, or an explicit
-`dune check --analyzers` on an approved adapter, ever starts one. A selected analyzer that cannot run is a blocking
-finding, never a pass. See [analyzers](analyzers.md).
+authorization (an approved current proof) are separate, and only three entries ever start one, each on an approved
+adapter snapshot: the Stop hook, `dune check --analyzers` and `dune policy syntax`. The proof binds the adapter bytes
+(with the pin), checker and guidance files and the contract numbers, not Core bytes or Node. A selected analyzer that
+cannot run is a blocking finding, never a pass (`inventory` still exits 0). The loader refuses every module but the
+one pinned parser file; that is not an operating-system sandbox. The analyzer contract stays 1: the pack is
+unreleased, so no earlier approval can depend on different behaviour. See [analyzers](analyzers.md).
 
 ## Trust boundary
 

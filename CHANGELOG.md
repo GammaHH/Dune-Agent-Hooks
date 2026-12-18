@@ -6,8 +6,13 @@
   `.js .cjs .mjs .jsx .ts .cts .mts .tsx` through `rules.comments.analyzers` (see [analyzers](docs/analyzers.md)).
   The Core still works without Node or any parser; adapters that do not opt in behave exactly as before.
 - Availability, selection and authorization are separate: the adapter pins the SHA-256 of one CommonJS `@babel/parser`
-  file, the approval proof binds it, and only the approved Stop hook or `dune check --analyzers` runs it. A missing,
-  changed, incompatible, failing, timed-out or invalid analyzer blocks; it is never a pass.
+  file, the approval proof binds it, and only the approved Stop hook, `dune check --analyzers` or `dune policy syntax`
+  runs it, each on one adapter snapshot whose bytes are re-verified before every analyzer starts. A missing, changed,
+  incompatible, failing, timed-out or invalid analyzer blocks, also for deletion-only changes; it is never a pass.
+- Review remediation: the parser file is the only module the analyzer loads (a loader restriction, not an OS sandbox);
+  each of the eight extensions has an explicit module format and `.mts`/`.cts` TypeScript rules; comment scans and
+  syntax comparison share one input limit; requests are limited by serialized size; stdout and stderr are read with
+  bounds; timeout and cancellation are defined for Windows and Linux. The analyzer contract stays 1 (unreleased pack).
 - Add `dune policy analyzers` (read-only availability and pin) and `dune policy syntax` (normalized syntax comparison,
   which is not behavioural equivalence). Read-only `check`, discovery and proposal review execute nothing.
 - Core bytes change; adapter schema 1, every rule contract and proposal schemas 1 and 2 are unchanged, so existing

@@ -185,8 +185,9 @@ shallow clone without the base reports a violation.
 language.** Changed files of known unchecked types pass with a `systemMessage`
 naming them. JavaScript and TypeScript comments can be checked with a real parser by opting in to the
 [`js-family` analyzer](analyzers.md) (`rules.comments.analyzers`): it runs only for an approved adapter that pins the
-exact CommonJS `@babel/parser` file, and a missing, changed or failing parser blocks instead of passing. Other
-languages still need a project `checker`.
+exact CommonJS `@babel/parser` file, and a missing, changed or failing parser blocks instead of passing. It starts only
+from the Stop hook, `dune check --analyzers` and `dune policy syntax`, each on one approved adapter snapshot, and the
+loader restriction it applies is not an operating-system sandbox. Other languages still need a project `checker`.
 
 `comments.onUnchecked` chooses what a changed file of such a language means: `"report"` (the default and the
 behaviour of every existing adapter) passes with the note above; `"block"` makes each such file a violation. It

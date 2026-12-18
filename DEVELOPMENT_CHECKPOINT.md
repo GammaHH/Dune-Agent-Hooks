@@ -929,3 +929,38 @@ tests raised KeyError instead of failing an assertion; the tests were hardened a
 
 Not claimed: CI for this head, independent review, native Skill invocation, interpretation quality, native hook
 lifecycle, deployment. TypeScript compiler API, Flow and JSX in .js are not supported. Node is not pinned.
+
+## Stage 6 independent review remediation (2026-12-18)
+
+Reviewed head a0d63978eee12d1180b1cc8120865485de810fa6 (verdict REQUEST_CHANGES). The full review report was not
+available in the PR or the local checkout; the six findings were taken from the remediation task statement.
+
+Dispositions: (1) adapter snapshot: one read of .dune-hook.json (core.adapter_snapshot) serves parsing, validation,
+proof, rules and pins for the Stop hook, check --analyzers and policy syntax, and the bytes are re-verified before every
+analyzer starts; a changed adapter starts nothing. (2) single-file parser: the parser buffer runs in a bare vm context whose
+require refuses every module during initialization and while parsing (also when the parser swallows the error); documented
+as a loader restriction, not an OS sandbox; the single-file pin contract is unchanged, so nothing was escalated. (3)
+deletion-only: analyzer failure is decided before the added-lines filter (normal, staged, parse-error, unavailable; a
+valid deletion passes). (4) extensions: .mjs/.mts module, .cjs commonjs, .cts and the rest unambiguous; .mts/.cts reserve
+angle-bracket assertions, .mts rejects export = and import = require, .cts rejects import.meta; all eight suffixes
+are covered. (5) limits: one file_limit for comments and syntax, serialized request size (10 MiB, batches by serialized
+bytes), bounded stdout/stderr, defined timeout and kill of the process Dune started on Windows and Linux; descendants are
+not tracked or isolated and no isolation is claimed. (6) docs: analyzers, cli, contracts, lifecycle and usage agree on
+the three entries, the proof contents, inventory exit 0 and the analyzers field in restore/rollback reasons.
+
+Analyzer contract: unchanged (analyzer:js-family 1, pack 1.0.0). The pack has never been merged or released, so no
+approval can rely on earlier behaviour, and the proof covers adapter bytes and contract numbers, not the analyzer script.
+
+Test adaptation, disclosed: test_contract.test_concurrent_source_change_is_incomplete patched core.adapter; the end-of-
+validation recheck now uses adapter_snapshot, so the same scenario (proof changes between the two reads must raise)
+patches adapter_snapshot. The assertion is unchanged.
+
+Evidence (local Windows, Python 3.12.10, Node 24.19.0): 462 permanent tests passed (432 retained, 30 new); 206/206
+mutation controls detected (178 retained with anchors updated for moved text, 28 new), sourceRestored=true,
+liveSettingsUnchanged=true. Run against the reviewed source a0d6397 the new analyzer tests give 36 failures and 5 errors,
+so they detect the defects. Control anchors changed text only; no control or assertion was weakened. Two new controls were
+first not detected because tests raised KeyError instead of failing an assertion; the tests were hardened and re-run.
+Core SHA-256: b14609835a2370abf41afb65d6ddcfdf90cf47727cb72a48a3506a5f01ca37b1.
+
+Not claimed: CI for this head until recorded on the PR, independent delta review, OS-level isolation, process-tree
+cleanup, native Skill invocation, deployment. No merge. Stage 7 / PR #17 and OB-SF worktrees untouched.

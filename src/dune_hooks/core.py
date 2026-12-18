@@ -19,9 +19,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tokenize
 import tomllib
+from typing import NamedTuple, Optional
 
 VERSION = '0.1.0'
 EVENTS = ('Stop', 'SubagentStop')
@@ -36,7 +38,8 @@ ANALYZER_PROTOCOL = 1
 ANALYZERS = {'js-family': {'contract': 1, 'version': '1.0.0', 'suffixes': JS_FAMILY,
                            'capabilities': ('comments', 'syntax'), 'parsers': ('@babel/parser',)}}
 ANALYZER_LIMITS = {'files': 100, 'bytes': 8 * 1024 * 1024, 'file': 2 * 1024 * 1024, 'seconds': 20,
-                   'budget': 30, 'output': 16 * 1024 * 1024, 'parser': 16 * 1024 * 1024}
+                   'budget': 30, 'output': 16 * 1024 * 1024, 'parser': 16 * 1024 * 1024,
+                   'request': 10 * 1024 * 1024, 'stderr': 64 * 1024, 'grace': 2}
 ADAPTER_SCHEMA = 1
 MODES = ('normal', 'inventory', 'staged')
 UNCHECKED_POLICIES = ('report', 'block')
@@ -698,13 +701,25 @@ JS_FAMILY_SCRIPT = r'''
 'use strict';
 const fs = require('fs');
 const crypto = require('crypto');
-const Module = require('module');
+const vm = require('vm');
 const VERSION = '1.0.0';
+const SOURCE_TYPES = {'.mjs': 'module', '.mts': 'module', '.cjs': 'commonjs'};
+let json = JSON;
 const DIRECTIVES = new Set(['use strict', 'use asm', 'use client', 'use server']);
 const IGNORED = new Set(['start', 'end', 'loc', 'extra', 'range', 'comments', 'leadingComments', 'trailingComments',
     'innerComments', 'tokens']);
 
 function failure(status, message) { return [3, {protocol: 1, status: status, message: message}]; }
+
+function refusingLoader() {
+    var log = [];
+    return {
+        require: function require(id) { log.push(String(id)); throw new Error('module loading is refused: ' + String(id)); },
+        refusals: function () { return log.join(', '); },
+        module: {exports: {}},
+        json: JSON
+    };
+}
 
 function analyze(parser, file, syntax) {
     const text = file.text;
@@ -719,15 +734,28 @@ function analyze(parser, file, syntax) {
         return low + 1;
     };
     const typed = /\.[cm]?tsx?$/i.test(file.name), jsx = /\.[jt]sx$/i.test(file.name);
+    const extension = (/\.[^./\\]+$/.exec(file.name) || [''])[0].toLowerCase();
+    const strictTyped = extension === '.mts' || extension === '.cts';
     let tree;
     try {
-        tree = parser.parse(text, {sourceType: 'unambiguous',
-            plugins: [].concat(typed ? ['typescript'] : [], jsx ? ['jsx'] : [])});
+        const options = {sourceType: SOURCE_TYPES[extension] || 'unambiguous',
+            plugins: [].concat(typed ? [strictTyped ? ['typescript', {disallowAmbiguousJSXLike: true}] : 'typescript'] : [],
+                               jsx ? ['jsx'] : [])};
+        tree = parser.parse(text, json.parse(JSON.stringify(options)));
     } catch (error) {
         return {id: file.id, status: 'parse-error',
             message: String((error && error.message) || error).split('\n')[0].slice(0, 300)};
     }
     const ranges = [], preserved = [];
+    let misuse = null;
+    const formatMisuse = node => {
+        if (extension === '.mts' && (node.type === 'TSExportAssignment' || (node.type === 'TSImportEqualsDeclaration' &&
+            node.moduleReference && node.moduleReference.type === 'TSExternalModuleReference')))
+            return 'CommonJS-only TypeScript syntax is not valid in a .mts file';
+        if (extension === '.cts' && node.type === 'MetaProperty' && node.meta && node.meta.name === 'import')
+            return 'import.meta is not valid in a .cts file';
+        return null;
+    };
     const comment = (start, end) => {
         const value = text.slice(start, end);
         if (start === 0 && value.startsWith('#!')) return;
@@ -740,6 +768,7 @@ function analyze(parser, file, syntax) {
     for (const value of tree.comments || []) comment(value.start, value.end);
     const visit = node => {
         if (!node || typeof node !== 'object') return;
+        misuse = misuse || formatMisuse(node);
         if (node.type === 'ExpressionStatement' && node.expression && node.expression.type === 'StringLiteral')
             ranges.push({start: node.start, end: node.end, kind: 'statement'});
         if (node.type === 'Directive' && !DIRECTIVES.has(node.value.value))
@@ -755,6 +784,7 @@ function analyze(parser, file, syntax) {
         }
     };
     visit(tree.program);
+    if (misuse) return {id: file.id, status: 'parse-error', message: misuse};
     let hash = null;
     if (syntax) {
         const discarded = new Set(ranges.filter(value => value.kind !== 'comment').map(value => value.start + ':' + value.end));
@@ -785,19 +815,28 @@ function main() {
     catch (error) { return failure('unavailable', 'the parser file cannot be read'); }
     if (crypto.createHash('sha256').update(bytes).digest('hex') !== request.parser.sha256)
         return failure('unavailable', 'the parser file changed after its pin was checked');
+    const context = vm.createContext(Object.create(null));
+    const guarded = vm.runInContext('(' + refusingLoader.toString() + ')()', context);
+    json = guarded.json;
     let parser;
     try {
-        const loaded = new Module(request.parser.file, null);
-        loaded.filename = request.parser.file;
-        loaded.paths = [];
-        loaded._compile(bytes.toString('utf8'), request.parser.file);
-        parser = loaded.exports;
-    } catch (error) { return failure('incompatible', 'the parser file cannot be loaded as one CommonJS file'); }
+        const factory = vm.runInContext('(function (module, exports, require, __filename, __dirname) {' + bytes.toString('utf8') + '\n})',
+            context, {filename: request.parser.file});
+        factory.call(guarded.module.exports, guarded.module, guarded.module.exports, guarded.require, request.parser.file, '');
+        parser = guarded.module.exports;
+    } catch (error) {
+        return failure('incompatible', guarded.refusals()
+            ? 'the parser file tried to load other modules (' + guarded.refusals() + '); only the one pinned file may load'
+            : 'the parser file cannot be loaded as one CommonJS file');
+    }
+    if (guarded.refusals()) return failure('incompatible', 'the parser file tried to load other modules (' + guarded.refusals() + '); only the one pinned file may load');
     if (!parser || typeof parser.parse !== 'function') return failure('incompatible', 'the parser exports no parse function');
     const syntax = request.capability === 'syntax';
+    const results = request.files.map(file => analyze(parser, file, syntax));
+    if (guarded.refusals()) return failure('incompatible', 'the parser file tried to load other modules (' + guarded.refusals() + ') while parsing; only the one pinned file may load');
     return [0, {protocol: 1, analyzer: {id: 'js-family', version: VERSION,
         parser: {name: request.parser.name, version: request.parser.version, sha256: request.parser.sha256}},
-        results: request.files.map(file => analyze(parser, file, syntax))}];
+        results: results}];
 }
 
 const outcome = main();
@@ -932,16 +971,91 @@ def validate_analysis(response, name, parser, sent):
     return found
 
 
-def run_analyzer(root, name, pins, capability, files, deadline):
+def wire_size(text):
+    """Bytes one string occupies in the ASCII JSON request (escapes included), not its UTF-8 length."""
+    return len(json.dumps(text))
+
+
+class Exchange(NamedTuple):
+    status: str
+    returncode: Optional[int]
+    stdout: bytes
+    stderr: bytes
+
+
+def exchange(command, request, workdir, environment, timeout):
+    """Run one analyzer process under bounded I/O and an explicit wall-clock limit.
+
+    stdout is read up to the output limit plus one byte; more kills the process (status `overflow`). stderr keeps
+    at most the stderr limit and discards the rest. On timeout or overflow Dune terminates the process it started
+    (TerminateProcess on Windows, SIGKILL elsewhere). Descendants it did not start are neither tracked nor stopped;
+    reader threads are daemons and are abandoned after the grace period if a descendant still holds a pipe.
+    """
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               cwd=workdir, env=environment)
+    overflow = threading.Event()
+    captured = {'out': bytearray(), 'err': bytearray()}
+
+    def pump(stream, sink, limit, stops):
+        try:
+            while True:
+                chunk = stream.read1(65536)
+                if not chunk:
+                    return
+                if len(sink) <= limit:
+                    sink += chunk[:limit + 1 - len(sink)]
+                if stops and len(sink) > limit:
+                    overflow.set()
+                    process.kill()
+                    return
+        except (OSError, ValueError):
+            return
+
+    def feed():
+        try:
+            process.stdin.write(request)
+            process.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+    threads = [threading.Thread(target=pump, args=(process.stdout, captured['out'], ANALYZER_LIMITS['output'], True), daemon=True),
+               threading.Thread(target=pump, args=(process.stderr, captured['err'], ANALYZER_LIMITS['stderr'], False), daemon=True),
+               threading.Thread(target=feed, daemon=True)]
+    for thread in threads:
+        thread.start()
+    status = 'exited'
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        status = 'timeout'
+        process.kill()
+        process.wait()
+    if overflow.is_set():
+        status = 'overflow'
+    for thread in threads:
+        thread.join(ANALYZER_LIMITS['grace'])
+    for stream, thread in zip((process.stdout, process.stderr, process.stdin), threads):
+        if not thread.is_alive():
+            try:
+                stream.close()
+            except OSError:
+                pass
+    return Exchange(status, process.returncode, bytes(captured['out']), bytes(captured['err']))
+
+
+def run_analyzer(root, name, pins, capability, files, deadline, guard=None):
     """One protocol exchange. Always returns a status; only 'ok' carries results.
 
     files: [(id, display name, normalized text)]. Exit 0 = response on stdout, exit 3 = the analyzer reports itself
     unavailable or incompatible (JSON), anything else = failed. A timeout and unreadable output are their own statuses.
+    `guard`, when given, runs once before anything is prepared or started and raises if the approved snapshot is stale.
     """
     left = deadline - time.monotonic()
     if left <= 0:
         return {'status': 'timeout', 'message': 'the analysis time budget is exhausted'}
-    with tempfile.TemporaryDirectory(prefix='dune-analyzer-') as workdir:
+    if guard is not None:
+        guard()
+    with tempfile.TemporaryDirectory(prefix='dune-analyzer-', ignore_cleanup_errors=True) as workdir:
         try:
             command, parser = analyzer_command(root, name, pins, workdir)
         except AnalyzerProblem as problem:
@@ -949,16 +1063,18 @@ def run_analyzer(root, name, pins, capability, files, deadline):
         except OSError as error:
             return {'status': 'unavailable', 'message': f'the analyzer cannot be prepared ({error})'}
         request = json.dumps({'protocol': ANALYZER_PROTOCOL, 'analyzer': name, 'capability': capability,
-                              'parser': parser, 'files': [{'id': i, 'name': n, 'text': t} for i, n, t in files]})
+                              'parser': parser, 'files': [{'id': i, 'name': n, 'text': t} for i, n, t in files]}).encode('ascii')
+        if len(request) > ANALYZER_LIMITS['request']:
+            return {'status': 'limit', 'message': f'the serialized request is {len(request)} bytes, over the '
+                                                  f'{ANALYZER_LIMITS["request"]} byte analyzer limit'}
         environment = {k: v for k, v in os.environ.items() if not k.upper().startswith('NODE_')}
         try:
-            result = subprocess.run(command, input=request.encode('ascii'), capture_output=True, cwd=workdir,
-                                    env=environment, timeout=max(1, min(ANALYZER_LIMITS['seconds'], left)))
-        except subprocess.TimeoutExpired:
-            return {'status': 'timeout', 'message': f'the analyzer did not finish within {ANALYZER_LIMITS["seconds"]}s'}
+            result = exchange(command, request, workdir, environment, max(1, min(ANALYZER_LIMITS['seconds'], left)))
         except OSError as error:
             return {'status': 'unavailable', 'message': f'the analyzer cannot start ({error})'}
-    if len(result.stdout) > ANALYZER_LIMITS['output']:
+    if result.status == 'timeout':
+        return {'status': 'timeout', 'message': f'the analyzer did not finish within {ANALYZER_LIMITS["seconds"]}s'}
+    if result.status == 'overflow' or len(result.stdout) > ANALYZER_LIMITS['output']:
         return {'status': 'invalid-output', 'message': 'the analyzer output exceeds the limit'}
     problem = (result.stderr.decode('utf-8', 'replace').strip().splitlines() or [''])[0][:300]
     try:
@@ -984,6 +1100,13 @@ def run_analyzer(root, name, pins, capability, files, deadline):
             'results': results}
 
 
+def file_limit(data):
+    """The one per-file size rule shared by comment scans and syntax comparison; None when the file may be sent."""
+    if len(data) > ANALYZER_LIMITS['file']:
+        return 'the file is larger than the analyzer limit'
+    return None
+
+
 class AnalyzerRun:
     """Batched exchanges for one scan. Selection is the adapter's, authorization is the caller's.
 
@@ -997,8 +1120,8 @@ class AnalyzerRun:
              'invalid-output': 'the analyzer violated protocol 1; Dune will not treat the files as checked',
              'limit': 'split the change or inspect the file with a project checker'}
 
-    def __init__(self, root, pins, active):
-        self.root, self.pins, self.active = root, pins, active
+    def __init__(self, root, pins, active, guard=None):
+        self.root, self.pins, self.active, self.guard = root, pins, active, guard
         self.suffixes = {s for name in pins for s in ANALYZERS[name]['suffixes']}
         self.deadline = time.monotonic() + ANALYZER_LIMITS['budget']
         self.outcomes, self.state = {}, {name: {'status': 'not-run', 'message': 'selected; execution was not authorized '
@@ -1028,20 +1151,21 @@ class AnalyzerRun:
             except UnicodeDecodeError:
                 self.outcomes[key] = {'status': 'parse-error', 'message': 'the file is not valid UTF-8'}
                 continue
-            if len(data) > ANALYZER_LIMITS['file']:
-                self.outcomes[key] = {'status': 'limit', 'message': 'the file is larger than the analyzer limit'}
+            if file_limit(data):
+                self.outcomes[key] = {'status': 'limit', 'message': file_limit(data)}
                 continue
-            if current and (len(current) >= ANALYZER_LIMITS['files'] or size + len(data) > ANALYZER_LIMITS['bytes']):
+            weight = wire_size(text)
+            if current and (len(current) >= ANALYZER_LIMITS['files'] or size + weight > ANALYZER_LIMITS['bytes']):
                 batches.append(current)
                 current, size = [], 0
             current.append((key, name, text))
-            size += len(data)
+            size += weight
         if current:
             batches.append(current)
         for batch in batches:
             files = [(str(index), name, text) for index, (_, name, text) in enumerate(batch)]
             for analyzer in self.pins:
-                result = run_analyzer(self.root, analyzer, self.pins, 'comments', files, self.deadline)
+                result = run_analyzer(self.root, analyzer, self.pins, 'comments', files, self.deadline, self.guard)
                 state = self.state[analyzer]
                 if result['status'] != 'ok':
                     state.update(status=result['status'], message=result['message'])
@@ -1074,7 +1198,7 @@ class AnalyzerRun:
         return {name: dict(state) for name, state in self.state.items()}
 
 
-def syntax_compare(root, pins, name, before, after):
+def syntax_compare(root, pins, name, before, after, guard=None):
     """Normalized syntax comparison of two versions of one file through the pinned analyzer.
 
     Equal means only that the parser produced the same tree once positions, comments and string statements are
@@ -1084,15 +1208,17 @@ def syntax_compare(root, pins, name, before, after):
     analyzer = next((n for n in pins if suffix in ANALYZERS[n]['suffixes'] and 'syntax' in ANALYZERS[n]['capabilities']), None)
     if analyzer is None:
         raise ValueError('No selected analyzer handles ' + suffix)
-    run = AnalyzerRun(root, pins, True)
+    run = AnalyzerRun(root, pins, True, guard)
     texts = []
     for data in (before, after):
         try:
             texts.append(run.prepare_text(data))
         except UnicodeDecodeError:
             return {'status': 'parse-error', 'message': 'the file is not valid UTF-8', 'analyzer': analyzer}
+        if file_limit(data):
+            return {'status': 'limit', 'message': file_limit(data), 'analyzer': analyzer}
     files = [(str(i), name, t) for i, t in enumerate(texts)]
-    result = run_analyzer(root, analyzer, pins, 'syntax', files, time.monotonic() + ANALYZER_LIMITS['budget'])
+    result = run_analyzer(root, analyzer, pins, 'syntax', files, time.monotonic() + ANALYZER_LIMITS['budget'], guard)
     if result['status'] != 'ok':
         return {'status': result['status'], 'message': result['message'], 'analyzer': analyzer}
     items = [result['results'][i] for i, _, _ in files]
@@ -1105,8 +1231,8 @@ def syntax_compare(root, pins, name, before, after):
             'beforeSyntaxSha256': items[0]['syntaxHash'], 'afterSyntaxSha256': items[1]['syntaxHash']}
 
 
-def scan_comments(root, rule, mode='normal', analysis=None, run_analyzers=False):
-    return scan_source(root, rule, mode, 'comments', analysis=analysis, run_analyzers=run_analyzers)
+def scan_comments(root, rule, mode='normal', analysis=None, run_analyzers=False, guard=None):
+    return scan_source(root, rule, mode, 'comments', analysis=analysis, run_analyzers=run_analyzers, guard=guard)
 
 
 def scan_restricted_apis(root, rule, mode='normal', advisories=None):
@@ -1130,7 +1256,7 @@ def scan_python_rule(root, rule, rule_name, mode='normal', advisories=None):
     return scan_source(root, rule, mode, rule_name, advisories)[0]
 
 
-def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run_analyzers=False):
+def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run_analyzers=False, guard=None):
     """Shared Git snapshots for the two built-in source checks.
 
     normal    working tree and HEAD against the approved base
@@ -1181,7 +1307,7 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
 
     run = None
     if rule_name == 'comments' and rule.get('analyzers'):
-        run = AnalyzerRun(root, rule['analyzers'], run_analyzers)
+        run = AnalyzerRun(root, rule['analyzers'], run_analyzers, guard)
         pending = []
         for name in sorted(names) if run.active else ():
             if not run.selects(Path(name).suffix.lower()) or not matches(name, include) or matches(name, exclude):
@@ -1276,22 +1402,22 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
                 continue
             if mode != 'inventory':
                 lines = added_lines(previous, data) if name in original else None
-                if lines == set():
-                    continue
             result = None
             if suffix in UNCHECKED:
                 result = run.outcome(name, data) if run is not None and run.selects(suffix) else {'status': 'not-run'}
-                if result['status'] == 'not-run':
-                    if not reported_unchecked:
-                        unchecked.append(name)
-                        reported_unchecked = True
-                    continue
-                if result['status'] != 'ok':
+                if result['status'] not in ('not-run', 'ok'):
                     prefix = ('cannot parse' if result['status'] == 'parse-error'
                               else f'analyzer js-family {result["status"]}: ')
                     note(name, (f'{prefix}{where} ({result["message"]})' if result['status'] == 'parse-error'
                                 else f'{prefix}{result["message"]}{where}'), fix=result['fix'])
                     continue
+            if lines == set():
+                continue
+            if result is not None and result['status'] == 'not-run':
+                if not reported_unchecked:
+                    unchecked.append(name)
+                    reported_unchecked = True
+                continue
             try:
                 comments = result['comments'] if result else comment_lines(name, data)
             except (SyntaxError, ValueError, tokenize.TokenError) as error:
@@ -1312,12 +1438,12 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
     return found, unchecked
 
 
-def check_comments(root, rule, mode='normal', run_analyzers=False):
+def check_comments(root, rule, mode='normal', run_analyzers=False, guard=None):
     """Compare HEAD and the working tree with the approved base; commits never move it.
 
     Blob bytes are compared directly, so index flags, replace refs and diff attributes do not matter.
     """
-    found, unchecked = scan_comments(root, rule, mode, run_analyzers=run_analyzers)
+    found, unchecked = scan_comments(root, rule, mode, run_analyzers=run_analyzers, guard=guard)
     return [render(item) for item in found], unchecked
 
 
@@ -1400,8 +1526,9 @@ def check_evidence(root, entries):
     return [render(item) for item in evidence_violations(root, entries)]
 
 
-def check_rules(root, rules, home, agent, advisories=None, run_analyzers=False):
-    found, unchecked = check_comments(root, rules['comments'], run_analyzers=run_analyzers) if 'comments' in rules else ([], [])
+def check_rules(root, rules, home, agent, advisories=None, run_analyzers=False, guard=None):
+    found, unchecked = (check_comments(root, rules['comments'], run_analyzers=run_analyzers, guard=guard)
+                        if 'comments' in rules else ([], []))
     if 'restrictedApis' in rules:
         found += [render(item) for item in scan_restricted_apis(root, rules['restrictedApis'], advisories=advisories)]
     for name in ('exceptionHandlers', 'restrictedDelays'):
@@ -1552,9 +1679,24 @@ def plan_guidance(path, desired, record):
     return before, result.encode('utf-8'), entry
 
 
-def adapter(root):
+class AdapterSnapshot(NamedTuple):
+    """One read of the adapter bytes: parsing, validation, proof and the rules that execute all come from `raw`."""
+    checker: Optional[Path]
+    timeout: int
+    guidance: list
+    proof: dict
+    config: dict
+    raw: bytes
+
+    @property
+    def rules(self):
+        return self.config.get('rules', {})
+
+
+def adapter_snapshot(root):
     config_path = project_file(root, '.dune-hook.json')
-    config = read_json(config_path)
+    raw = config_path.read_bytes()
+    config = strict_json(raw.decode('utf-8-sig'))
     if not isinstance(config, dict) or type(config.get('schemaVersion')) is not int or config['schemaVersion'] != ADAPTER_SCHEMA:
         raise ValueError('Unsupported Dune project adapter schema')
     if set(config) - {'schemaVersion', 'checker', 'timeout', 'guidance', 'rules'}:
@@ -1569,14 +1711,31 @@ def adapter(root):
     if not isinstance(names, list) or any(not isinstance(n, str) for n in names) or len(names) != len(set(names)):
         raise ValueError('Guidance must be a list of unique filenames')
     guidance = [project_file(root, name) for name in names]
-    proof = {str(path.relative_to(root)): digest(path.read_bytes())
+    proof = {str(path.relative_to(root)): digest(raw if path == config_path else path.read_bytes())
              for path in [config_path, checker, *guidance] if path is not None}
     advanced = {name: RULES[name]['contract'] for name in config.get('rules', {}) if RULES[name]['contract'] > 1}
     advanced.update({'analyzer:' + name: ANALYZERS[name]['contract']
                      for name in config.get('rules', {}).get('comments', {}).get('analyzers', {})})
     if advanced:
         proof['dune:rule-contracts'] = digest(encode(advanced))
-    return checker, timeout, guidance, proof
+    return AdapterSnapshot(checker, timeout, guidance, proof, config, raw)
+
+
+def adapter(root):
+    snapshot = adapter_snapshot(root)
+    return snapshot.checker, snapshot.timeout, snapshot.guidance, snapshot.proof
+
+
+def snapshot_guard(root, snapshot):
+    """Called immediately before each analyzer starts: the adapter on disk must still be the bytes that were approved."""
+    def guard():
+        try:
+            current = project_file(root, '.dune-hook.json').read_bytes()
+        except (OSError, ValueError):
+            current = None
+        if current != snapshot.raw:
+            raise ValueError('Project adapter changed after its snapshot was approved; no analyzer was started')
+    return guard
 
 
 def approval_key(root, agent):
@@ -1702,16 +1861,18 @@ def dispatch(payload, home, agent='codex', codex_home=None):
             return incomplete('Dune adapter .dune-hook.json is missing from a governed project. Restore it; '
                               'only the user may end governance (release).')
         return {}
-    checker, timeout, guidance, proof = adapter(root)
+    snapshot = adapter_snapshot(root)
+    checker, timeout, guidance, proof = snapshot.checker, snapshot.timeout, snapshot.guidance, snapshot.proof
     if agent == 'codex' and not trusted(root, codex_home or home):
         return incomplete('Dune project adapter requires normal Codex project trust review.')
     if not approved(home, root, agent, proof):
         return incomplete('Dune project execution requires explicit adapter approval for ' + agent + '.')
     # Global ownership is unconditional: declarations prove neither trust nor execution.
-    rules = read_json(config_path).get('rules')
+    rules = snapshot.config.get('rules')
     advisories = []
     # The adapter proof, which pins any analyzer parser, was approved above: selected analyzers may run now.
-    violations, unchecked = check_rules(root, rules, home, agent, advisories, True) if rules else ([], [])
+    violations, unchecked = (check_rules(root, rules, home, agent, advisories, True, snapshot_guard(root, snapshot))
+                             if rules else ([], []))
     response = {}
     if checker is not None:
         result = subprocess.run([sys.executable, '-X', 'utf8', str(checker), '--agent', agent],
@@ -1730,7 +1891,7 @@ def dispatch(payload, home, agent='codex', codex_home=None):
     if advisories:
         notes = [f'Dune advisory ({len(advisories)}):', *(render(item) for item in advisories[:5])]
         response['systemMessage'] = '\n'.join(filter(None, [response.get('systemMessage'), *notes]))
-    if adapter(root)[3] != proof:
+    if adapter_snapshot(root).proof != proof:
         raise ValueError('Project adapter/checker changed during validation')
     if response.get('decision') == 'block':
         if guidance:
