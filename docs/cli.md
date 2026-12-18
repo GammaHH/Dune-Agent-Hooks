@@ -83,7 +83,13 @@ installed Core. Review also accepts proposal schema 2 with `disable`, `restore` 
 The `comments`, `restrictedApis`, `exceptionHandlers` and `restrictedDelays` rules support these scopes.
 `check` reads the adapter as data and Git objects. It never runs the
 custom `checker`, evidence commands or any other project program, needs no approval, and writes nothing (not
-even the Dune home). It exits 1 on violations in `normal` and `staged`, and always 0 for `inventory`.
+even the Dune home). It exits 1 on violations in `normal` and `staged`. `inventory` never gates because of findings:
+it exits 0 when the check completed normally, however many occurrences or unparsable files it lists. If a selected
+analyzer that `--analyzers` was authorized to run did not finish, the analysis did not complete: the report is still
+printed (with `analysisIncomplete`), stderr says `the analysis did not complete`, and the exit code is 1 like every other
+CLI error. A selected but unauthorized analyzer (`not-run`, files listed as unchecked) and an adapter without
+analyzers still exit 0. An operational error (an invalid adapter, `--analyzers` without an approved proof, an
+unreadable repository) is not a completed check: it exits 1 with an error and is not an inventory result.
 
 | Scope | Reads | Counts |
 | --- | --- | --- |
@@ -104,7 +110,11 @@ that must be approved: the Stop hook, `dune check --analyzers` and `dune policy 
 refuses unless the current adapter is already approved for an agent (exit 1, nothing executed), and so does
 `dune policy syntax`; if the adapter changes after the snapshot is read, no analyzer starts and the command exits 1.
 Reports then carry `rules.comments.analyzers` (status, parser name/version/sha256, file count) and `executed` names
-the pinned analyzer. In `inventory` the exit code stays 0 even when an analyzer failed.
+the pinned analyzer. In `inventory`, findings never change the exit code, but an authorized analyzer that did not
+finish exits 1 and keeps the partial report (see above). The JavaScript-family pack is at analyzer contract 2: an approval recorded
+against the unreleased contract 1 reads `stale: rule contract changed` until the adapter is approved again. Files that
+need no analysis (unchanged, out of scope, or covered by the rename exemption) are never sent to the analyzer, and an
+analyzer failure is never hidden by a rename or the baseline.
 
 `dune policy analyzers --project <root>` is a read-only availability report: the catalog, whether `node` is on `PATH`,
 the installed parser's version, file and SHA-256 (the value a pin needs), whether each selected pin matches, and the
@@ -284,9 +294,11 @@ Rules that are not ready are never written, so they are never reported as active
 
 `dune approve` prints the full adapter/checker/guidance hashes, the rule contracts, the rules,
 each pinned file and its hash, the evidence commands and the current approval status. After the
-confirmation the Core recomputes the complete proof and refuses (`changed after the review`) unless
-it equals the previewed proof, so an edit to the adapter, checker or any guidance file during the
-prompt cannot be approved unseen. Approval needs an
+confirmation the Core reads the files again and refuses (`changed after the review; nothing approved`) unless
+every byte equals the previewed approval snapshot, so an edit to the adapter, checker or any guidance file during the
+prompt cannot be approved unseen. The review text, the analyzer pins and contracts it shows, the semantic validation
+and the stored proof all come from that one snapshot, and the proof stored is the one the human confirmed. A refusal
+runs no project code and leaves the approval store untouched. Approval needs an
 interactive terminal and the typed word `approve`; there is no `--yes`, so an unattended
 caller cannot approve. Install, update and init never approve. Native Codex/Claude trust
 is separate and never granted by Dune.

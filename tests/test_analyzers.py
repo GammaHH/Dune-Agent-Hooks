@@ -203,7 +203,7 @@ class Selection(Analyzers):
         self.adapter_with()
         selected = core.adapter(self.repo)[3]
         self.assertEqual(plain['dune:rule-contracts'], core.digest(core.encode({'comments': 2})))
-        self.assertEqual(selected['dune:rule-contracts'], core.digest(core.encode({'comments': 2, 'analyzer:js-family': 1})))
+        self.assertEqual(selected['dune:rule-contracts'], core.digest(core.encode({'comments': 2, 'analyzer:js-family': 2})))
         self.assertNotEqual(plain['.dune-hook.json'], selected['.dune-hook.json'])
         self.adapter_with({'js-family': {'parser': '@babel/parser', 'sha256': '1' * 64}})
         self.assertNotEqual(core.adapter(self.repo)[3]['.dune-hook.json'], selected['.dune-hook.json'])
@@ -218,7 +218,7 @@ class Selection(Analyzers):
                           'sha256': 1, 'evidence': 1})
         pack = catalog['analyzers']['js-family']
         self.assertEqual((pack['contract'], pack['version'], pack['protocol'], pack['parsers']),
-                         (1, '1.0.0', 1, ['@babel/parser']))
+                         (2, '1.0.0', 1, ['@babel/parser']))
         self.assertEqual(pack['suffixes'], ['.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx'])
         self.assertTrue(pack['executesProjectCode'] and pack['optIn'])
         self.assertIs(catalog['rules']['comments']['executesProjectCode'], False)
@@ -610,7 +610,7 @@ class Authorization(Analyzers):
         self.assertEqual(report['selected']['js-family']['pinMatchesInstalledFile'], False)
         self.assertFalse(report['parsers']['js-family:@babel/parser']['available'])
         self.assertEqual(report['node']['available'], shutil.which('node') is not None)
-        self.assertEqual(report['analyzers']['js-family']['contract'], 1)
+        self.assertEqual(report['analyzers']['js-family']['contract'], 2)
         self.assertEqual({p: p.read_bytes() for p in self.repo.rglob('*') if p.is_file() and '.git' not in p.parts}, before)
         self.assertEqual(self.calls, [])
 
@@ -874,7 +874,7 @@ class Compatibility(Analyzers):
     def test_installed_core_analyzer_contracts_are_parsed_statically(self):
         self.assertEqual(lifecycle.parse_analyzers(self.CORE_TEXT.encode()), {'js-family': 1})
         self.assertEqual(lifecycle.parse_analyzers(b'ADAPTER_SCHEMA = 1\n'), {})
-        self.assertEqual(lifecycle.parse_analyzers(core.Path(core.__file__).read_bytes()), {'js-family': 1})
+        self.assertEqual(lifecycle.parse_analyzers(core.Path(core.__file__).read_bytes()), {'js-family': 2})
         for text in ("ANALYZERS = dict()\n", "ANALYZERS = {'x': 1}\n", "ANALYZERS = {'x': {'contract': '1'}}\n",
                      "ANALYZERS = {'x': {'contract': 1.5}}\n", "ANALYZERS = {'x': {}}\n"):
             with self.subTest(text=text), self.assertRaises(ValueError):
@@ -888,10 +888,10 @@ class Compatibility(Analyzers):
         policy = CORE.read_json(self.repo / '.dune-hook.json')
         proof = core.adapter(self.repo)[3]
         recorded = dict(proof)
-        self.assertEqual(lifecycle.predicted(self.info({'js-family': 1}), policy, proof, recorded), 'current')
-        self.assertEqual(lifecycle.predicted(self.info({'js-family': 1}), policy, proof, None), 'missing')
-        self.assertEqual(lifecycle.predicted(self.info({'js-family': 1}), policy, proof, {**recorded, 'x': 'y'}), 'stale')
-        self.assertEqual(lifecycle.predicted(self.info({'js-family': 2}), policy, proof, recorded), 'stale')
+        self.assertEqual(lifecycle.predicted(self.info({'js-family': 2}), policy, proof, recorded), 'current')
+        self.assertEqual(lifecycle.predicted(self.info({'js-family': 2}), policy, proof, None), 'missing')
+        self.assertEqual(lifecycle.predicted(self.info({'js-family': 2}), policy, proof, {**recorded, 'x': 'y'}), 'stale')
+        self.assertEqual(lifecycle.predicted(self.info({'js-family': 1}), policy, proof, recorded), 'stale')
         for analyzers in ({}, None):
             self.assertEqual(lifecycle.predicted(self.info(analyzers), policy, proof, recorded),
                              'incompatible: installed Core does not support analyzers js-family')
@@ -927,7 +927,7 @@ class Compatibility(Analyzers):
         CORE.save(self.home / 'installation.json', state)
         code, out, err = self.dune('policy', 'compat', '--project', self.repo)
         item = json.loads(out)['installedCores'][0]
-        self.assertEqual((code, item['integrity'], item['analyzers']), (0, 'verified', {'js-family': 1}))
+        self.assertEqual((code, item['integrity'], item['analyzers']), (0, 'verified', {'js-family': 2}))
         self.assertEqual(item['predictedApproval'], 'missing')
 
 
@@ -1066,7 +1066,10 @@ class RealParser(Analyzers):
         typed = {'a.ts', 'a.cts', 'a.mts', 'a.tsx'}
         cases = [
             ('return 1;', {'a.cjs'}),
-            ('await 1;', everything - {'a.cjs'}),
+            ('await 1;', everything - {'a.cjs', 'a.cts'}),
+            ('async function f() { await 1; }', everything),
+            ('const f = async () => { for await (const x of y) { x; } };', everything),
+            ('for await (const x of y) { x; }', everything - {'a.cjs', 'a.cts'}),
             ('var await = 1;', everything - {'a.mjs', 'a.mts'}),
             ('with (a) { b; }', everything - {'a.mjs', 'a.mts'}),
             ('import a from "x";', everything - {'a.cjs'}),

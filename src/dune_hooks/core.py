@@ -35,7 +35,7 @@ UNCHECKED = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx', '.ps1
              '.cpp', '.hpp', '.cs', '.rs', '.rb', '.sh', '.kt', '.swift', '.php', '.lua', '.sql', '.bat', '.cmd')
 JS_FAMILY = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx')
 ANALYZER_PROTOCOL = 1
-ANALYZERS = {'js-family': {'contract': 1, 'version': '1.0.0', 'suffixes': JS_FAMILY,
+ANALYZERS = {'js-family': {'contract': 2, 'version': '1.0.0', 'suffixes': JS_FAMILY,
                            'capabilities': ('comments', 'syntax'), 'parsers': ('@babel/parser',)}}
 ANALYZER_LIMITS = {'files': 100, 'bytes': 8 * 1024 * 1024, 'file': 2 * 1024 * 1024, 'seconds': 20,
                    'budget': 30, 'output': 16 * 1024 * 1024, 'parser': 16 * 1024 * 1024,
@@ -708,6 +708,8 @@ let json = JSON;
 const DIRECTIVES = new Set(['use strict', 'use asm', 'use client', 'use server']);
 const IGNORED = new Set(['start', 'end', 'loc', 'extra', 'range', 'comments', 'leadingComments', 'trailingComments',
     'innerComments', 'tokens']);
+const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'ObjectMethod',
+    'ClassMethod', 'ClassPrivateMethod']);
 
 function failure(status, message) { return [3, {protocol: 1, status: status, message: message}]; }
 
@@ -748,12 +750,14 @@ function analyze(parser, file, syntax) {
     }
     const ranges = [], preserved = [];
     let misuse = null;
-    const formatMisuse = node => {
+    const formatMisuse = (node, insideFunction) => {
         if (extension === '.mts' && (node.type === 'TSExportAssignment' || (node.type === 'TSImportEqualsDeclaration' &&
             node.moduleReference && node.moduleReference.type === 'TSExternalModuleReference')))
             return 'CommonJS-only TypeScript syntax is not valid in a .mts file';
         if (extension === '.cts' && node.type === 'MetaProperty' && node.meta && node.meta.name === 'import')
             return 'import.meta is not valid in a .cts file';
+        if (extension === '.cts' && !insideFunction && (node.type === 'AwaitExpression' || (node.type === 'ForOfStatement' && node.await)))
+            return 'top-level await is not valid in a .cts file';
         return null;
     };
     const comment = (start, end) => {
@@ -766,9 +770,10 @@ function analyze(parser, file, syntax) {
         else ranges.push({start: start, end: end, kind: 'comment'});
     };
     for (const value of tree.comments || []) comment(value.start, value.end);
-    const visit = node => {
+    const visit = (node, insideFunction) => {
         if (!node || typeof node !== 'object') return;
-        misuse = misuse || formatMisuse(node);
+        misuse = misuse || formatMisuse(node, insideFunction);
+        insideFunction = insideFunction || FUNCTIONS.has(node.type);
         if (node.type === 'ExpressionStatement' && node.expression && node.expression.type === 'StringLiteral')
             ranges.push({start: node.start, end: node.end, kind: 'statement'});
         if (node.type === 'Directive' && !DIRECTIVES.has(node.value.value))
@@ -780,10 +785,10 @@ function analyze(parser, file, syntax) {
         for (const key of Object.keys(node)) {
             if (IGNORED.has(key)) continue;
             const value = node[key];
-            if (Array.isArray(value)) value.forEach(visit); else if (value && typeof value === 'object') visit(value);
+            if (Array.isArray(value)) value.forEach(item => visit(item, insideFunction)); else if (value && typeof value === 'object') visit(value, insideFunction);
         }
     };
-    visit(tree.program);
+    visit(tree.program, false);
     if (misuse) return {id: file.id, status: 'parse-error', message: misuse};
     let hash = null;
     if (syntax) {
@@ -1024,22 +1029,40 @@ def exchange(command, request, workdir, environment, timeout):
     for thread in threads:
         thread.start()
     status = 'exited'
+
+    def release():
+        """Join the readers under one grace deadline for all of them, then close the pipes no reader still holds."""
+        deadline = time.monotonic() + ANALYZER_LIMITS['grace']
+        for thread in threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        for stream, thread in zip((process.stdout, process.stderr, process.stdin), threads):
+            if not thread.is_alive():
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
     try:
-        process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        status = 'timeout'
-        process.kill()
-        process.wait()
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            status = 'timeout'
+            process.kill()
+            process.wait()
+    except BaseException:
+        # KeyboardInterrupt and every other abort: stop and reap the process Dune started, release its pipes, and let
+        # the original exception continue unchanged. A failure while cleaning up must not replace it.
+        try:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=ANALYZER_LIMITS['grace'])
+            release()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        raise
     if overflow.is_set():
         status = 'overflow'
-    for thread in threads:
-        thread.join(ANALYZER_LIMITS['grace'])
-    for stream, thread in zip((process.stdout, process.stderr, process.stdin), threads):
-        if not thread.is_alive():
-            try:
-                stream.close()
-            except OSError:
-                pass
+    release()
     return Exchange(status, process.returncode, bytes(captured['out']), bytes(captured['err']))
 
 
@@ -1124,8 +1147,10 @@ class AnalyzerRun:
         self.root, self.pins, self.active, self.guard = root, pins, active, guard
         self.suffixes = {s for name in pins for s in ANALYZERS[name]['suffixes']}
         self.deadline = time.monotonic() + ANALYZER_LIMITS['budget']
-        self.outcomes, self.state = {}, {name: {'status': 'not-run', 'message': 'selected; execution was not authorized '
-                                                'for this read-only check', 'parser': None, 'files': 0} for name in pins}
+        idle = ('selected; no changed file needed analysis' if active
+                else 'selected; execution was not authorized for this read-only check')
+        self.outcomes, self.state = {}, {name: {'status': 'not-run', 'message': idle, 'parser': None, 'files': 0}
+                                         for name in pins}
 
     def selects(self, suffix):
         return suffix in self.suffixes
@@ -1153,6 +1178,9 @@ class AnalyzerRun:
                 continue
             if file_limit(data):
                 self.outcomes[key] = {'status': 'limit', 'message': file_limit(data)}
+                for state in self.state.values():
+                    if state['status'] in ('not-run', 'ok'):
+                        state.update(status='limit', message=file_limit(data))
                 continue
             weight = wire_size(text)
             if current and (len(current) >= ANALYZER_LIMITS['files'] or size + weight > ANALYZER_LIMITS['bytes']):
@@ -1308,72 +1336,72 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
     run = None
     if rule_name == 'comments' and rule.get('analyzers'):
         run = AnalyzerRun(root, rule['analyzers'], run_analyzers, guard)
-        pending = []
-        for name in sorted(names) if run.active else ():
-            if not run.selects(Path(name).suffix.lower()) or not matches(name, include) or matches(name, exclude):
-                continue
-            blobs = []
-            try:
-                if mode == 'staged':
-                    if not any(stage for _, _, stage in entries[name]) and entries[name][0][0] in ('100644', '100755'):
-                        blobs.append(git_output(root, 'cat-file', 'blob', entries[name][0][1]))
-                else:
-                    if working_file(name):
-                        blobs.append(project_file(root, name).read_bytes())
-                    if mode == 'normal' and name in head and head[name] != original.get(name):
-                        blobs.append(git_output(root, 'cat-file', 'blob', head[name]))
-            except (OSError, ValueError, subprocess.CalledProcessError):
-                continue
-            pending += [(name, data) for data in blobs
-                        if (mode == 'inventory' or blob_id(data, base) != original.get(name)) and b'\0' not in data]
-        run.prepare(pending)
 
+    # One pass decides, per file version: what was selected (snapshot), whether the rule governs it (scope), whether the
+    # approved rename exemption covers it, and so whether it needs analysis. The analyzer plan and the findings below
+    # both read this queue, so the two can never disagree about which versions exist or which were exempted.
+    queue = []
     for name in sorted(names):
         suffix = Path(name).suffix.lower()
         if suffix not in suffixes or not matches(name, include) or matches(name, exclude):
             continue
-        versions = []
+        selected = []
+        problems = []
         if mode == 'staged':
             if any(stage for _, _, stage in entries[name]):
-                note(name, 'unmerged index entry; the merge is unresolved', fix='resolve and stage the file')
+                queue.append((name, suffix, [('unmerged index entry; the merge is unresolved', 'resolve and stage the file')], []))
                 continue
             file_mode, oid, _ = entries[name][0]
             if file_mode not in ('100644', '100755'):
                 continue
             try:
-                versions.append(('', git_output(root, 'cat-file', 'blob', oid)))
+                selected.append(('', git_output(root, 'cat-file', 'blob', oid)))
             except subprocess.CalledProcessError as error:
-                note(name, f'cannot read index blob ({error})')
+                problems.append((f'cannot read index blob ({error})', None))
         else:
             if working_file(name):
                 try:
-                    versions.append(('', project_file(root, name).read_bytes()))
+                    selected.append(('', project_file(root, name).read_bytes()))
                 except (OSError, ValueError) as error:
-                    note(name, f'cannot read ({error})')
+                    problems.append((f'cannot read ({error})', None))
             if mode == 'normal' and name in head and head[name] != original.get(name):
-                versions.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
+                selected.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
+        versions = []
+        for where, data in selected:
+            if mode != 'inventory' and blob_id(data, base) == original.get(name):
+                continue
+            decision = 'check'
+            if suffix in COMMENTED and b'\0' in data:
+                decision = 'nul'
+            elif run is not None and run.active and run.selects(suffix) and b'\0' in data:
+                decision = 'nul'
+            elif mode != 'inventory' and name not in original:
+                pool = committed if where else available
+                key = suffix, normalized_id(data, base)
+                if pool[key] > 0:
+                    pool[key] -= 1
+                    decision = 'exempt'
+            versions.append((where, data, decision))
+        if problems or versions:
+            queue.append((name, suffix, problems, versions))
+
+    if run is not None:
+        run.prepare([(name, data) for name, suffix, _, versions in queue if run.selects(suffix)
+                     for _, data, decision in versions if decision == 'check'])
+
+    for name, suffix, problems, versions in queue:
+        for message, fix in problems:
+            note(name, message, fix=fix)
         previous = git_output(root, 'cat-file', 'blob', original[name]) if mode != 'inventory' and name in original else b''
         reported = set()
         reported_unchecked = False
-        for where, data in versions:
+        for where, data, decision in versions:
             lines = None
-            if mode != 'inventory':
-                oid = blob_id(data, base)
-                if oid == original.get(name):
-                    continue
-            if suffix in COMMENTED and b'\0' in data:
+            if decision == 'nul':
                 note(name, f'cannot parse{where} (NUL byte)', fix='fix the file')
                 continue
-            if run is not None and run.active and run.selects(suffix) and b'\0' in data:
-                note(name, f'cannot parse{where} (NUL byte)', fix='fix the file')
+            if decision == 'exempt':
                 continue
-            if mode != 'inventory':
-                if name not in original:
-                    pool = committed if where else available
-                    key = suffix, normalized_id(data, base)
-                    if pool[key] > 0:
-                        pool[key] -= 1
-                        continue
             if restricted:
                 try:
                     prior = previous if mode != 'inventory' and name in original else None
@@ -1578,17 +1606,20 @@ def record_evidence(home, project, agent):
     root = project_root(project)
     if root is None or root != Path(project).resolve():
         raise ValueError('record requires the exact Git/worktree root')
-    proof = adapter(root)[3]
+    snapshot = adapter_snapshot(root)
+    proof = snapshot.proof
     if not approved(home, root, agent, proof):
         raise ValueError('record requires current Dune approval for ' + agent)
-    entries = read_json(root / '.dune-hook.json').get('rules', {}).get('evidence')
+    entries = snapshot.rules.get('evidence')
     if not entries:
         raise ValueError('No evidence rules configured')
+    guard = snapshot_guard(root, snapshot, 'command')
     for entry in entries:
         writable_record(root, entry['record'])
     results = {}
     for entry in entries:
         before = covered(root, entry)
+        guard()
         code = subprocess.run(resolve_command(root, entry['command']), cwd=root, stdout=sys.stderr,
                               timeout=3600).returncode
         unchanged = covered(root, entry) == before and adapter(root)[3] == proof
@@ -1726,15 +1757,16 @@ def adapter(root):
     return snapshot.checker, snapshot.timeout, snapshot.guidance, snapshot.proof
 
 
-def snapshot_guard(root, snapshot):
-    """Called immediately before each analyzer starts: the adapter on disk must still be the bytes that were approved."""
+def snapshot_guard(root, snapshot, started='analyzer'):
+    """Called immediately before each analyzer or approved command starts: the adapter on disk must still be the
+    bytes that were approved."""
     def guard():
         try:
             current = project_file(root, '.dune-hook.json').read_bytes()
         except (OSError, ValueError):
             current = None
         if current != snapshot.raw:
-            raise ValueError('Project adapter changed after its snapshot was approved; no analyzer was started')
+            raise ValueError(f'Project adapter changed after its snapshot was approved; no {started} was started')
     return guard
 
 
@@ -1784,21 +1816,33 @@ def release(home, project):
     return {**result, 'project': str(root), 'released': released}
 
 
-def approve(home, project, agent, adapter_sha, checker_sha, expected=None):
+def approve(home, project, agent, adapter_sha, checker_sha, expected=None, confirmed=None):
+    """Record the proof a person reviewed, never a proof computed from anything read afterwards.
+
+    `confirmed` is the AdapterSnapshot that was shown for review (`expected` is its proof). Approval reads the project
+    once more under the approval lock only to verify that the reviewed bytes are still the project's; the validation,
+    base-commit checks and review hashes use that single read, and the stored value is the confirmed proof. Any
+    difference refuses the approval and leaves the approval store untouched. Nothing here runs project code.
+    """
     root = project_root(project)
     if root is None or root != Path(project).resolve():
         raise ValueError('Approval requires the exact Git/worktree root')
-    checker, _, _, proof = adapter(root)
-    if expected is not None and proof != expected:
-        raise ValueError('Adapter, checker or guidance changed after the review; nothing approved')
-    rules = read_json(root / '.dune-hook.json').get('rules', {})
-    for name in ('comments', *PYTHON_RULES):
-        if name in rules and not has_commit(root, rules[name]['base']):
-            raise ValueError(f'rules.{name}.base is not a commit in this repository')
-    if (proof['.dune-hook.json'] != adapter_sha
-            or (digest(checker.read_bytes()) if checker else None) != checker_sha):
-        raise ValueError('Review hashes do not match adapter/checker')
+    def verified():
+        current = adapter_snapshot(root)
+        if ((expected is not None and current.proof != expected)
+                or (confirmed is not None and (current.raw != confirmed.raw or current.proof != confirmed.proof))):
+            raise ValueError('Adapter, checker or guidance changed after the review; nothing approved')
+        for name in ('comments', *PYTHON_RULES):
+            if name in current.rules and not has_commit(root, current.rules[name]['base']):
+                raise ValueError(f'rules.{name}.base is not a commit in this repository')
+        checker_sha256 = current.proof[str(current.checker.relative_to(root))] if current.checker else None
+        if current.proof['.dune-hook.json'] != adapter_sha or checker_sha256 != checker_sha:
+            raise ValueError('Review hashes do not match adapter/checker')
+        return (confirmed or current).proof
+
+    verified()
     with locked(home):
+        proof = verified()
         path = home / 'approvals.json'
         before = snapshot(path)
         value = read_json(path, {})

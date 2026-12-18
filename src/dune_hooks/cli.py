@@ -417,8 +417,17 @@ def cmd_check(args, home, ask, tty):
             report['notChecked'][name] = 'no ' + args.mode + ' semantics; the Stop hook and diagnose evaluate it'
     if 'checker' in config:
         report['notChecked']['checker'] = 'a custom checker has no inventory or staged semantics and is never run by check'
+    # Findings and an incomplete analysis are different things: inventory may report findings and still exit 0, but a
+    # selected and authorized analyzer that did not finish means the report is partial, which is an operational failure.
+    incomplete = [f'analyzer {name} {state["status"]}: {state["message"]}'
+                  for name, state in report['rules'].get('comments', {}).get('analyzers', {}).items()
+                  if args.analyzers and state['status'] not in ('ok', 'not-run')]
+    if incomplete:
+        report['analysisIncomplete'] = incomplete
     emit(report)
-    return 1 if failed else 0
+    if incomplete:
+        print('dune: the analysis did not complete (' + '; '.join(incomplete) + '); the report above is partial', file=sys.stderr)
+    return 1 if failed or incomplete else 0
 
 
 def adapter_compat(root):
@@ -472,14 +481,18 @@ def update_check(home, codex, claude, claude_projects, codex_projects):
             'nativeReviewRequired': any(s['updateAvailable'] for s in scopes), 'writes': 'none (read-only preview)'}
 
 
-def describe(root, agent, home):
-    checker, timeout, _, proof = core.adapter(root)
-    config = core.read_json(root / '.dune-hook.json')
+def describe(root, agent, home, snapshot=None):
+    """The review text, built from one validated adapter snapshot: what is shown is what the proof covers."""
+    snapshot = snapshot or core.adapter_snapshot(root)
+    checker, timeout, proof, config = snapshot.checker, snapshot.timeout, snapshot.proof, snapshot.config
     lines = [f'Approve {agent} hook execution for {root}',
-             f'status now: {core.governance(home, root, agent)["approval"]}', 'files covered by this approval:']
+             f'status now: {approval_reason(home, root, agent, proof)}', 'files covered by this approval:']
     lines += [f'  {name}  sha256 {sha}' for name, sha in proof.items()]
     contracts = {n: core.RULES[n]['contract'] for n in config.get('rules', {})}
     lines.append(f'rule contracts: {contracts or "none"}')
+    analyzers = {n: core.ANALYZERS[n]['contract'] for n in config.get('rules', {}).get('comments', {}).get('analyzers', {})}
+    if analyzers:
+        lines.append(f'analyzer contracts: {analyzers}')
     lines.append(f'checker: {checker.name if checker else "none (built-in rules only)"}; timeout {timeout}s')
     rules = config.get('rules', {})
     if 'comments' in rules:
@@ -512,7 +525,8 @@ def describe(root, agent, home):
 
 def cmd_approve(args, home, ask, tty):
     root = detect(args.project)
-    text, proof, checker = describe(root, args.agent, home)
+    snapshot = core.adapter_snapshot(root)
+    text, proof, checker = describe(root, args.agent, home, snapshot)
     print(text)
     if not tty:
         raise ValueError('Approval needs an interactive terminal; nothing was approved')
@@ -520,7 +534,7 @@ def cmd_approve(args, home, ask, tty):
         print('Not approved.')
         return 1
     emit(core.approve(home, root, args.agent, proof['.dune-hook.json'],
-                      core.digest(checker.read_bytes()) if checker else None, expected=proof))
+                      proof[str(checker.relative_to(root))] if checker else None, expected=proof, confirmed=snapshot))
     return 0
 
 
@@ -690,11 +704,11 @@ ACCEPTS = {'discover': set(), 'review': {'proposal'}, 'inspect': set(), 'compat'
 
 def analyzer_report(root, home):
     """Availability and selection of analyzers. Authorization is reported separately and nothing is executed."""
-    config = core.read_json(root / '.dune-hook.json') if core.adapter_present(root) else {}
-    selected = config.get('rules', {}).get('comments', {}).get('analyzers') or {}
+    snapshot = core.adapter_snapshot(root) if core.adapter_present(root) else None
+    selected = (snapshot.rules.get('comments', {}).get('analyzers') or {}) if snapshot else {}
     parsers = core.parser_report(root)
     node = shutil.which('node')
-    proof = core.adapter(root)[3] if core.adapter_present(root) else None
+    proof = snapshot.proof if snapshot else None
     return {'project': str(root), 'protocol': core.ANALYZER_PROTOCOL,
             'analyzers': {name: {'contract': item['contract'], 'version': item['version'], 'suffixes': list(item['suffixes']),
                                  'capabilities': list(item['capabilities']), 'parsers': list(item['parsers']),

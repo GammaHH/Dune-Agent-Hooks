@@ -38,13 +38,14 @@ analyzer, or picks a parser for the project.
 
 No new adapter schema, no new rule and no change to any rule contract number were needed. `comments` stays at
 contract 2 and an adapter that does not select analyzers behaves exactly as before. An adapter that does select one is
-rejected by an older Core (unknown field), so it fails closed instead of silently ignoring the pack.
+rejected by an older Core (unknown field), so it fails closed instead of silently ignoring the pack. The pack itself
+is at analyzer contract 2 (see [Compatibility](#compatibility)); the wire protocol is still protocol 1.
 
 ## Authorization and the approval proof
 
 * The pin is part of the adapter bytes, so the existing adapter hash already binds it. Changing the pin makes the
   approval stale and nothing runs until the new adapter is reviewed and approved again.
-* The proof also records the analyzer contract (`analyzer:js-family`: 1 inside `dune:rule-contracts`), so a future pack
+* The proof also records the analyzer contract (`analyzer:js-family`: 2 inside `dune:rule-contracts`), so a pack
   contract bump invalidates approvals exactly like a rule contract bump. The proof does not contain Core bytes, the
   analyzer script or Node: it binds the adapter (with the pin), the optional checker and guidance files, and the
   contract numbers.
@@ -56,8 +57,15 @@ rejected by an older Core (unknown field), so it fails closed instead of silentl
   module or a project file. A refused load makes the whole exchange `incompatible`, even if the parser swallows the
   error. ES module packages (for example Babel 8) are reported `incompatible`, not loaded. The package must be reached
   without a symbolic link or junction below the project root, and `NODE_*` environment variables are not inherited.
-* This is a **loader restriction, not an operating-system sandbox**. The parser file is still project code running
-  in Node with the user's rights; Dune does not isolate its file system, network or processes, and does not claim to.
+* This is a **loader restriction, not an operating-system sandbox** (it is not an operating-system sandbox, and the
+  loader restriction does not replace verifying that the approved bytes are the executed bytes). The parser file is
+  still project code running in Node with the user's rights; Dune does not isolate its file system, network or
+  processes, and does not claim to.
+* **Approval snapshot lifecycle.** `dune approve` reads the adapter, checker and guidance once into one validated
+  snapshot. The review text, the analyzer pins and contracts shown, the semantic validation and the proof that is
+  stored all come from that snapshot. After the human confirms, the files are read again; if any byte differs from the
+  snapshot, nothing is approved, no project code runs and the approval store is not touched. See
+  [contracts](contracts.md).
 
 Node itself is a system tool like Git or Python: it is found on `PATH`, not pinned.
 
@@ -78,9 +86,34 @@ approved; no analyzer was started`).
 Everything else (`dune check` without the flag, `dune policy analyzers|discover|inspect|compare|compat|rollback`,
 proposal review) executes no analyzer.
 
-`dune check --mode inventory` never gates: its exit 0 is unconditional, even when an analyzer failed or a file could
-not be parsed, and those appear as findings or analyzer status only. `normal` and `staged` exit 1 on any finding,
-including analyzer failures.
+`dune check --mode inventory` never gates because of findings: when the check completes normally it exits 0 even with
+rule findings and files that could not be parsed (`cannot parse` is a finding about the file). A selected analyzer that
+was authorized to run (`--analyzers` on an approved adapter) but did not finish (unavailable, incompatible, failed,
+timeout, invalid-output, or a file over the size `limit`) is different: the analysis did not complete, so the report is
+partial. The command still prints the whole report (findings obtained, `rules.comments.analyzers` status and message,
+and `analysisIncomplete`), writes `dune: the analysis did not complete (...)` to stderr and exits 1, the same code as
+every other CLI error. A selected analyzer that was not authorized to run, or an adapter that selects none, stays
+`not-run` / unchecked and exits 0, and so does an authorized analyzer that had no file to analyze. An operational error
+(an invalid adapter, `--analyzers` without an approved current proof, an unreadable repository) exits 1 with the error
+and no report, and is never presented as an inventory success. `normal` and `staged` exit 1 on any finding, including
+analyzer failures.
+
+### Analyzer plan, outcome and findings
+
+A scan separates six steps, so no one of them can mask another: (1) snapshot selection (which text of each file is
+read: working tree, `HEAD` or the exact index blob), (2) scope classification (suffix, `include`, `exclude`, unchanged
+against the base), (3) the rename exemption, (4) the analyzer plan, (5) the analyzer outcome and (6) semantic finding
+filtering (added lines, baseline). A file that needs no analysis (out of scope, unchanged, or covered by the rename
+exemption) is never part of the analyzer plan, so it is never sent and can never be the reason an analyzer fails.
+Conversely, a selected, authorized analyzer's execution failure (unavailable, incompatible, failed, timeout,
+invalid-output, limit) is reported for every file that was in the plan; neither the rename exemption, the baseline nor
+the added-lines filter can hide it. When no file needed analysis the analyzer state is `not-run` with the message
+`selected; no changed file needed analysis`.
+
+The rename exemption keeps its contract: a new file whose content is byte-identical (after newline normalization) to a
+file removed in the same change, of the same suffix, is not a new comment. Each removed file exempts at most one new
+file, so a copy (the source still exists) is not exempt, an edited rename is analyzed, and a path that was excluded
+before the move is not a rename source. Inventory has no base and no rename exemption.
 
 ## Protocol 1
 
@@ -122,10 +155,13 @@ approved base and files outside the rule's `include`/`exclude` are never sent.
   noisy analyzer cannot block on a full pipe.
 * **Timeout and cancellation (Windows and Linux alike).** The per-exchange limit is 20 s of wall-clock time from the
   start of the process, never more than the remaining 30 s budget and never less than 1 s. On timeout or output
-  overflow Dune terminates the one process it started (`TerminateProcess` on Windows, `SIGKILL` elsewhere) and waits at
-  most 2 s for its reader threads. Descendants of that process are not tracked, stopped or isolated: if one still
-  holds the pipes, the exchange returns anyway and the reader threads are abandoned. Dune provides no process-tree
-  isolation and does not claim any.
+  overflow Dune terminates the direct child it started (`TerminateProcess` on Windows, `SIGKILL` elsewhere), reaps it,
+  and waits for its three reader threads under **one** shared 2 s grace deadline (not 2 s per thread). The same cleanup
+  runs when the wait is interrupted (`KeyboardInterrupt` or any other exception): the direct child is killed and reaped
+  and the original exception is re-raised unchanged, never swallowed or replaced by a cleanup error. Descendants of
+  that process are not tracked, stopped or isolated: if one still holds the pipes, the exchange returns anyway and the
+  reader threads are abandoned. Dune provides no process-tree isolation and does not claim any; confining a process tree
+  is an external boundary (job object, container or the operating system).
 
 ### Failure semantics
 
@@ -154,7 +190,11 @@ Each extension is parsed with its own format, and a file that violates it is `ca
 | `.mjs` | ES module | strict mode; `import`/`export`, top-level `await` |
 | `.cjs` | CommonJS | top-level `return`; `import`/`export` and `import.meta` are errors |
 | `.mts` | ES module + TypeScript | `export =` and `import x = require()` are errors; `<T>x` assertions are reserved syntax |
-| `.cts` | CommonJS-style TypeScript | `export =` and `import x = require()` are allowed; `import.meta` is an error; `<T>x` assertions are reserved syntax |
+| `.cts` | CommonJS-style TypeScript | `export =` and `import x = require()` are allowed; `import.meta` is an error; top-level `await` and top-level `for await` are errors (`await` inside any function is allowed); `<T>x` assertions are reserved syntax |
+
+The `.cts` rule rejects top-level await as a syntactic check on the parser's tree (an `await` outside every function), made because the
+parser's `commonjs` source type cannot also accept `import x = require()`. It validates what the pinned Babel parser
+and that check accept; it is not a TypeScript compiler and does not claim TypeScript's semantic validation.
 
 `.cjs` relies on the parser's `sourceType: "commonjs"`; a pinned parser that predates it reports `.cjs` files as
 `cannot parse` rather than guessing.
@@ -173,13 +213,17 @@ evaluation order or runtime effects**, and the report says so. Automatic AST cle
 ## Compatibility
 
 * Core bytes change (new SHA-256), so `dune update` is the distribution path; adapter schema 1 and every rule contract
-  number are unchanged and existing approvals remain current.
-* The analyzer contract stays `analyzer:js-family` = 1 and the pack version `1.0.0`. The pack was never released: no
-  merged Core carries it, so no approval can exist for an earlier behaviour, and the review remediation (snapshot
-  consistency, loader restriction, deletion-only failures, per-extension formats, request limits) tightens the first
-  published contract instead of changing a published one. Any approval recorded against this branch's earlier commits
-  stays valid, because the proof covers the adapter bytes and contract numbers, not the analyzer script. A later change
-  to what a published pack accepts or blocks must bump the contract, which invalidates approvals like a rule bump.
+  number are unchanged, and adapters that do not select an analyzer keep their exact proofs.
+* The analyzer contract is now `analyzer:js-family` = 2 (it was 1 on this unmerged branch); the pack version stays
+  `1.0.0` and the wire is still protocol 1 (the request and response shapes did not change). The bump records that the
+  pack's accepted-input and blocking behaviour changed (`.cts` top-level `await` is now `cannot parse`; renamed files
+  that need no analysis are no longer sent; interrupted exchanges clean up). No Core carrying contract 1 was ever
+  merged or released (a prerelease), so there is no published approval to protect, but any approval recorded against an
+  earlier commit of this branch (contract 1) is no longer current: `dune approve` shows `status now: stale: rule
+  contract changed` and the Stop hook is incomplete until that adapter is explicitly re-approved (a re-approval
+  invalidated by the contract is deliberate, never automatic). Nothing clears or edits `approvals.json`. Adapters that
+  do not select analyzers are unaffected, and no other rule contract or schema changed. A later change to what a
+  published pack accepts or blocks must bump the contract again.
 * `dune policy compat` parses the `ANALYZERS` table of installed Cores statically. An installed Core without it
   predicts `incompatible: installed Core does not support analyzers js-family`; one with it predicts the proof it would
   compute. Compare reports `analyzers-changed` for review.

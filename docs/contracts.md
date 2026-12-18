@@ -128,9 +128,23 @@ select analyzers keep their exact proofs. Availability (Node and a parser packag
 authorization (an approved current proof) are separate, and only three entries ever start one, each on an approved
 adapter snapshot: the Stop hook, `dune check --analyzers` and `dune policy syntax`. The proof binds the adapter bytes
 (with the pin), checker and guidance files and the contract numbers, not Core bytes or Node. A selected analyzer that
-cannot run is a blocking finding, never a pass (`inventory` still exits 0). The loader refuses every module but the
-one pinned parser file; that is not an operating-system sandbox. The analyzer contract stays 1: the pack is
-unreleased, so no earlier approval can depend on different behaviour. See [analyzers](analyzers.md).
+cannot run is a blocking finding, never a pass (`inventory` never gates because of findings and exits 0 when the check
+completed; an authorized analyzer that did not finish, like any operational error, exits 1 and keeps the partial report). The loader refuses every module but the one pinned parser file; that is not
+an operating-system sandbox. The analyzer contract is 2 (analyzer contract 2: `analyzer:js-family` = 2 in the proof);
+protocol 1 and every rule contract are unchanged. The pack is a prerelease, so no published approval exists, but a
+proof recorded against contract 1 is no longer current and needs explicit re-approval; adapters without analyzers are
+unaffected. See [analyzers](analyzers.md).
+
+### Approval snapshot lifecycle
+
+`dune approve` takes one validated snapshot of the adapter, checker and guidance. The review text, the semantic
+validation, the analyzer pins and rule contracts shown, and the proof all derive from that one snapshot. After the
+human confirms, the files are verified against the snapshot again (adapter bytes, checker and guidance hashes, the
+reviewed proof); on any difference the result is `nothing approved`: no project code ran, and the approval store is not
+touched. Otherwise the reviewed proof is stored, never a proof recomputed from later bytes. `dune record` and the
+analyzer entries use the same rule (one snapshot, re-verified before each command or analyzer starts). Verification
+narrows the window; it does not make a hostile concurrent writer safe, and neither the loader restriction nor any
+operating-system sandbox replaces it.
 
 ## Trust boundary
 

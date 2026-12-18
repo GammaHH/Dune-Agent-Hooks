@@ -964,3 +964,49 @@ Core SHA-256: b14609835a2370abf41afb65d6ddcfdf90cf47727cb72a48a3506a5f01ca37b1.
 
 Not claimed: CI for this head until recorded on the PR, independent delta review, OS-level isolation, process-tree
 cleanup, native Skill invocation, deployment. No merge. Stage 7 / PR #17 and OB-SF worktrees untouched.
+
+## Stage 6 remediation round 2 (2026-12-19)
+
+Reviewed head db56cbd9e6c7a45546d6afdd59c664b8840f7e22 (delta review REQUEST_CHANGES). Worktree D:\Dune-Stage6-Remediation,
+branch claude/stage6-analyzers, PR #16 open. Stage 7 / PR #17 and OB-SF worktrees untouched; no merge; no live settings
+or approval store touched.
+
+Dispositions: (1) Rename x analyzer failure: scan_source now builds one queue of per-version decisions (check, nul,
+exempt) after snapshot selection, scope classification and the rename exemption; the analyzer plan is derived from the
+queue, so a file that needs no analysis is never sent, and the outcome loop reports a selected, authorized analyzer's
+failure for every planned file before the added-lines filter. The rename exemption contract is unchanged (one removed
+file exempts one new file; copies, edited renames and renames out of an excluded path are analyzed). (2) Approval
+snapshot: dune approve, describe, core.approve, record and analyzer_report use one adapter_snapshot; after the human
+confirms, the files are verified against the reviewed snapshot (before the lock, to create no home on refusal, and again
+under the lock) and only the confirmed proof is stored; a mismatch is "changed after the review; nothing approved" with
+no project code run and the approval store untouched; record_evidence guards each command. (3) Analyzer contract:
+analyzer:js-family 1 -> 2 (pack 1.0.0, protocol 1); a contract-1 proof reads stale: rule contract changed and needs
+explicit re-approval; adapters without analyzers keep identical proofs; no other contract or schema changed. (4)
+exchange(): timeout, overflow and any BaseException (KeyboardInterrupt) kill and reap the direct child, release the
+pipes under one shared grace deadline, and re-raise the original; process trees are not isolated (external boundary).
+(5) .cts: top-level await and top-level for await are cannot parse (AST function-depth check over the pinned Babel
+parser, source type unchanged); await inside functions, import = require, export = and .mts top-level await work.
+(6) Docs: analyzers, contracts, cli, lifecycle, usage, CHANGELOG and this checkpoint state analyzer contract 2,
+prerelease proof invalidation, the Approval snapshot lifecycle, inventory exit semantics (never gates because of
+findings; an operational error exits 1) and that the loader restriction is not an operating-system sandbox.
+
+Inventory exit contract (CTO decision after the first full regression): normal completion with findings exits 0; an
+authorized selected analyzer that did not finish (unavailable, incompatible, failed, timeout, invalid-output, per-file
+limit) exits 1 with the existing CLI error code, prints the whole partial report with analysisIncomplete and a stderr
+line; unauthorized/unselected analysis stays unchecked with exit 0. The first full run (512 permanent tests passed; 230
+of 231 controls detected; the one miss, analyzer-failure-masked-for-new-files, raised KeyError instead of an assertion,
+log kept under .local/regression-20261218T1659118474723Z and .local/negative-controls) was kept as evidence and that
+control was rewritten to drop the finding silently.
+
+Evidence (local Windows, Python 3.12, Node 24): final full regression .local/regression-20261218T1720486602695Z:
+520 permanent tests passed (462 retained, 58 new in tests/test_remediation.py); 238/238 mutation controls detected
+(206 retained, of which 7 re-anchored for moved text with the same defect model and the same test, plus 32 new),
+sourceRestored=true, liveSettingsUnchanged=true. Core SHA-256 f871c5beac7ef7efde442bd351096022b0be1ce7d92a79abde9e6371c94b981f.
+Before-fix evidence against db56cbd9: .local/round2-before-fix (48 failures and 3 errors for the first 50 new tests;
+the two core.approve confirmed-keyword errors are API-missing and not counted as verified defects; the inventory-exit
+tests fail 5 of 8 with the 3 unchanged-behavior tests passing). Adjusted existing assertions: contract 1 -> 2 values in
+test_analyzers (digest, catalog, report, parse_analyzers, compat report; the compat predicted-state test swaps which
+installed-Core contract is stale, same defect model), and the real-parser table for .cts top-level await. Re-anchored
+controls: analyzer-base-skip, analyzer-timeout-kill, analyzer-descendant-grace, staged-reads-working-tree, index-hunks,
+api-index, approve-expected-proof (same defect, new code location). Not claimed: CI for the pushed head until recorded,
+independent delta review, OS-level or process-tree isolation, native acceptance. No merge.
