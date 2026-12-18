@@ -1074,3 +1074,11 @@ Branch `claude/stage7-integration` (PR #17's branch and worktree untouched). Dis
 Evidence: `tests/test_stage7_remediation.py` (30 tests) fails 23/30 on PR #17's head `50145c3`
 (`.local/stage7-before-fix/before-fix.log`) and passes 30/30 on the fix. 15 new controls (`RS` prefix) plus 6 re-anchored.
 Full regression (`.local/regression-20261218T1830500392818Z`): **616 tests OK, 298/298 controls detected, sourceRestored=true, liveSettingsUnchanged=true**, Core SHA-256 `b790affd8f59df9103323edad4293635d2c278608caf0a55de796b37c22ef3d9`. CI for this branch has not run yet (no PR opened); not accepted.
+
+## Track C cross-rule invariant tests (PROVISIONAL, 2026-12-19)
+
+Branch `claude/trackc-invariants` (worktree `D:\Dune-TrackC`), cut from `claude/stage7-integration` @ `f6e521f`.
+`tests/test_invariants.py` (22 tests, INV-01..INV-10 with `comments` and `dependencyBoundaries` selected together) and
+eight controls (`inv-*`, `cli-inv-*`, all detected in an isolated run); `docs/invariants.md` maps each invariant to its
+tests and states which have no dedicated control (INV-07, INV-09, INV-10). No source change: no new defect found.
+Full regression (`.local/regression-20261218T1944418655760Z`): **638 tests OK, 306/306 controls detected, sourceRestored=true, liveSettingsUnchanged=true**, Core SHA-256 `b790affd8f59df9103323edad4293635d2c278608caf0a55de796b37c22ef3d9` (identical to `f6e521f`: no source change). CI pending until the PR runs; not accepted.

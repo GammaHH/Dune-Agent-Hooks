@@ -543,6 +543,26 @@ MUTATIONS += [
      AZ + 'Documentation.test_every_document_that_describes_analyzers_agrees_on_the_entries_and_the_proof'),
 ]
 
+IV = 'test_invariants.'
+MUTATIONS += [
+    ('cli-inv-incomplete-boundary-rule', 'for rule in ("comments", core.BOUNDARIES)', 'for rule in ("comments",)',
+     IV + 'Verdicts.test_inv03_check_exits_nonzero_for_a_failed_selected_analyzer_even_without_findings'),
+    ('inv-boundary-capability', "'imports' if bounded else 'comments',", "'comments',",
+     IV + 'Authority.test_inv01_after_approval_one_pin_serves_both_rules_and_nothing_else_runs'),
+    ('inv-boundary-unchecked', "if found_edges['status'] == 'not-run':", 'if False:',
+     IV + 'Verdicts.test_inv08_unauthorized_javascript_is_unchecked_for_both_rules_and_never_a_clean_pass'),
+    ('inv-boundary-failure-blocks', "                    note(name, found_edges['message'] + where, fix=found_edges['fix'])",
+     '                    pass', IV + 'Verdicts.test_inv06_neither_an_analyzer_failure_nor_a_python_finding_hides_the_other'),
+    ('inv-boundary-moves-judged', 'pooled = () if bounded else suffixes', 'pooled = suffixes',
+     IV + 'Verdicts.test_inv06_a_moved_file_is_exempt_for_comments_but_still_judged_by_its_new_location'),
+    ('inv-boundary-baseline-count', 'and tolerated[(boundary, target)] > 0:', 'and True:',
+     IV + 'Snapshots.test_inv05_baseline_content_is_tolerated_by_each_rule_and_only_new_content_is_reported'),
+    ('inv-boundary-inventory-base', "tolerated, quiet = Counter(), Counter()\n                if mode != 'inventory' and name in original:",
+     "tolerated, quiet = Counter(), Counter()\n                if name in original:",
+     IV + 'Snapshots.test_inv05_inventory_ignores_every_base_for_both_rules'),
+    ('inv-pin-conflict-shared', 'if comment_pins[name] != boundary_pins[name]:', 'if False:',
+     IV + 'Authority.test_inv02_two_pins_for_one_analyzer_are_refused_before_any_analyzer_starts'),
+]
 RS = 'test_stage7_remediation.'
 MUTATIONS += [
     ('boundary-occurrence-count', "tolerated[(boundary, target)] -= 1", 'pass',

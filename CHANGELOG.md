@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased - Track C cross-rule invariant tests (PROVISIONAL)
+
+- Add `tests/test_invariants.py` (22 tests) and eight mutation controls covering invariants INV-01..INV-10 with `comments` and `dependencyBoundaries` selected together; see [invariants](docs/invariants.md). No source change: no new defect was found.
+
 ## Unreleased - Stage 7 dependency boundaries (stacked on Stage 6)
 
 - Add the `dependencyBoundaries` rule (contract 1): directional import boundaries between project areas with
