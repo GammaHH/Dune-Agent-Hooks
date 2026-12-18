@@ -323,7 +323,8 @@ class PythonScans(Boundaries):
         self.rebase()
         self.assertEqual(self.check(self.rule())[0], [])
         self.write('src/ui/old.py', 'import core.engine\nvalue = 1\nimport core.engine\n')
-        self.assertEqual(self.check(self.rule())[0], [], 'the same target again is the same edge')
+        self.assertEqual(self.lines(self.check(self.rule())[0]), [('src/ui/old.py', 3)],
+                         'a second occurrence of an already tolerated edge is a new occurrence')
         self.write('src/ui/old.py', 'import core.engine\nfrom core import engine2\n')
         self.assertEqual(self.lines(self.check(self.rule())[0]), [('src/ui/old.py', 2)])
         self.write('src/ui/old.py', 'import core.engine\n')
@@ -352,7 +353,8 @@ class PythonScans(Boundaries):
         self.write('src/ui/old.py', 'import importlib\nimportlib.import_module(name)\nx = 1\n')
         self.assertEqual(self.check(self.rule(onUnresolved='block'))[0], [])
         self.write('src/ui/old.py', 'import importlib\nimportlib.import_module(name)\n__import__(other)\n')
-        self.assertEqual(self.lines(self.check(self.rule(onUnresolved='block'))[0]), [])
+        self.assertEqual(self.lines(self.check(self.rule(onUnresolved='block'))[0]), [('src/ui/old.py', 3)],
+                         'a second non-literal dynamic import is a new occurrence, not the baseline one')
         self.write('src/ui/old.py', 'import importlib\nimportlib.import_module(name)\nfrom ... import z\n')
         self.assertEqual(self.lines(self.check(self.rule(onUnresolved='block'))[0]), [('src/ui/old.py', 3)])
 
@@ -510,7 +512,8 @@ class JavaScriptScans(Boundaries):
         self.write('web/old.ts', 'IMPORT ../data/store.ts\nIMPORT ../web/lib\n')
         self.assertEqual(self.check(self.rule([WEB_DATA], pins=PIN))[0], [])
         self.write('web/old.ts', 'IMPORT ../data/store.ts\nIMPORT ../data/store\n')
-        self.assertEqual(self.check(self.rule([WEB_DATA], pins=PIN))[0], [])
+        self.assertEqual(self.lines(self.check(self.rule([WEB_DATA], pins=PIN))[0]), [('web/old.ts', 2)],
+                         'a second import of an already tolerated target is a new occurrence')
         self.files({'data/other.ts': 'o'})
         self.write('web/old.ts', 'IMPORT ../data/store.ts\nIMPORT ../data/other.ts\n')
         self.assertEqual(self.lines(self.check(self.rule([WEB_DATA], pins=PIN))[0]), [('web/old.ts', 2)])

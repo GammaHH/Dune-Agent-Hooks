@@ -225,12 +225,19 @@ def validate_analyzers(value, label='rules.comments.analyzers'):
 
 
 def project_pattern(value, label, directory=False):
-    """A project-relative POSIX glob (or directory); never absolute, never leaving the project."""
+    """A project-relative POSIX glob (or directory) in canonical form.
+
+    Canonical means: / separators only, no empty (`a//b`, trailing `/`), `.` or `..` segment, no surrounding
+    whitespace, never absolute, never leaving the project. Names are matched as written against project paths, so an
+    equivalent but non-canonical spelling (`./src/*`, `src/`) would silently govern nothing; it is rejected instead.
+    The one directory spelling of the project root, `.`, is accepted by the callers that allow it, before this check.
+    """
     if (not isinstance(value, str) or not value or len(value) > BOUNDARY_LIMITS['specifier'] or '\x00' in value
-            or '\\' in value or ':' in value or value.startswith('/') or '..' in value.split('/')
+            or '\\' in value or ':' in value or value.startswith('/') or value != value.strip()
+            or any(part in ('', '.', '..') for part in value.split('/'))
             or (directory and any(c in value for c in '*?[]'))):
-        raise ValueError(f'{label} must be a project-relative {"directory" if directory else "pattern"} '
-                         'using / separators, without .. or absolute parts')
+        raise ValueError(f'{label} must be a canonical project-relative {"directory" if directory else "pattern"}: '
+                         '/ separators, no empty, . or .. segments, no trailing slash, not absolute')
     return value
 
 
@@ -322,6 +329,12 @@ def validate_rules(rules):
             raise ValueError('rules.comments.onUnchecked must be "report" or "block"')
         if not isinstance(value.get('base'), str) or not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', value['base']):
             raise ValueError('rules.comments.base must be a full commit id (git rev-parse HEAD)')
+    comment_pins = (rules.get('comments') or {}).get('analyzers') or {}
+    boundary_pins = (rules.get(BOUNDARIES) or {}).get('analyzers') or {}
+    for name in sorted(set(comment_pins) & set(boundary_pins)):
+        if comment_pins[name] != boundary_pins[name]:
+            raise ValueError(f'rules.comments.analyzers.{name} and rules.{BOUNDARIES}.analyzers.{name} pin different '
+                             'parsers; one analyzer cannot have two pins in one adapter')
     if 'sha256' in rules:
         value = rules['sha256']
         if (not isinstance(value, dict) or not value
@@ -1570,7 +1583,29 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
         committed = rename_sources(root, original, head.__contains__, include, exclude, pooled)
         available = rename_sources(root, original, working_file, include, exclude, pooled)
 
-    universe = set(names) | set(original or ())
+    # Each snapshot resolves imports against its own project files: the approved base against the base tree, the
+    # working tree (or the index, or HEAD) against that tree. Mixing them would let a file that exists only in one of
+    # them make an import resolve, or fail to resolve, in the other.
+    base_universe = frozenset(original or ())
+    if mode == 'staged':
+        current_universes = {'': frozenset(entries)}
+    else:
+        current_universes = {'': frozenset(name for name in names if working_file(name)),
+                             ' (committed in HEAD)': frozenset(head)}
+    resolvable = ('.py',) + JS_RESOLVE
+
+    def universe_changed(universe):
+        """True when an unchanged importer's edges could differ because project files were added, deleted or moved.
+
+        A removed file can shift an import to a lower-priority candidate or leave it unresolved, so any removal counts.
+        An added file can only create a new boundary hit when it matches a forbidden pattern, so only those count.
+        """
+        def importable(name):
+            return Path(name).suffix.lower() in resolvable
+        return (any(importable(name) for name in base_universe - universe)
+                or any(importable(name) and any(matches(name, item['forbid']) for item in scoped)
+                       for name in universe - base_universe))
+
     run = None
     if rule_name in ('comments', BOUNDARIES) and rule.get('analyzers'):
         run = AnalyzerRun(root, rule['analyzers'], run_analyzers, 'imports' if bounded else 'comments',
@@ -1609,9 +1644,12 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
                 selected.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
         versions = []
         for where, data in selected:
-            if mode != 'inventory' and blob_id(data, base) == original.get(name):
+            unchanged = mode != 'inventory' and blob_id(data, base) == original.get(name)
+            if unchanged and not (bounded and universe_changed(current_universes[where])):
                 continue
-            decision = 'check'
+            # An unchanged importer is judged again when the files its imports resolve to were added, deleted or moved:
+            # its bytes are the same but its edges may not be.
+            decision = 'recheck' if unchanged else 'check'
             if suffix in COMMENTED and b'\0' in data:
                 decision = 'nul'
             elif run is not None and run.active and run.selects(suffix) and b'\0' in data:
@@ -1628,12 +1666,12 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
 
     if run is not None:
         plan = [(name, data) for name, suffix, _, versions in queue if run.selects(suffix)
-                for _, data, decision in versions if decision == 'check']
+                for _, data, decision in versions if decision in ('check', 'recheck')]
         if bounded:
             # A boundary change is judged against the same file at the approved base, so that version is analyzed too.
             for name, suffix, _, versions in queue:
                 if (run.selects(suffix) and mode != 'inventory' and name in original
-                        and any(decision == 'check' for _, _, decision in versions)):
+                        and any(decision in ('check', 'recheck') for _, _, decision in versions)):
                     older = git_output(root, 'cat-file', 'blob', original[name])
                     if b'\0' not in older:
                         plan.append((name, older))
@@ -1655,7 +1693,7 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
             if bounded:
                 if not any(matches(name, item['from']) for item in scoped):
                     continue
-                found_edges = import_edges(name, data, suffix, run, rule, universe)
+                found_edges = import_edges(name, data, suffix, run, rule, current_universes[where])
                 if found_edges['status'] == 'not-run':
                     if not reported_unchecked:
                         unchecked.append(name)
@@ -1666,24 +1704,38 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
                                 fix='select the js-family analyzer in the adapter and approve it, or review the imports yourself',
                                 scope=mode))
                     continue
+                if found_edges['status'] == 'parse-error' and decision == 'recheck':
+                    # Same bytes as the approved base: an unparsable file is not a new effect of the moved files.
+                    continue
                 if found_edges['status'] != 'ok':
                     note(name, found_edges['message'] + where, fix=found_edges['fix'])
                     continue
-                tolerated, quiet = set(), set()
+                # What the approved base already contained is counted, not collected: a second occurrence of an
+                # already tolerated import is new even though its kind and specifier are the same.
+                tolerated, quiet = Counter(), Counter()
                 if mode != 'inventory' and name in original:
-                    older = import_edges(name, previous, suffix, run, rule, universe)
+                    older = import_edges(name, previous, suffix, run, rule, base_universe)
                     if older['status'] == 'ok':
-                        tolerated = {(boundary, target) for boundary, target, _ in boundary_hits(name, older['edges'], scoped)}
-                        quiet = {(edge['kind'], edge['specifier']) for edge in older['edges'] if edge['status'] == 'unresolved'}
-                for boundary, target, edge in boundary_hits(name, found_edges['edges'], scoped):
-                    key = boundary, target, edge['line']
-                    if key not in reported and (mode == 'inventory' or (boundary, target) not in tolerated):
+                        tolerated = Counter((boundary, target) for boundary, target, _ in boundary_hits(name, older['edges'], scoped))
+                        quiet = Counter((edge['kind'], edge['specifier']) for edge in older['edges'] if edge['status'] == 'unresolved')
+                ordinals = Counter()
+                for boundary, target, edge in sorted(boundary_hits(name, found_edges['edges'], scoped), key=lambda hit: hit[2]['line']):
+                    if mode != 'inventory' and tolerated[(boundary, target)] > 0:
+                        tolerated[(boundary, target)] -= 1
+                        continue
+                    ordinals[boundary, target, edge['line']] += 1
+                    key = boundary, target, edge['line'], ordinals[boundary, target, edge['line']]
+                    if key not in reported:
                         reported.add(key)
                         note(name, f"boundary {boundary} forbids importing {target} ({edge['kind']} {edge['specifier']!r})" + where,
                              edge['line'], 'import through an approved interface in the boundary allow list, or move the shared code')
-                for edge in found_edges['edges']:
-                    key = 'unresolved', edge['line'], edge['specifier']
-                    if edge['status'] != 'unresolved' or key in reported or (mode != 'inventory' and (edge['kind'], edge['specifier']) in quiet):
+                for edge in sorted((e for e in found_edges['edges'] if e['status'] == 'unresolved'), key=lambda e: e['line']):
+                    if mode != 'inventory' and quiet[(edge['kind'], edge['specifier'])] > 0:
+                        quiet[(edge['kind'], edge['specifier'])] -= 1
+                        continue
+                    ordinals['unresolved', edge['kind'], edge['specifier'], edge['line']] += 1
+                    key = 'unresolved', edge['kind'], edge['specifier'], edge['line'], ordinals['unresolved', edge['kind'], edge['specifier'], edge['line']]
+                    if key in reported:
                         continue
                     reported.add(key)
                     message = (f"cannot resolve {edge['kind']} {edge['specifier']!r} to a project file" if edge['specifier'] is not None

@@ -6,11 +6,18 @@
   an explicit `allow` interface, rule-local scope, an approved `base` and baseline tolerance for edges that already
   existed, Python source `roots`, JavaScript `aliases`, and `onUnresolved` (`report` by default). Python imports use
   the standard library parser; JavaScript-family imports use the new `imports` capability of the opt-in `js-family`
-  analyzer (pack version 1.1.0, analyzer contract 1). Failure semantics match Stage 6: a selected, authorized analyzer
+  analyzer (pack version 1.1.0, analyzer contract 2). Failure semantics match Stage 6: a selected, authorized analyzer
   that cannot run blocks; an unauthorized one leaves files unchecked. See [boundaries](docs/boundaries.md).
 - Core bytes change again. Adapter schema 1, existing rule contracts and proposal schemas are unchanged; an older Core
   rejects an adapter that selects the new rule. Acceptance is conditional on Stage 6 (PR #16).
 - Existing ESLint, Ruff and dependency-cruiser configuration is never read, edited or weakened.
+- Stage 7 remediation (provisional integration): the approved base and each current snapshot resolve imports against
+  their own file lists; an importer unchanged since the base is judged again when a project file it could resolve to
+  was removed, moved or (matching a forbid pattern) added; baseline tolerance counts occurrences, so a second import of a
+  tolerated target or a second non-literal dynamic import is new; every path in the rule must be canonical (no `./`,
+  trailing `/`, `..`, empty segments or surrounding whitespace) or the adapter is rejected; a file outside every
+  `from` scope is never read as a finding; two different pins for one analyzer in one adapter are rejected, and the
+  approval text lists the analyzer contracts of both rules.
 ## Unreleased - Stage 6 analyzer protocol and JavaScript-family pack
 
 - Add analyzer protocol 1 and the opt-in `js-family` pack: parser-based comment inspection for

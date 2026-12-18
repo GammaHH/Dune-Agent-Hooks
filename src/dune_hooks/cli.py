@@ -509,7 +509,7 @@ def describe(root, agent, home, snapshot=None):
     lines += [f'  {name}  sha256 {sha}' for name, sha in proof.items()]
     contracts = {n: core.RULES[n]['contract'] for n in config.get('rules', {})}
     lines.append(f'rule contracts: {contracts or "none"}')
-    analyzers = {n: core.ANALYZERS[n]['contract'] for n in config.get('rules', {}).get('comments', {}).get('analyzers', {})}
+    analyzers = {n: core.ANALYZERS[n]['contract'] for n in selected_analyzers(config.get('rules', {}))}
     if analyzers:
         lines.append(f'analyzer contracts: {analyzers}')
     lines.append(f'checker: {checker.name if checker else "none (built-in rules only)"}; timeout {timeout}s')

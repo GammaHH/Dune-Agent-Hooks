@@ -1049,3 +1049,28 @@ syntax, imports; scan_source uses Stage 6's decision queue, extended with the bo
 decided before reading any file) and with the base version of each changed boundary file in the analyzer plan; the
 boundary scan receives the approval snapshot guard; check --analyzers reports an incomplete analysis for either rule's
 analyzers. Stage 7 findings F1 to F5 are not yet remediated on this branch.
+
+## Stage 7 remediation F1–F5 (PROVISIONAL, 2026-12-19)
+
+Branch `claude/stage7-integration` (PR #17's branch and worktree untouched). Dispositions:
+
+- **F1 snapshot isolation — IMPLEMENTED.** Approved base, index/HEAD and working tree each resolve imports against their own
+  file list (`base_universe`, `current_universes`). An importer unchanged since the base gets decision `recheck` when a
+  resolvable project file was removed or moved, or a file matching a `forbid` pattern appeared; unrelated additions do not
+  re-send importers. No dependency graph.
+- **F2 occurrence identity — IMPLEMENTED.** `tolerated`/`quiet` are `Counter`s keyed `(boundary, target)` and
+  `(kind, specifier)` (specifier `None` for non-literal). Excess occurrences are reported; an unreadable or failed base
+  version tolerates nothing. Two existing tests encoded the old set semantics and were corrected to the occurrence semantics
+  (`test_a_pre_existing_edge_is_baseline_a_new_edge_or_new_file_is_not`,
+  `test_a_baseline_unresolved_import_is_not_reported_again_but_a_new_one_is`,
+  `test_a_pre_existing_javascript_edge_is_baseline_a_new_one_is_not`): each now asserts the second occurrence is reported.
+- **F3 canonical paths — IMPLEMENTED.** `project_pattern` rejects empty, `.` and `..` segments, trailing slash and
+  surrounding whitespace; roots and alias directories use the same check (`.` stays the one root spelling).
+- **F4 scope isolation — VERIFIED.** The queue's scope check precedes every read; new tests cover NUL/unreadable files
+  outside `from` in normal, staged and inventory modes. (On Windows `nul.py` is a reserved name, so fixtures use `blob.py`.)
+- **F5 analyzer ownership — IMPLEMENTED.** `validate_rules` rejects different pins for one analyzer across `comments` and
+  `dependencyBoundaries`; `describe()` lists analyzer contracts of both rules.
+
+Evidence: `tests/test_stage7_remediation.py` (30 tests) fails 23/30 on PR #17's head `50145c3`
+(`.local/stage7-before-fix/before-fix.log`) and passes 30/30 on the fix. 15 new controls (`RS` prefix) plus 6 re-anchored.
+Full regression (`.local/regression-20261218T1830500392818Z`): **616 tests OK, 298/298 controls detected, sourceRestored=true, liveSettingsUnchanged=true**, Core SHA-256 `b790affd8f59df9103323edad4293635d2c278608caf0a55de796b37c22ef3d9`. CI for this branch has not run yet (no PR opened); not accepted.
