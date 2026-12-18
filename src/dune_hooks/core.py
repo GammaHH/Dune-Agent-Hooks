@@ -1513,6 +1513,116 @@ def complexity_findings(current, base, thresholds, ratchet=False):
     return sorted(found, key=lambda hit: (hit['line'], COMPLEXITY_METRICS.index(hit['metric'])))
 
 
+DUPLICATION_LIMITS = {'files': 2000, 'bytes': 1 << 20, 'windows': 500000}
+STRUCTURE = {tokenize.INDENT: '\0INDENT', tokenize.DEDENT: '\0DEDENT'}
+
+
+def duplication_items(data):
+    """The ordered logical lines of one Python source, as comparable items, for Type-1 (exact) duplication.
+
+    Comments, blank lines, line breaks inside brackets, spacing and the width of indentation are dropped. Every other
+    token is kept exactly: identifiers, literals (their source text), keywords, operators and their order. Block
+    structure is kept as INDENT/DEDENT items. Each item is `{'tokens': (...), 'start': line, 'end': line}`.
+    """
+    if isinstance(data, str):
+        data = data.encode('utf-8')
+    items, line, first = [], [], None
+    try:
+        for token in tokenize.tokenize(io.BytesIO(data).readline):
+            if token.type in STRUCTURE:
+                items.append({'tokens': (STRUCTURE[token.type],), 'start': token.start[0], 'end': token.start[0], 'structure': True})
+            elif token.type == tokenize.NEWLINE:
+                if line:
+                    items.append({'tokens': tuple(line), 'start': first, 'end': token.start[0], 'structure': False})
+                line, first = [], None
+            elif token.type not in (tokenize.COMMENT, tokenize.NL, tokenize.ENCODING, tokenize.ENDMARKER):
+                if first is None:
+                    first = token.start[0]
+                line.append(token.string)
+        if line:
+            items.append({'tokens': tuple(line), 'start': first, 'end': first, 'structure': False})
+    except (tokenize.TokenError, SyntaxError, ValueError, UnicodeDecodeError) as error:
+        return {'status': 'parse-error', 'message': str(error), 'items': []}
+    return {'status': 'ok', 'items': items}
+
+
+def duplication_parameters(window, tokens):
+    """Explicit minimum size of a duplicate, in logical lines and in tokens; there is no default."""
+    if any(type(value) is not int or value < 1 for value in (window, tokens)):
+        raise ValueError('duplication needs integer window (logical lines) and tokens limits of 1 or more')
+    return window, tokens
+
+
+def duplication_index(files, window, tokens):
+    """Every window of `window` consecutive logical lines with at least `tokens` tokens, by SHA-256 fingerprint.
+
+    `files` maps project paths to source bytes or text. The result keeps a per-file status, so an unparsable file is
+    never treated as free of duplicates, and a `limit` status when the corpus is too large to index.
+    """
+    duplication_parameters(window, tokens)
+    if len(files) > DUPLICATION_LIMITS['files']:
+        return {'status': 'limit', 'message': f"more than {DUPLICATION_LIMITS['files']} files", 'files': {}, 'groups': {}}
+    statuses, groups, windows = {}, {}, 0
+    for name in sorted(files):
+        data = files[name]
+        if len(data) > DUPLICATION_LIMITS['bytes']:
+            statuses[name] = 'limit'
+            continue
+        parsed = duplication_items(data)
+        statuses[name] = parsed['status']
+        items = parsed['items']
+        lines = [index for index, item in enumerate(items) if not item['structure']]
+        for position in range(len(lines) - window + 1):
+            # `window` consecutive logical lines, with the INDENT/DEDENT markers between them but not around them
+            block = items[lines[position]:lines[position + window - 1] + 1]
+            real = [item for item in block if not item['structure']]
+            index = lines[position]
+            if sum(len(item['tokens']) for item in real) < tokens:
+                continue
+            windows += 1
+            if windows > DUPLICATION_LIMITS['windows']:
+                return {'status': 'limit', 'message': f"more than {DUPLICATION_LIMITS['windows']} windows", 'files': statuses, 'groups': {}}
+            fingerprint = hashlib.sha256(json.dumps([item['tokens'] for item in block], ensure_ascii=False,
+                                                    separators=(',', ':')).encode('utf-8')).hexdigest()
+            groups.setdefault(fingerprint, []).append((name, min(item['start'] for item in real), max(item['end'] for item in real), index))
+    return {'status': 'ok', 'files': statuses, 'groups': groups}
+
+
+def duplication_findings(current, base, window, tokens):
+    """Duplicated blocks that are new relative to the approved base, as `{fingerprint, file, line, end, current, base}`.
+
+    A block (fingerprint) is new when it occurs more often in the current corpus than in the base corpus. Occurrences
+    in files unchanged since the base cannot add to the count, so the extra ones are in changed files, and every
+    occurrence in a changed file is reported: which copy is the new one is not decidable from the text. A block that
+    occurs once is never a duplicate. A base file that could not be indexed contributes nothing and tolerates nothing.
+    `current` and `base` map paths to source; a path missing from `base` is a new file.
+    """
+    now, before = duplication_index(current, window, tokens), duplication_index(base, window, tokens)
+    if now['status'] != 'ok' or before['status'] != 'ok':
+        return {'status': 'limit', 'message': (now if now['status'] != 'ok' else before)['message'], 'findings': [], 'files': now['files']}
+    changed = {name for name in current if current[name] != base.get(name)}
+    found = []
+    for fingerprint, places in now['groups'].items():
+        earlier = len(before['groups'].get(fingerprint, ()))
+        if len(places) < 2 or len(places) <= earlier:
+            continue
+        for name, line, end, _ in sorted(places):
+            if name in changed:
+                found.append({'fingerprint': fingerprint, 'file': name, 'line': line, 'end': end,
+                              'current': len(places), 'base': earlier})
+    found.sort(key=lambda hit: (hit['file'], hit['line'], hit['end'], hit['fingerprint']))
+    regions = []
+    for hit in found:
+        if regions and regions[-1]['file'] == hit['file'] and hit['line'] <= regions[-1]['end']:
+            region = regions[-1]
+            region['end'], region['windows'] = max(region['end'], hit['end']), region['windows'] + 1
+            region['current'], region['base'] = max(region['current'], hit['current']), min(region['base'], hit['base'])
+        else:
+            regions.append({'file': hit['file'], 'line': hit['line'], 'end': hit['end'], 'windows': 1,
+                            'current': hit['current'], 'base': hit['base']})
+    return {'status': 'ok', 'findings': found, 'regions': regions, 'files': now['files']}
+
+
 JS_RESOLVE = ('.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.json')
 JS_SWAPS = {'.js': ('.ts', '.tsx'), '.jsx': ('.tsx',), '.mjs': ('.mts',), '.cjs': ('.cts',)}
 DYNAMIC_CALLS = ('__import__', 'import_module', 'importlib.import_module')

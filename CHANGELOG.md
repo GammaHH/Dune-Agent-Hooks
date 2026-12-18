@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased - Stage 8B Type-1 duplication evaluator (evaluator only, PROVISIONAL)
+
+- Add the deterministic Python Type-1 duplication evaluator to `core.py` (formatting-insensitive exact token fingerprints over logical-line windows, occurrence counting against the approved base, limits). Not wired to any rule, hook or approval proof; rule integration and other languages are conditional. See [duplication](docs/duplication.md).
+
 ## Unreleased - Stage 8A complexity evaluator (evaluator only, PROVISIONAL)
 
 - Add the deterministic Python complexity evaluator to `core.py` (cyclomatic, nesting, length, parameters, lexical function identity, explicit thresholds, opt-in base-relative ratchet, resource limits). It is not wired to any rule, hook or approval proof yet; rule integration and JavaScript are conditional. See [complexity](docs/complexity.md).

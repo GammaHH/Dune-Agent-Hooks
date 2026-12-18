@@ -1082,3 +1082,12 @@ Evaluator only: `function_metrics`, `complexity_thresholds`, `complexity_finding
 `tests/test_complexity.py` (18 tests) with hand-derived golden fixtures `tests/golden/complexity.json` (7 cases); 16
 controls `complexity-*` (all detected in an isolated run). IMPLEMENTED/VERIFIED locally for the evaluator.
 CONDITIONAL: rule integration, adapter schema, approval contract, JavaScript capability. Full regression (`.local/regression-20261218T1902559602151Z`): **634 tests OK, 314/314 controls detected, sourceRestored=true, liveSettingsUnchanged=true**, Core SHA-256 `8b05fcab266852fb3fcf5a61c007fb8f68ac4016e21b87b224afac94a1bcd66c`. CI is pending until a PR exists; not accepted.
+
+## Stage 8B Type-1 duplication evaluator (PROVISIONAL, 2026-12-19)
+
+Branch `claude/stage8b-duplication` (worktree `D:\Dune-Stage8B`), stacked on `claude/stage8a-complexity` @ `52bea21`.
+Evaluator only: `duplication_items`, `duplication_parameters`, `duplication_index`, `duplication_findings` in `core.py`;
+`docs/duplication.md`; `tests/test_duplication.py` (23 tests) with hand-derived golden fixtures
+`tests/golden/duplication.json` (5 cases); 15 controls `duplication-*` (all detected in an isolated run).
+CONDITIONAL: rule integration, adapter schema, approval contract, JavaScript and cross-language duplication.
+Full regression (`.local/regression-20261218T1924594699678Z`): **657 tests OK, 329/329 controls detected, sourceRestored=true, liveSettingsUnchanged=true**, Core SHA-256 `ce980586460cdb72a89a5975e02ba28310973ba5b0f0a6b392f443a9b7455cb2`. CI pending until the PR runs; not accepted.

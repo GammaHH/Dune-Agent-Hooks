@@ -543,6 +543,36 @@ MUTATIONS += [
      AZ + 'Documentation.test_every_document_that_describes_analyzers_agrees_on_the_entries_and_the_proof'),
 ]
 
+DP = 'test_duplication.'
+MUTATIONS += [
+    ('duplication-comments-dropped', 'elif token.type not in (tokenize.COMMENT, tokenize.NL, tokenize.ENCODING, tokenize.ENDMARKER):',
+     'elif token.type not in (tokenize.NL, tokenize.ENCODING, tokenize.ENDMARKER):', DP + 'Golden.test_every_golden_case_matches_its_hand_derived_items'),
+    ('duplication-structure-kept', 'if token.type in STRUCTURE:', 'if False:', DP + 'Golden.test_every_golden_case_matches_its_hand_derived_items'),
+    ('duplication-literals-kept', 'line.append(token.string)', "line.append('' if token.type in (tokenize.NUMBER, tokenize.STRING) else token.string)",
+     DP + 'Normalization.test_identifiers_literals_operators_and_statement_order_are_kept'),
+    ('duplication-identifiers-kept', 'line.append(token.string)', "line.append('' if token.type == tokenize.NAME else token.string)",
+     DP + 'Normalization.test_identifiers_literals_operators_and_statement_order_are_kept'),
+    ('duplication-min-tokens', "if sum(len(item['tokens']) for item in real) < tokens:", 'if False:',
+     DP + 'Windows.test_window_counts_logical_lines_and_the_minimum_is_inclusive'),
+    ('duplication-window-count', 'for position in range(len(lines) - window + 1):', 'for position in range(len(lines) - window):',
+     DP + 'Windows.test_window_counts_logical_lines_and_the_minimum_is_inclusive'),
+    ('duplication-baseline-count', "if len(places) < 2 or len(places) <= earlier:", 'if len(places) < 2:',
+     DP + 'NewDuplication.test_a_duplicate_that_already_existed_is_baseline_and_moves_do_not_change_counts'),
+    ('duplication-single-occurrence', "if len(places) < 2 or len(places) <= earlier:", 'if len(places) <= earlier:',
+     DP + 'NewDuplication.test_a_block_that_occurs_once_is_never_a_duplicate'),
+    ('duplication-changed-files-only', 'if name in changed:', 'if True:',
+     DP + 'NewDuplication.test_unchanged_files_never_carry_findings'),
+    ('duplication-limit-files', "if len(files) > DUPLICATION_LIMITS['files']:", 'if False:', DP + 'Limits.test_too_many_files_or_windows_is_a_limit_never_a_pass'),
+    ('duplication-limit-windows', "if windows > DUPLICATION_LIMITS['windows']:", 'if False:', DP + 'Limits.test_too_many_files_or_windows_is_a_limit_never_a_pass'),
+    ('duplication-limit-bytes', "if len(data) > DUPLICATION_LIMITS['bytes']:", 'if False:',
+     DP + 'Limits.test_an_oversized_file_is_a_limit_for_that_file_only'),
+    ('duplication-limit-base', "if now['status'] != 'ok' or before['status'] != 'ok':", "if now['status'] != 'ok':",
+     DP + 'Limits.test_a_limit_in_the_base_is_reported_even_when_the_current_corpus_is_small'),
+    ('duplication-explicit-parameters', 'if any(type(value) is not int or value < 1 for value in (window, tokens)):', 'if False:',
+     DP + 'Windows.test_parameters_are_explicit_integers_of_one_or_more'),
+    ('duplication-region-merge', "if regions and regions[-1]['file'] == hit['file'] and hit['line'] <= regions[-1]['end']:", 'if False:',
+     DP + 'NewDuplication.test_overlapping_windows_merge_into_one_region'),
+]
 CX = 'test_complexity.'
 MUTATIONS += [
     ('complexity-bool-operands', 'return len(node.values) - 1', 'return 1', CX + 'Metrics.test_cyclomatic_counts_each_decision_and_nothing_else'),

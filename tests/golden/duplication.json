@@ -1,0 +1,142 @@
+{
+ "description": "Golden items for core.duplication_items. Sources are hand-written; expected items were derived by hand from the rules in docs/duplication.md, not copied from program output. Structure items are the strings INDENT and DEDENT.",
+ "cases": [
+  {
+   "name": "comments-blank-lines-and-dedent",
+   "why": "Comments and blank lines vanish; the def, the indented return and the dedent keep their order.",
+   "source": "def f(a):\n    # note\n    return a + 1  # tail\n\nx = f(2)\n",
+   "items": [
+    {
+     "tokens": [
+      "def",
+      "f",
+      "(",
+      "a",
+      ")",
+      ":"
+     ],
+     "start": 1,
+     "end": 1
+    },
+    "INDENT",
+    {
+     "tokens": [
+      "return",
+      "a",
+      "+",
+      "1"
+     ],
+     "start": 3,
+     "end": 3
+    },
+    "DEDENT",
+    {
+     "tokens": [
+      "x",
+      "=",
+      "f",
+      "(",
+      "2",
+      ")"
+     ],
+     "start": 5,
+     "end": 5
+    }
+   ]
+  },
+  {
+   "name": "bracketed-continuation-is-one-line",
+   "why": "Line breaks and a comment inside brackets do not split the logical line; its range covers all physical lines.",
+   "source": "total = compute(\n    a,\n    b,   # second\n)\nif total:\n    pass\n",
+   "items": [
+    {
+     "tokens": [
+      "total",
+      "=",
+      "compute",
+      "(",
+      "a",
+      ",",
+      "b",
+      ",",
+      ")"
+     ],
+     "start": 1,
+     "end": 4
+    },
+    {
+     "tokens": [
+      "if",
+      "total",
+      ":"
+     ],
+     "start": 5,
+     "end": 5
+    },
+    "INDENT",
+    {
+     "tokens": [
+      "pass"
+     ],
+     "start": 6,
+     "end": 6
+    },
+    "DEDENT"
+   ]
+  },
+  {
+   "name": "literals-kept-as-written",
+   "why": "Literals are compared by their source text: quotes, prefixes, radix and underscores stay.",
+   "source": "s = 'a' \"b\"\nn = 0x10 + 1_0\n",
+   "items": [
+    {
+     "tokens": [
+      "s",
+      "=",
+      "'a'",
+      "\"b\""
+     ],
+     "start": 1,
+     "end": 1
+    },
+    {
+     "tokens": [
+      "n",
+      "=",
+      "0x10",
+      "+",
+      "1_0"
+     ],
+     "start": 2,
+     "end": 2
+    }
+   ]
+  },
+  {
+   "name": "semicolon-joined-statements-are-one-line",
+   "why": "Statements joined by semicolons stay one logical line with the semicolon token; they are not equal to two lines.",
+   "source": "a = 1; b = 2\n",
+   "items": [
+    {
+     "tokens": [
+      "a",
+      "=",
+      "1",
+      ";",
+      "b",
+      "=",
+      "2"
+     ],
+     "start": 1,
+     "end": 1
+    }
+   ]
+  },
+  {
+   "name": "empty-and-comment-only",
+   "why": "Nothing to compare.",
+   "source": "# only a comment\n\n",
+   "items": []
+  }
+ ]
+}
