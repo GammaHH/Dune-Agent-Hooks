@@ -17,12 +17,27 @@
   `.js .cjs .mjs .jsx .ts .cts .mts .tsx` through `rules.comments.analyzers` (see [analyzers](docs/analyzers.md)).
   The Core still works without Node or any parser; adapters that do not opt in behave exactly as before.
 - Availability, selection and authorization are separate: the adapter pins the SHA-256 of one CommonJS `@babel/parser`
-  file, the approval proof binds it, and only the approved Stop hook or `dune check --analyzers` runs it. A missing,
-  changed, incompatible, failing, timed-out or invalid analyzer blocks; it is never a pass.
+  file, the approval proof binds it, and only the approved Stop hook, `dune check --analyzers` or `dune policy syntax`
+  runs it, each on one adapter snapshot whose bytes are re-verified before every analyzer starts. A missing, changed,
+  incompatible, failing, timed-out or invalid analyzer blocks, also for deletion-only changes; it is never a pass.
+- Review remediation: the parser file is the only module the analyzer loads (a loader restriction, not an OS sandbox);
+  each of the eight extensions has an explicit module format and `.mts`/`.cts` TypeScript rules; comment scans and
+  syntax comparison share one input limit; requests are limited by serialized size; stdout and stderr are read with
+  bounds; timeout and cancellation are defined for Windows and Linux.
+- Round 2 remediation (analyzer contract 2, protocol 1): files that need no analysis (rename exemption, unchanged,
+  out of scope) are no longer sent to the analyzer, and an analyzer failure is never masked by a rename or the
+  baseline; `dune approve` uses one validated approval snapshot and stores only the proof the human confirmed (a change
+  during review refuses with nothing approved); an interrupted or timed-out exchange kills and reaps the direct child
+  and shares one grace deadline between its reader threads; `.cts` top-level await is `cannot parse`. The pack's
+  analyzer contract is now 2: this is a prerelease, so no published approval exists, but approvals recorded against
+  contract 1 are stale and need explicit re-approval. Adapters without analyzers, every rule contract and every schema
+  are unchanged. Inventory never gates because of findings (exit 0 when the check completed); an authorized analyzer
+  that did not finish (or any operational error) exits 1 with the partial report kept (`analysisIncomplete`); unchecked
+  or unauthorized analysis still exits 0.
 - Add `dune policy analyzers` (read-only availability and pin) and `dune policy syntax` (normalized syntax comparison,
   which is not behavioural equivalence). Read-only `check`, discovery and proposal review execute nothing.
 - Core bytes change; adapter schema 1, every rule contract and proposal schemas 1 and 2 are unchanged, so existing
-  approvals stay current. `policy compat` knows the analyzer table of installed Cores.
+  approvals of adapters without analyzers stay current. `policy compat` knows the analyzer table of installed Cores.
 - Tests: synthetic protocol analyzers plus a real `@babel/parser` integration (pinned in `tests/parsers`, provisioned by
   `npm ci --ignore-scripts` in CI and `tools/Invoke-Regression.ps1`), and mutation controls for each behaviour.
 ## Unreleased - Stage 5 rule lifecycle

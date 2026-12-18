@@ -10,8 +10,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import textwrap
+import time
+import unittest
 from unittest.mock import patch
 
 from test_dune_cli import Dune, IGNORE
@@ -107,6 +110,17 @@ SYNTHETIC = textwrap.dedent('''
         sys.exit(3)
     elif mode == 'sleep':
         time.sleep(30)
+    elif mode == 'grandchild':
+        import subprocess
+        subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)'])
+        time.sleep(30)
+    elif mode == 'flood':
+        while True:
+            sys.stdout.write('x' * 65536)
+            sys.stdout.flush()
+    elif mode == 'stderr-flood':
+        sys.stderr.write('e' * 3000000)
+        sys.exit(1)
     elif mode == 'large':
         sys.stdout.write('"' + 'x' * 4096 + '"')
         sys.exit(0)
@@ -189,7 +203,7 @@ class Selection(Analyzers):
         self.adapter_with()
         selected = core.adapter(self.repo)[3]
         self.assertEqual(plain['dune:rule-contracts'], core.digest(core.encode({'comments': 2})))
-        self.assertEqual(selected['dune:rule-contracts'], core.digest(core.encode({'comments': 2, 'analyzer:js-family': 1})))
+        self.assertEqual(selected['dune:rule-contracts'], core.digest(core.encode({'comments': 2, 'analyzer:js-family': 2})))
         self.assertNotEqual(plain['.dune-hook.json'], selected['.dune-hook.json'])
         self.adapter_with({'js-family': {'parser': '@babel/parser', 'sha256': '1' * 64}})
         self.assertNotEqual(core.adapter(self.repo)[3]['.dune-hook.json'], selected['.dune-hook.json'])
@@ -204,7 +218,7 @@ class Selection(Analyzers):
                           'dependencyBoundaries': 1, 'sha256': 1, 'evidence': 1})
         pack = catalog['analyzers']['js-family']
         self.assertEqual((pack['contract'], pack['version'], pack['protocol'], pack['parsers']),
-                         (1, '1.1.0', 1, ['@babel/parser']))
+                         (2, '1.1.0', 1, ['@babel/parser']))
         self.assertEqual(pack['suffixes'], ['.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx'])
         self.assertTrue(pack['executesProjectCode'] and pack['optIn'])
         self.assertIs(catalog['rules']['comments']['executesProjectCode'], False)
@@ -276,6 +290,98 @@ class Protocol(Analyzers):
         with patch.object(core, 'analyzer_command', side_effect=PermissionError('denied')):
             result = core.run_analyzer(self.repo, 'js-family', PIN, 'comments', [('0', 'a.js', 'x')], core.time.monotonic() + 9)
         self.assertEqual(result['status'], 'unavailable')
+
+    def spied(self):
+        seen = []
+        genuine = core.exchange
+
+        def spy(command, request, *rest):
+            outcome = genuine(command, request, *rest)
+            seen.append((request, outcome))
+            return outcome
+        return patch.object(core, 'exchange', spy), seen
+
+    def started(self):
+        processes = []
+
+        class Recording(subprocess.Popen):
+            def __init__(inner, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                processes.append(inner)
+        return patch.object(core.subprocess, 'Popen', Recording), processes
+
+    def test_comments_and_syntax_share_one_input_size_limit(self):
+        self.synthetic('ok')
+        text = ('x' * 40 + '\n').encode()
+        self.assertIsNone(core.file_limit(text))
+        with patch.dict(core.ANALYZER_LIMITS, {'file': len(text)}):
+            self.assertIsNone(core.file_limit(text))
+            exact = core.syntax_compare(self.repo, PIN, 'a.js', text, text)
+            over = core.syntax_compare(self.repo, PIN, 'a.js', text, text + b'y')
+            self.assertEqual(core.file_limit(text + b'y'), 'the file is larger than the analyzer limit')
+        self.assertEqual(exact['status'], 'ok')
+        self.assertEqual((over['status'], over.get('message')), ('limit', 'the file is larger than the analyzer limit'))
+        self.assertEqual(self.calls, ['ok'])
+
+    def test_the_serialized_request_is_limited_not_the_utf8_length(self):
+        self.synthetic('ok')
+        text = '\u00e9' * 300
+        self.assertEqual(len(text.encode()), 600)
+        self.assertEqual(core.wire_size(text), len(json.dumps(text)))
+        self.assertGreater(core.wire_size(text), 1800)
+        patcher, seen = self.spied()
+        with patcher:
+            accepted = self.exchange('ok', files=[('0', 'a.js', text)])
+        self.assertEqual(accepted['status'], 'ok')
+        request = seen[0][0]
+        self.assertTrue(request.isascii())
+        self.assertGreater(len(request), 1800)
+        patcher, seen = self.spied()
+        with patcher:
+            exact = self.exchange('ok', files=[('0', 'a.js', text)], request=len(request))
+            over = self.exchange('ok', files=[('0', 'a.js', text)], request=len(request) - 1)
+        self.assertEqual((exact['status'], len(seen)), ('ok', 1))
+        self.assertEqual(over['status'], 'limit')
+        self.assertIn(f'{len(request)} bytes', over['message'])
+
+    def test_stdout_is_read_with_a_bound_and_the_process_is_stopped(self):
+        patcher, seen = self.spied()
+        recorder, processes = self.started()
+        with patcher, recorder:
+            result = self.exchange('flood', output=4096, seconds=3)
+        self.assertEqual(result['status'], 'invalid-output')
+        self.assertIn('exceeds the limit', result['message'])
+        self.assertEqual(seen[0][1].status, 'overflow')
+        self.assertLessEqual(len(seen[0][1].stdout), 4097)
+        self.assertTrue(all(process.poll() is not None for process in processes))
+
+    def test_stderr_is_read_with_a_bound_and_drained(self):
+        patcher, seen = self.spied()
+        with patcher:
+            result = self.exchange('stderr-flood', stderr=2048)
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(seen[0][1].status, 'exited')
+        self.assertLessEqual(len(seen[0][1].stderr), 2049)
+        self.assertLess(len(result['message']), 400)
+        self.assertIn('exited with status 1: eeee', result['message'])
+
+    def test_a_timeout_terminates_the_process_dune_started(self):
+        recorder, processes = self.started()
+        begin = time.monotonic()
+        with recorder:
+            result = self.exchange('sleep', seconds=1)
+        self.assertEqual(result['status'], 'timeout')
+        self.assertLess(time.monotonic() - begin, 20)
+        analyzers = [process for process in processes if str(self.script) in map(str, process.args)]
+        self.assertEqual(len(analyzers), 1)
+        self.assertIsNotNone(analyzers[0].poll())
+
+    def test_a_descendant_holding_the_pipes_cannot_extend_the_exchange(self):
+        begin = time.monotonic()
+        result = self.exchange('grandchild', seconds=1, grace=1)
+        elapsed = time.monotonic() - begin
+        self.assertEqual(result['status'], 'timeout')
+        self.assertLess(elapsed, 8, 'the exchange waited for a descendant that holds the pipes')
 
 
 class Scans(Analyzers):
@@ -378,6 +484,14 @@ class Scans(Analyzers):
         self.calls.clear()
         with patch.dict(core.ANALYZER_LIMITS, {'bytes': 7}):
             self.assertEqual((len(self.scan(self.rule)[0]), len(self.calls)), (5, 5))
+
+    def test_batches_are_bounded_by_serialized_bytes_not_file_bytes(self):
+        for index in range(2):
+            (self.repo / 'lib' / f'c{index}.js').write_bytes(b'\x01' * 20 + bytes([65 + index]) + b'\n')
+        self.calls.clear()
+        with patch.dict(core.ANALYZER_LIMITS, {'bytes': 200}):
+            found, _, analysis = self.scan(self.rule)
+        self.assertEqual((len(self.calls), analysis['js-family']['files']), (2, 2))
 
     def test_staged_scans_index_blobs_and_inventory_ignores_the_base(self):
         self.write('lib/staged.js', 'a\n// staged\n')
@@ -496,7 +610,7 @@ class Authorization(Analyzers):
         self.assertEqual(report['selected']['js-family']['pinMatchesInstalledFile'], False)
         self.assertFalse(report['parsers']['js-family:@babel/parser']['available'])
         self.assertEqual(report['node']['available'], shutil.which('node') is not None)
-        self.assertEqual(report['analyzers']['js-family']['contract'], 1)
+        self.assertEqual(report['analyzers']['js-family']['contract'], 2)
         self.assertEqual({p: p.read_bytes() for p in self.repo.rglob('*') if p.is_file() and '.git' not in p.parts}, before)
         self.assertEqual(self.calls, [])
 
@@ -526,6 +640,233 @@ class Authorization(Analyzers):
             self.assertIn('does not accept: file', err)
 
 
+class Snapshots(Analyzers):
+    """One read of the adapter bytes serves parsing, validation, the approval proof and the execution settings."""
+
+    def setUp(self):
+        super().setUp()
+        self.synthetic('ok')
+        self.rule = self.adapter_with()
+        self.write('lib/new.js', '// comment\n')
+        self.approve()
+        self.calls.clear()
+
+    def flipping(self):
+        target = (self.repo / '.dune-hook.json').resolve()
+        replacement = target.read_bytes() + b' '
+        genuine = Path.read_bytes
+        reads = []
+
+        def read_bytes(path):
+            data = genuine(path)
+            if path.resolve() == target:
+                reads.append(path)
+                if len(reads) > 1:
+                    return replacement
+            return data
+        return patch.object(Path, 'read_bytes', read_bytes), reads
+
+    def test_one_read_of_the_adapter_serves_parsing_validation_and_proof(self):
+        patcher, reads = self.flipping()
+        with patcher:
+            snapshot = core.adapter_snapshot(self.repo)
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(snapshot.proof['.dune-hook.json'], core.digest(snapshot.raw))
+        self.assertEqual(snapshot.config, json.loads(snapshot.raw))
+        self.assertEqual(snapshot.rules['comments']['analyzers'], PIN)
+        self.assertEqual(core.adapter(self.repo)[3], snapshot.proof)
+
+    def test_the_stop_hook_starts_no_analyzer_when_the_adapter_changes_after_its_snapshot(self):
+        patcher, reads = self.flipping()
+        with patcher, self.assertRaisesRegex(ValueError, 'adapter changed after its snapshot'):
+            self.stop()
+        self.assertGreaterEqual(len(reads), 2)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.stop().get('decision'), 'block')
+        self.assertEqual(self.calls, ['ok'])
+
+    def test_check_analyzers_starts_no_analyzer_when_the_adapter_changes_after_its_snapshot(self):
+        patcher, _ = self.flipping()
+        with patcher:
+            code, out, err = self.dune('check', '--project', self.repo, '--analyzers')
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('adapter changed after its snapshot', err)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.dune('check', '--project', self.repo, '--analyzers')[0], 1)
+        self.assertEqual(self.calls, ['ok'])
+
+    def test_syntax_comparison_starts_no_analyzer_when_the_adapter_changes_after_its_snapshot(self):
+        self.write('lib/new.js', 'const a = 1;\n')
+        self.commit('track')
+        self.calls.clear()
+        patcher, _ = self.flipping()
+        with patcher:
+            code, out, err = self.dune('policy', 'syntax', '--project', self.repo, '--file', 'lib/new.js')
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('adapter changed after its snapshot', err)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.dune('policy', 'syntax', '--project', self.repo, '--file', 'lib/new.js')[0], 0)
+        self.assertEqual(self.calls, ['ok'])
+
+    def test_the_policy_syntax_checks_use_the_snapshot_of_a_valid_unapproved_adapter(self):
+        self.adapter_with({'js-family': {'parser': '@babel/parser', 'sha256': '5' * 64}})
+        self.calls.clear()
+        code, out, err = self.dune('policy', 'syntax', '--project', self.repo, '--file', 'lib/new.js')
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('must be approved first', err)
+        self.assertEqual(self.calls, [])
+
+
+class DeletionOnly(Analyzers):
+    """Analyzer failure is decided before the added-lines filter, so deleting lines never hides it."""
+
+    def setUp(self):
+        super().setUp()
+        self.synthetic('ok')
+        self.write('lib/keep.js', 'const a = 1;\nconst b = 2;\n')
+        self.commit('baseline')
+        self.base = self.git('rev-parse', 'HEAD')
+        self.rule = self.adapter_with()
+        self.rule['base'] = self.base
+        self.write('lib/keep.js', 'const a = 1;\n')
+        self.calls.clear()
+
+    FAILURES = (('report', 'unavailable'), ('report-incompatible', 'incompatible'), ('nonzero', 'failed'),
+                ('not-json', 'invalid-output'), ('identity', 'invalid-output'))
+
+    def test_a_valid_deletion_is_analyzed_and_passes(self):
+        found, unchecked, analysis = self.scan(self.rule)
+        self.assertEqual((found, unchecked, self.calls, analysis['js-family']['status']), ([], [], ['ok'], 'ok'))
+
+    def test_every_analyzer_failure_blocks_a_deletion_only_change(self):
+        for mode, status in self.FAILURES:
+            with self.subTest(mode=mode):
+                self.synthetic(mode)
+                found, unchecked, analysis = self.scan(self.rule)
+                self.assertEqual([item['file'] for item in found], ['lib/keep.js'])
+                self.assertTrue(found[0]['message'].startswith(f'analyzer js-family {status}: '), found)
+                self.assertEqual((unchecked, analysis['js-family']['status']), ([], status))
+
+    def test_the_same_failures_block_staged_deletions(self):
+        self.git('add', 'lib/keep.js')
+        found, _, _ = self.scan(self.rule, 'staged')
+        self.assertEqual(found, [])
+        for mode, status in self.FAILURES:
+            with self.subTest(mode=mode):
+                self.synthetic(mode)
+                found, unchecked, _ = self.scan(self.rule, 'staged')
+                self.assertEqual([(item['file'], item['scope']) for item in found], [('lib/keep.js', 'staged')])
+                self.assertTrue(found[0]['message'].startswith(f'analyzer js-family {status}: '), found)
+                self.assertEqual(unchecked, [])
+
+    def test_a_deletion_that_leaves_an_unparsable_file_is_a_parse_error(self):
+        self.write('lib/broken.js', 'SYNTAX\nx\n')
+        self.commit('broken baseline')
+        self.rule['base'] = self.git('rev-parse', 'HEAD')
+        self.write('lib/broken.js', 'SYNTAX\n')
+        found, _, _ = self.scan(self.rule)
+        self.assertEqual(self.text(found), ['lib/broken.js: comments: cannot parse (synthetic syntax error); fix the file'])
+
+    def test_an_unauthorized_scan_still_neither_runs_nor_lists_a_pure_deletion(self):
+        self.assertEqual(self.scan(self.rule, run=False)[:2], ([], []))
+        self.assertEqual(self.calls, [])
+
+    def test_a_deleted_file_is_not_analyzed(self):
+        self.synthetic('nonzero')
+        self.git('rm', '-q', '-f', 'lib/keep.js')
+        self.assertEqual(self.scan(self.rule)[:2], ([], []))
+        self.assertEqual(self.calls, [])
+
+
+class SingleFileLoader(Analyzers):
+    """The pinned parser file is the only code the analyzer loads. This is a loader restriction, not an OS sandbox."""
+    TREE = "{comments: [{start: 0, end: 7}], program: {type: 'Program', body: []}}"
+
+    def setUp(self):
+        super().setUp()
+        self.assertIsNotNone(shutil.which('node'), 'node must be on PATH')
+        self.package = self.repo / 'node_modules' / '@babel' / 'parser'
+        (self.package / 'lib').mkdir(parents=True)
+        (self.package / 'package.json').write_text(
+            json.dumps({'name': '@babel/parser', 'version': '7.0.0', 'main': 'lib/index.js'}), encoding='utf-8')
+        self.marker = self.directory / 'marker.txt'
+        self.mark = f'require("fs").writeFileSync({json.dumps(str(self.marker))}, "loaded");'
+
+    def analyze(self, source, **siblings):
+        (self.package / 'lib' / 'index.js').write_text(source, encoding='utf-8')
+        for name, text in siblings.items():
+            (self.package / 'lib' / name.replace('_', '.')).write_text(text, encoding='utf-8')
+        sha = core.parser_report(self.repo)['js-family:@babel/parser']['sha256']
+        pins = {'js-family': {'parser': '@babel/parser', 'sha256': sha}}
+        return core.run_analyzer(self.repo, 'js-family', pins, 'comments', [('0', 'a.js', '// note\n')],
+                                 core.time.monotonic() + 60)
+
+    def test_a_single_file_parser_that_loads_nothing_works(self):
+        result = self.analyze(f'exports.parse = function () {{ return {self.TREE}; }};')
+        self.assertEqual((result['status'], result['results']['0']['comments']), ('ok', [{'first': 1, 'last': 1, 'kind': 'comment'}]))
+
+    def test_loading_a_builtin_module_during_initialization_is_refused(self):
+        result = self.analyze(self.mark + f'\nexports.parse = function () {{ return {self.TREE}; }};')
+        self.assertEqual(result['status'], 'incompatible')
+        self.assertIn('other modules (fs)', result['message'])
+        self.assertFalse(self.marker.exists())
+
+    def test_loading_a_project_file_next_to_the_parser_is_refused(self):
+        result = self.analyze(f'require("./other.js");\nexports.parse = function () {{ return {self.TREE}; }};',
+                              other_js=self.mark)
+        self.assertEqual(result['status'], 'incompatible')
+        self.assertIn('other modules (./other.js)', result['message'])
+        self.assertFalse(self.marker.exists())
+
+    def test_loading_a_module_while_parsing_is_refused(self):
+        result = self.analyze(f'exports.parse = function () {{ {self.mark} return {self.TREE}; }};')
+        self.assertEqual(result['status'], 'incompatible')
+        self.assertIn('while parsing', result['message'])
+        self.assertFalse(self.marker.exists())
+
+    def test_a_refused_load_swallowed_during_initialization_is_still_reported(self):
+        result = self.analyze(f'try {{ require("fs"); }} catch (error) {{}}\nexports.parse = function () {{ return {self.TREE}; }};')
+        self.assertEqual(result['status'], 'incompatible')
+        self.assertIn('other modules (fs)', result['message'])
+        self.assertNotIn('while parsing', result['message'])
+
+    def test_a_refused_load_that_the_parser_swallows_is_still_reported(self):
+        result = self.analyze(f'exports.parse = function () {{ try {{ require("child_process"); }} catch (error) {{}} '
+                              f'return {self.TREE}; }};')
+        self.assertEqual(result['status'], 'incompatible')
+        self.assertIn('child_process', result['message'])
+
+    def test_the_parser_sees_no_process_or_buffer_globals(self):
+        tree = self.TREE.replace('comments: [{start: 0, end: 7}]',
+                                 "comments: typeof process === 'undefined' && typeof Buffer === 'undefined' ? [{start: 0, end: 7}] : []")
+        result = self.analyze(f'exports.parse = function () {{ return {tree}; }};')
+        self.assertEqual((result['status'], len(result['results']['0']['comments'])), ('ok', 1))
+
+
+class Documentation(unittest.TestCase):
+    def read(self, name):
+        return (ROOT / 'docs' / name).read_text(encoding='utf-8')
+
+    def test_the_analyzer_document_names_every_execution_entry_and_the_inventory_exit(self):
+        text = self.read('analyzers.md')
+        for phrase in ('## Where an analyzer runs', 'Stop hook', 'dune check --analyzers', 'dune policy syntax',
+                       'adapter snapshot', 'inventory', 'exit 0', 'not an operating-system sandbox',
+                       'changeReasons.analyzers', 'restore', 'rollback'):
+            self.assertIn(phrase, text)
+
+    def test_every_document_that_describes_analyzers_agrees_on_the_entries_and_the_proof(self):
+        for name in ('cli.md', 'contracts.md', 'skill.md', 'usage.md', 'lifecycle.md'):
+            with self.subTest(document=name):
+                text = self.read(name)
+                self.assertIn('analyzers.md', text)
+        for name in ('cli.md', 'skill.md'):
+            text = self.read(name)
+            for phrase in ('dune check --analyzers', 'dune policy syntax'):
+                self.assertIn(phrase, text)
+        self.assertIn('`analyzers`', self.read('lifecycle.md'))
+        self.assertIn('changeReasons.analyzers', self.read('skill.md'))
+
+
 class Compatibility(Analyzers):
     CORE_TEXT = ("ADAPTER_SCHEMA = 1\nRULES = {'comments': {'contract': 2}}\n"
                  "ANALYZERS = {'js-family': {'contract': 1, 'suffixes': JS}}\n")
@@ -533,7 +874,7 @@ class Compatibility(Analyzers):
     def test_installed_core_analyzer_contracts_are_parsed_statically(self):
         self.assertEqual(lifecycle.parse_analyzers(self.CORE_TEXT.encode()), {'js-family': 1})
         self.assertEqual(lifecycle.parse_analyzers(b'ADAPTER_SCHEMA = 1\n'), {})
-        self.assertEqual(lifecycle.parse_analyzers(core.Path(core.__file__).read_bytes()), {'js-family': 1})
+        self.assertEqual(lifecycle.parse_analyzers(core.Path(core.__file__).read_bytes()), {'js-family': 2})
         for text in ("ANALYZERS = dict()\n", "ANALYZERS = {'x': 1}\n", "ANALYZERS = {'x': {'contract': '1'}}\n",
                      "ANALYZERS = {'x': {'contract': 1.5}}\n", "ANALYZERS = {'x': {}}\n"):
             with self.subTest(text=text), self.assertRaises(ValueError):
@@ -547,10 +888,10 @@ class Compatibility(Analyzers):
         policy = CORE.read_json(self.repo / '.dune-hook.json')
         proof = core.adapter(self.repo)[3]
         recorded = dict(proof)
-        self.assertEqual(lifecycle.predicted(self.info({'js-family': 1}), policy, proof, recorded), 'current')
-        self.assertEqual(lifecycle.predicted(self.info({'js-family': 1}), policy, proof, None), 'missing')
-        self.assertEqual(lifecycle.predicted(self.info({'js-family': 1}), policy, proof, {**recorded, 'x': 'y'}), 'stale')
-        self.assertEqual(lifecycle.predicted(self.info({'js-family': 2}), policy, proof, recorded), 'stale')
+        self.assertEqual(lifecycle.predicted(self.info({'js-family': 2}), policy, proof, recorded), 'current')
+        self.assertEqual(lifecycle.predicted(self.info({'js-family': 2}), policy, proof, None), 'missing')
+        self.assertEqual(lifecycle.predicted(self.info({'js-family': 2}), policy, proof, {**recorded, 'x': 'y'}), 'stale')
+        self.assertEqual(lifecycle.predicted(self.info({'js-family': 1}), policy, proof, recorded), 'stale')
         for analyzers in ({}, None):
             self.assertEqual(lifecycle.predicted(self.info(analyzers), policy, proof, recorded),
                              'incompatible: installed Core does not support analyzers js-family')
@@ -586,7 +927,7 @@ class Compatibility(Analyzers):
         CORE.save(self.home / 'installation.json', state)
         code, out, err = self.dune('policy', 'compat', '--project', self.repo)
         item = json.loads(out)['installedCores'][0]
-        self.assertEqual((code, item['integrity'], item['analyzers']), (0, 'verified', {'js-family': 1}))
+        self.assertEqual((code, item['integrity'], item['analyzers']), (0, 'verified', {'js-family': 2}))
         self.assertEqual(item['predictedApproval'], 'missing')
 
 
@@ -612,6 +953,22 @@ class Review(Fixture):
         self.assertFalse(reasoned['approvalGranted'])
         self.assertEqual(calls, [])
         self.assertEqual(CORE.read_json(self.repo / '.dune-hook.json')['rules']['comments'], {'base': self.base})
+
+    def test_rollback_and_restore_name_the_analyzers_field_when_the_selection_differs(self):
+        pinned, plain = {'base': self.base, 'analyzers': PIN}, {'base': self.base}
+        selected = self.commit_rules({'comments': pinned, 'restrictedDelays': {'base': self.base}}, 'selects the analyzer')
+        self.commit_rules({'comments': plain, 'restrictedDelays': {'base': self.base}}, 'plain comments')
+        rollback = self.proposal('rollback', 'comments', pinned, selected, ['rollback'])
+        with self.assertRaisesRegex(ValueError, 'reason required for analyzers'):
+            self.review(rollback)
+        reasoned = self.review(self.proposal('rollback', 'comments', pinned, selected, ['rollback', 'analyzers']))
+        self.assertEqual(set(reasoned['explicitReviewReasons']), {'rollback', 'analyzers'})
+        self.commit_rules({'restrictedDelays': {'base': self.base}}, 'comments removed')
+        restore = self.proposal('restore', 'comments', pinned, selected, ['restore'])
+        with self.assertRaisesRegex(ValueError, 'reason required for analyzers'):
+            self.review(restore)
+        restored = self.review(self.proposal('restore', 'comments', pinned, selected, ['restore', 'analyzers']))
+        self.assertEqual(set(restored['explicitReviewReasons']), {'restore', 'analyzers'})
 
 
 class RealParser(Analyzers):
@@ -695,6 +1052,48 @@ class RealParser(Analyzers):
         self.assertRegex(core.render(found[0]), r'^lib/bad\.js: comments: cannot parse \(Unexpected token \(1:6\)\); fix the file$')
         self.write('lib/bad.js', 'const x = <div>;\n')
         self.assertIn('cannot parse', self.text(self.scan(self.rule)[0])[0])
+
+    NAMES = ('a.js', 'a.cjs', 'a.mjs', 'a.jsx', 'a.ts', 'a.cts', 'a.mts', 'a.tsx')
+
+    def accepted(self, text):
+        files = [(str(index), name, text) for index, name in enumerate(self.NAMES)]
+        result = core.run_analyzer(self.repo, 'js-family', self.pin(), 'comments', files, core.time.monotonic() + 60)
+        self.assertEqual(result['status'], 'ok', result)
+        return {name for index, name in enumerate(self.NAMES) if result['results'][str(index)]['status'] == 'ok'}
+
+    def test_every_extension_parses_with_its_own_module_format_and_typescript_rules(self):
+        everything = set(self.NAMES)
+        typed = {'a.ts', 'a.cts', 'a.mts', 'a.tsx'}
+        cases = [
+            ('return 1;', {'a.cjs'}),
+            ('await 1;', everything - {'a.cjs', 'a.cts'}),
+            ('async function f() { await 1; }', everything),
+            ('const f = async () => { for await (const x of y) { x; } };', everything),
+            ('for await (const x of y) { x; }', everything - {'a.cjs', 'a.cts'}),
+            ('var await = 1;', everything - {'a.mjs', 'a.mts'}),
+            ('with (a) { b; }', everything - {'a.mjs', 'a.mts'}),
+            ('import a from "x";', everything - {'a.cjs'}),
+            ('export const a = 1;', everything - {'a.cjs'}),
+            ('module.exports = 1;', everything),
+            ('const m = import.meta;', everything - {'a.cjs', 'a.cts'}),
+            ('const a = <string>b;', {'a.ts'}),
+            ('const f = <T,>(x: T) => x;', typed),
+            ('const a: number = 1;', typed),
+            ('export = 1;', {'a.ts', 'a.cts', 'a.tsx'}),
+            ('import fs = require("fs");', {'a.ts', 'a.cts', 'a.tsx'}),
+            ('const a = <div/>;', {'a.jsx', 'a.tsx'}),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(self.accepted(text + ' // c\n'), expected)
+
+    def test_module_format_violations_say_which_extension_forbids_them(self):
+        files = [('0', 'a.mts', 'export = 1;\n'), ('1', 'a.cts', 'const m = import.meta;\n'), ('2', 'a.cjs', 'import a from "x";\n')]
+        result = core.run_analyzer(self.repo, 'js-family', self.pin(), 'comments', files, core.time.monotonic() + 60)
+        messages = {key: item.get('message') for key, item in result['results'].items()}
+        self.assertEqual(messages['0'], 'CommonJS-only TypeScript syntax is not valid in a .mts file')
+        self.assertEqual(messages['1'], 'import.meta is not valid in a .cts file')
+        self.assertIn('sourceType', messages['2'])
 
     def test_the_stop_hook_end_to_end_with_the_real_parser(self):
         self.write('lib/new.ts', 'const a = 1; // added\n')

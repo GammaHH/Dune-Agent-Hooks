@@ -388,22 +388,23 @@ def selected_analyzers(rules):
 
 def cmd_check(args, home, ask, tty):
     root = detect(args.project)
-    core.adapter(root)
-    config = core.read_json(root / '.dune-hook.json')
-    rules = config.get('rules', {})
+    snapshot = core.adapter_snapshot(root)
+    config = snapshot.config
+    rules = snapshot.rules
     report = {'mode': args.mode, 'project': str(root), 'executed': 'no project-controlled program',
               'writes': 'none', 'rules': {}, 'notChecked': {}}
     if args.analyzers:
         selected = selected_analyzers(rules)
         if not selected:
             raise ValueError('The adapter selects no analyzers; nothing was executed')
-        authorize_analyzers(home, root, core.adapter(root)[3])
+        authorize_analyzers(home, root, snapshot.proof)
         report['executed'] = ('pinned analyzers ' + ', '.join(selected)
                               + ' (node and the pinned parser file) under an approved adapter')
     failed = False
     if 'comments' in rules:
         analysis = {}
-        found, unchecked = core.scan_comments(root, rules['comments'], args.mode, analysis, bool(args.analyzers))
+        found, unchecked = core.scan_comments(root, rules['comments'], args.mode, analysis, bool(args.analyzers),
+                                              core.snapshot_guard(root, snapshot) if args.analyzers else None)
         report['rules']['comments'] = {'violations': found, 'unchecked': sorted(unchecked),
                                        'onUnchecked': rules['comments'].get('onUnchecked', 'report'),
                                        **({'analyzers': analysis} if analysis else {})}
@@ -424,7 +425,7 @@ def cmd_check(args, home, ask, tty):
     if core.BOUNDARIES in rules:
         advisories, analysis = [], {}
         found, unchecked = core.scan_source(root, rules[core.BOUNDARIES], args.mode, core.BOUNDARIES, advisories, analysis,
-                                            bool(args.analyzers))
+                                            bool(args.analyzers), core.snapshot_guard(root, snapshot) if args.analyzers else None)
         report['rules'][core.BOUNDARIES] = {'violations': found, 'advisories': advisories, 'unchecked': sorted(unchecked),
                                             'onUnresolved': rules[core.BOUNDARIES].get('onUnresolved', 'report'),
                                             **({'analyzers': analysis} if analysis else {})}
@@ -434,8 +435,18 @@ def cmd_check(args, home, ask, tty):
             report['notChecked'][name] = 'no ' + args.mode + ' semantics; the Stop hook and diagnose evaluate it'
     if 'checker' in config:
         report['notChecked']['checker'] = 'a custom checker has no inventory or staged semantics and is never run by check'
+    # Findings and an incomplete analysis are different things: inventory may report findings and still exit 0, but a
+    # selected and authorized analyzer that did not finish means the report is partial, which is an operational failure.
+    incomplete = [f'analyzer {name} {state["status"]}: {state["message"]}'
+                  for rule in ("comments", core.BOUNDARIES)
+                  for name, state in report['rules'].get(rule, {}).get('analyzers', {}).items()
+                  if args.analyzers and state['status'] not in ('ok', 'not-run')]
+    if incomplete:
+        report['analysisIncomplete'] = incomplete
     emit(report)
-    return 1 if failed else 0
+    if incomplete:
+        print('dune: the analysis did not complete (' + '; '.join(incomplete) + '); the report above is partial', file=sys.stderr)
+    return 1 if failed or incomplete else 0
 
 
 def adapter_compat(root):
@@ -489,14 +500,18 @@ def update_check(home, codex, claude, claude_projects, codex_projects):
             'nativeReviewRequired': any(s['updateAvailable'] for s in scopes), 'writes': 'none (read-only preview)'}
 
 
-def describe(root, agent, home):
-    checker, timeout, _, proof = core.adapter(root)
-    config = core.read_json(root / '.dune-hook.json')
+def describe(root, agent, home, snapshot=None):
+    """The review text, built from one validated adapter snapshot: what is shown is what the proof covers."""
+    snapshot = snapshot or core.adapter_snapshot(root)
+    checker, timeout, proof, config = snapshot.checker, snapshot.timeout, snapshot.proof, snapshot.config
     lines = [f'Approve {agent} hook execution for {root}',
-             f'status now: {core.governance(home, root, agent)["approval"]}', 'files covered by this approval:']
+             f'status now: {approval_reason(home, root, agent, proof)}', 'files covered by this approval:']
     lines += [f'  {name}  sha256 {sha}' for name, sha in proof.items()]
     contracts = {n: core.RULES[n]['contract'] for n in config.get('rules', {})}
     lines.append(f'rule contracts: {contracts or "none"}')
+    analyzers = {n: core.ANALYZERS[n]['contract'] for n in config.get('rules', {}).get('comments', {}).get('analyzers', {})}
+    if analyzers:
+        lines.append(f'analyzer contracts: {analyzers}')
     lines.append(f'checker: {checker.name if checker else "none (built-in rules only)"}; timeout {timeout}s')
     rules = config.get('rules', {})
     if 'comments' in rules:
@@ -538,7 +553,8 @@ def describe(root, agent, home):
 
 def cmd_approve(args, home, ask, tty):
     root = detect(args.project)
-    text, proof, checker = describe(root, args.agent, home)
+    snapshot = core.adapter_snapshot(root)
+    text, proof, checker = describe(root, args.agent, home, snapshot)
     print(text)
     if not tty:
         raise ValueError('Approval needs an interactive terminal; nothing was approved')
@@ -546,7 +562,7 @@ def cmd_approve(args, home, ask, tty):
         print('Not approved.')
         return 1
     emit(core.approve(home, root, args.agent, proof['.dune-hook.json'],
-                      core.digest(checker.read_bytes()) if checker else None, expected=proof))
+                      proof[str(checker.relative_to(root))] if checker else None, expected=proof, confirmed=snapshot))
     return 0
 
 
@@ -716,11 +732,11 @@ ACCEPTS = {'discover': set(), 'review': {'proposal'}, 'inspect': set(), 'compat'
 
 def analyzer_report(root, home):
     """Availability and selection of analyzers. Authorization is reported separately and nothing is executed."""
-    config = core.read_json(root / '.dune-hook.json') if core.adapter_present(root) else {}
-    selected = selected_analyzers(config.get('rules', {}))
+    snapshot = core.adapter_snapshot(root) if core.adapter_present(root) else None
+    selected = selected_analyzers(snapshot.rules) if snapshot else {}
     parsers = core.parser_report(root)
     node = shutil.which('node')
-    proof = core.adapter(root)[3] if core.adapter_present(root) else None
+    proof = snapshot.proof if snapshot else None
     return {'project': str(root), 'protocol': core.ANALYZER_PROTOCOL,
             'analyzers': {name: {'contract': item['contract'], 'version': item['version'], 'suffixes': list(item['suffixes']),
                                  'capabilities': list(item['capabilities']), 'parsers': list(item['parsers']),
@@ -738,18 +754,20 @@ def analyzer_report(root, home):
 
 def syntax_report(root, home, name, revision):
     from . import lifecycle
-    rules = core.read_json(root / '.dune-hook.json').get('rules', {}) if core.adapter_present(root) else {}
-    pins = {n: p for n, p in selected_analyzers(rules).items() if 'syntax' in core.ANALYZERS[n]['capabilities']}
+    snapshot = core.adapter_snapshot(root) if core.adapter_present(root) else None
+    pins = ({n: p for n, p in selected_analyzers(snapshot.rules).items() if 'syntax' in core.ANALYZERS[n]['capabilities']}
+            if snapshot else None)
     if not pins:
         raise ValueError('The adapter selects no analyzers; nothing was executed')
-    authorize_analyzers(home, root, core.adapter(root)[3])
+    authorize_analyzers(home, root, snapshot.proof)
     relative = core.relative_name(name)
     after = core.project_file(root, relative).read_bytes()
     commit = lifecycle.resolve_commit(root, revision or 'HEAD')
     oid = core.tree_files(root, commit).get(relative)
     if oid is None:
         raise ValueError(f'{relative} is not a regular file at {commit[:12]}')
-    result = core.syntax_compare(root, pins, relative, core.git_output(root, 'cat-file', 'blob', oid), after)
+    result = core.syntax_compare(root, pins, relative, core.git_output(root, 'cat-file', 'blob', oid), after,
+                                 core.snapshot_guard(root, snapshot))
     return {'project': str(root), 'file': relative, 'revision': commit, **result,
             'comparison': 'parser syntax tree with positions, comments and non-directive string statements ignored',
             'limitation': 'equal normalized syntax is not evidence of equal behaviour, types, evaluation order or runtime effects',
