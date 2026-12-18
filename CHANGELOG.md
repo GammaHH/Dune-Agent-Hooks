@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased - Stage 9 pre-design (docs only)
+
+- Add [stage9-predesign](docs/stage9-predesign.md): design questions for native event capabilities, operation contracts, retry budget, deny-with-reason and acceptance strategy. No code, schema or contract changes; every native-agent claim is marked verified or unverified.
+
 ## Unreleased - Stage 5 rule lifecycle
 
 - Add read-only `dune policy inspect`, `history`, `compare`, `compat` and `rollback`
