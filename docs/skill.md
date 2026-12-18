@@ -83,6 +83,26 @@ verifies. Drafts leave the requirement, examples, limitations and reasons empty 
 A past approval never applies; see [rule lifecycle](lifecycle.md). Structural validity still does not
 show that the model understood the request.
 
+## Analyzers
+
+Selecting the parser-based `js-family` analyzer is a `comments` configuration change: add `analyzers` with the parser
+and the SHA-256 reported by `dune policy analyzers`, and give `changeReasons.analyzers`. Review never runs it. The
+adapter must be approved before Stop, `dune check --analyzers` or `dune policy syntax` execute the pinned parser, and a
+missing, changed or failing parser blocks. Normalized syntax equality is not behavioural equivalence. See
+[analyzers](analyzers.md).
+
+## Dependency boundaries
+
+For "module A must not import module B" the Skill proposes a `dependencyBoundaries` rule: one named boundary per
+direction with `from`, `forbid` and an optional `allow` interface, plus `base`, `roots` for Python source
+directories, `aliases` for JavaScript specifier prefixes, and `onUnresolved`. It states the limits plainly: only
+static literal imports are judged, unresolved imports are advisory unless the rule blocks, and JavaScript or
+TypeScript files are unchecked without the opt-in `js-family` analyzer. It never claims that an ESLint, Ruff or
+dependency-cruiser rule is enforced by Dune, never edits or relaxes those tools' configuration, and records
+anything outside the rule (cycles, layering, runtime coupling, transitive dependencies) as unsupported. Changing a
+boundary, scope, `roots`, `aliases`, `onUnresolved` or the analyzer needs its own `changeReasons` entry. See
+[dependency boundaries](boundaries.md).
+
 ## Verification limits
 
 Exit zero from review means the structural contract is valid. Inspect prospective
