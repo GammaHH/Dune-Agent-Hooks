@@ -1281,3 +1281,43 @@ source proof and matches an independently computed digest; the bundled Core is t
 content was created (.local/packaged-cli-differential-ed2b9db.json). CI: `npm distribution` run 50486861053 success on all six
 jobs (ubuntu/windows/macos x 3.11/3.12; 62 tests, 61 pass on the Linux job, 36 controls there), `Portable regression` run
 50486861065 success on all four jobs. Not merged; PR #16 awaits the owner's ruling.
+
+## Track B final integration and DAH-B-05 hand-off (2026-12-19)
+
+Authority: "Dune V2 - Track A/B Final Integration Closure", Phase 3, after PR #16 was formally merged by the owner (merge commit
+fef8d8b3c823f023afaf8817f287c640b5814582 on main). PR #18 stays a Draft: not merged, nothing published or deployed, no
+acceptance is claimed, PR #17 is untouched.
+
+Integration. `git merge --no-ff origin/main` into claude/stage7-integration (merge commit
+5f5e3ff1778ecd4739944b80a9d8353ed2cd4daf; parents 9a69c44 = DAH-B-05 head and fef8d8b = main). No rebase, no force-push; every
+reviewed commit is an ancestor. Two textual conflicts, both resolved by keeping both sides and nothing else:
+tests/negative_controls.py (the DOCUMENTS key sets were united; Track B's boundary controls kept their list and gained the
+closing bracket in front of main's npm acceptance-guard controls) and DEVELOPMENT_CHECKPOINT.md (Track B sections, then main's
+Track A sections). Everything else merged without conflict. Against main the tree differs only by Stage 7 and DAH-B-05
+(docs, skills, src/dune_hooks/{cli,core,lifecycle,proposals}.py and their tests); `npm/`, `.github/`, docs/npm*.md and
+tests/test_npm_acceptance_guard.py are byte-identical to main, so the accepted Stage 4 distribution and the Stage 6 analyzer
+and approval contracts are preserved. Core SHA-256 879e517eac63ca13c7ed9705c89bccea193dd9786f705407bebcf588efd6ff81.
+
+Local results on 5f5e3ff (Windows 11, Python 3.12.10, Node v24.19.0; Python 3.11 and Linux/macOS are covered by CI only):
+- Full regression `.local/regression-20261219T1358462715388Z`: 714 permanent tests OK (701 before the merge plus the 13 guard
+  tests from main); 344/344 mutation controls detected (332 Track B plus 12 npm guard controls), sourceRestored=true,
+  liveSettingsUnchanged=true; the anchor check reported 0 bad anchors.
+- The official `python npm/scripts/accept.py` ran unchanged and exited 0: both clones SOURCE_VERIFIED, reproduced
+  520d3c48...a7a1d, node suites 62 tests (54 pass, 0 fail, 8 POSIX-only skipped), npm negative controls 35/35 detected,
+  live settings unchanged (`.local/npm-accept-final.log`). The revised Core guard accepts this Core-changing candidate.
+- Packaged CLI vs source CLI of the same revision: 14 operations identical; the bundled adapter proof (including
+  `dune:rule-contracts`, analyzer js-family contract 3, pack 1.1.0 with the `imports` capability) equals the source proof
+  and an independently computed digest; no approvals.json or Dune home content was created
+  (`.local/packaged-cli-differential-5f5e3ff.json`).
+
+Evidence for the Duet focused DAH-B-05 delta review (all under `.local/b05/` of the Track B worktree, which is not committed):
+before-duet-wave2-trackB-47e8fa1.log (Duet's two tests fail on 47e8fa1: `0 != 1`), after-duet-trackB-b05.log (36 tests; only J2
+fails, by design), before-new-suite-on-47e8fa1.log (19 of the 21 tests of tests/test_dah_b05.py fail before the fix, all
+AssertionError), after-new-suite-fixed.log, controls-b05-subset-windows-py312.log. The fix itself is the commit 9a69c44
+(section "DAH-B-05 minimal remediation" above): the byte prefilter is removed and every in-scope JavaScript-family importer is
+re-judged when a forbidden asset appears or a non-source file disappears. Suggested review focus: src/dune_hooks/core.py
+`scan_source` (`changes_for`, `universe_affects`, the HEAD branch), tests/test_dah_b05.py, the re-anchored boundary controls,
+and docs/boundaries.md. Known residual risks are unchanged and documented (case-sensitive resolution, J2; assets are found by
+the decoded static specifier only).
+
+CI for the pushed head is recorded in PR #18. The work stops here until the independent review.
