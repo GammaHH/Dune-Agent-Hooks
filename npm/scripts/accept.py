@@ -9,6 +9,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = '1533db21281fa97ee6bdf9cf4f64d515dfad7d55'
+BASE_CORE_SHA256 = 'cd13cf1cf487d5a51e35ec288451e8cc39e1380027d1b5d554c2a55e7eb1bc31'  # Stage 5 Core, the historical baseline
 MODULES = {'__init__', '__main__', 'cli', 'core', 'lifecycle', 'proposals'}
 TEMPLATES = ('bin/dune.js', 'bin/dune-npm.js', 'lib/discover.js', 'lib/manifest.js', 'python/dune_entry.py')
 
@@ -29,6 +30,20 @@ def digest(data):
 def require(condition, label):
     if not condition:
         raise ValueError(label)
+
+
+def check_core(core, rev, base=BASE, base_sha256=BASE_CORE_SHA256, cwd=ROOT):
+    """The bundled Core must be the exact bytes of the trusted candidate revision.
+
+    `rev` is a full commit id (never an abbreviation or a ref name). The historical Stage 5 baseline stays verified: when the
+    payload is that baseline, the Core must also equal the baseline's Core byte for byte. A later candidate (Stage 6 and on)
+    may change Core, but only through its own revision: the bundle is never allowed to carry another Core, including the
+    baseline's, and no provenance, manifest or integrity check is relaxed for it.
+    """
+    require(isinstance(rev, str) and len(rev) == 40 and all(c in '0123456789abcdef' for c in rev), 'revision must be a full commit id')
+    require(core == git('show', rev + ':src/dune_hooks/core.py', cwd=cwd), 'Core differs from the candidate revision')
+    if rev == base:
+        require(digest(core) == base_sha256 and core == git('show', base + ':src/dune_hooks/core.py', cwd=cwd), 'Core changed')
 
 
 def audit(tgz, rev, template_rev):
@@ -54,7 +69,7 @@ def audit(tgz, rev, template_rev):
         blob = git('rev-parse', rev + ':' + path).decode().strip()
         require(files[name] == git('cat-file', 'blob', blob), path)
         require(bundle['sourceFiles'][name] == {'sha256': digest(files[name]), 'gitBlob': blob}, blob)
-    require(files['python/dune_hooks/core.py'] == git('show', BASE + ':src/dune_hooks/core.py'), 'Core changed')
+    check_core(files['python/dune_hooks/core.py'], rev)
     for name in TEMPLATES:
         require(files[name] == git('show', template_rev + ':npm/' + name), name)
         require(bundle['launcher']['files'][name] == digest(files[name]), 'launcher ' + name)
