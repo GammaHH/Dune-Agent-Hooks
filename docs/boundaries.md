@@ -1,6 +1,6 @@
 # Dependency boundaries (Stage 7)
 
-Status: PROVISIONAL integration of Stage 7 on Stage 6 round 2 (analyzer protocol 1, analyzer contract 2). Acceptance of
+Status: PROVISIONAL integration of Stage 7 on Stage 6 wave 2 (analyzer protocol 1, analyzer contract 3). Acceptance of
 this stage is conditional on acceptance of Stage 6 (pull request #16). If Stage 6 changes, everything here that touches
 the analyzer protocol is revalidated.
 
@@ -86,7 +86,7 @@ a check pass, and the Skill must not claim that a linter rule is enforced by Dun
   under one name. The approval text lists the analyzer contracts of both rules.
 * **Authorization.** Unchanged from Stage 6: selection is the adapter's, authorization is an approved proof, and
   `dune check`, `policy discover` and proposal review execute no project program. The rule is contract 1; selecting the
-  analyzer adds `analyzer:js-family` (contract 2) as in Stage 6,
+  analyzer adds `analyzer:js-family` (contract 3) as in Stage 6,
   and the approval text discloses that the parser file will run. An older Core rejects the unknown rule name, so
   an adapter that uses it fails closed there.
 * **Policy review.** Changing `boundaries`, `roots`, `aliases`, `onUnresolved`, scope, `base` or `analyzers` needs an

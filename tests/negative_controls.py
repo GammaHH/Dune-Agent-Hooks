@@ -248,7 +248,8 @@ LIFE = 'test_lifecycle.'
 AZ = 'test_analyzers.'
 RM = 'test_remediation.'
 DOCUMENTS = {'docs-analyzer-entries': 'docs/analyzers.md', 'docs-lifecycle-analyzers': 'docs/lifecycle.md',
-             'docs-analyzer-contract-two': 'docs/analyzers.md', 'docs-approval-snapshot': 'docs/contracts.md',
+             'docs-analyzer-contract-three': 'docs/analyzers.md', 'docs-node-trust-assumption': 'docs/analyzers.md',
+             'docs-approval-compatibility-evidence': 'docs/analyzers.md', 'docs-approval-snapshot': 'docs/contracts.md',
              'docs-inventory-exit': 'docs/analyzers.md', 'docs-inventory-incomplete': 'docs/analyzers.md', 'docs-rename-plan': 'docs/analyzers.md'}
 HISTORY = LIFE + 'Proposals.test_history_commit_must_be_a_full_existing_ancestor_commit'
 RESTORE = LIFE + 'Proposals.test_restore_must_equal_history_and_target_an_unselected_rule'
@@ -494,8 +495,8 @@ MUTATIONS += [
      RM + 'ApprovalSnapshot.test_the_hash_arguments_are_checked_against_the_one_verified_read'),
     ('record-evidence-guard', '        guard()\n        code = subprocess.run(resolve_command', '        code = subprocess.run(resolve_command',
      RM + 'ApprovalSnapshot.test_recording_evidence_starts_no_command_when_the_approved_adapter_changed'),
-    ('analyzer-contract-two', "ANALYZERS = {'js-family': {'contract': 2,", "ANALYZERS = {'js-family': {'contract': 1,",
-     RM + 'ContractVersion.test_the_contract_is_two_and_the_protocol_is_still_one'),
+    ('analyzer-contract-three', "ANALYZERS = {'js-family': {'contract': 3,", "ANALYZERS = {'js-family': {'contract': 2,",
+     RM + 'ContractVersion.test_the_contract_is_three_and_the_protocol_is_still_one'),
     ('analyzer-exchange-interrupt-cleanup', '    except BaseException:\n', '    except ZeroDivisionError:\n',
      RM + 'Interruption.test_a_keyboard_interrupt_stops_reaps_and_propagates_unchanged'),
     ('analyzer-exchange-swallows-interrupt', '            pass\n        raise\n    if overflow.is_set():', '            pass\n    if overflow.is_set():',
@@ -527,8 +528,8 @@ MUTATIONS += [
      RM + 'InventoryExit.test_a_file_over_the_analyzer_limit_makes_the_inventory_incomplete'),
     ('docs-inventory-incomplete', 'and `analysisIncomplete`), writes', 'and nothing more), writes',
      RM + 'Documentation.test_the_inventory_exit_and_the_loader_boundary_are_stated_precisely'),
-    ('docs-analyzer-contract-two', 'is at analyzer contract 2 (see', 'is at contract two (see',
-     RM + 'Documentation.test_the_analyzer_contract_is_two_everywhere_it_is_described'),
+    ('docs-analyzer-contract-three', 'is at analyzer contract 3 (see', 'is at contract three (see',
+     RM + 'Documentation.test_the_analyzer_contract_is_three_everywhere_it_is_described'),
     ('docs-approval-snapshot', 'takes one validated snapshot', 'takes a snapshot',
      RM + 'Documentation.test_the_approval_snapshot_lifecycle_is_documented'),
     ('docs-inventory-exit', 'never gates because of findings: when', 'never gates: when',
@@ -690,6 +691,64 @@ MUTATIONS += [
      "checked = selected.intersection((*core.PYTHON_RULES, 'comments'))",
      BD + 'Authorization.test_discovery_and_review_never_execute_the_analyzer'),
 ]
+
+# Acceptance remediation wave 2, Track A. Controls whose behavior exists on one operating system only are registered there only.
+ET = 'test_executable_trust.'
+MUTATIONS += [
+    ('node-trust-relative-entries', 'if not entry or not absolute_entry(entry):', 'if not entry:',
+     ET + 'TrustedNode.test_a_relative_or_empty_entry_is_ignored_even_when_the_working_directory_is_a_trusted_place'),
+    ('node-trust-empty-entries', 'if not entry or not absolute_entry(entry):', 'if False:',
+     ET + 'TrustedNode.test_a_relative_or_empty_entry_is_ignored_even_when_the_working_directory_is_a_trusted_place'),
+    ('node-trust-project-entries', 'if any(path_inside(place, inside) for place in (written, folder, found) for inside in roots):', 'if False:',
+     ET + 'TrustedNode.test_an_absolute_entry_inside_the_project_is_refused_and_a_later_one_is_used'),
+    ('node-trust-written-location', 'for place in (written, folder, found) for inside in roots', 'for place in (folder, found) for inside in roots',
+     ET + 'TrustedNode.test_an_entry_written_inside_the_project_is_refused_even_when_it_links_elsewhere'),
+    ('node-trust-link-resolution', '        folder = os.path.realpath(entry)\n        for node_name in NODE_NAMES:\n            found = os.path.realpath(os.path.join(folder, node_name))\n',
+     '        folder = os.path.abspath(entry)\n        for node_name in NODE_NAMES:\n            found = os.path.join(folder, node_name)\n',
+     ET + 'TrustedNode.test_a_link_from_outside_into_the_project_is_refused'),
+    ('node-trust-resolved-path-not-returned', '                return found, None', '                return os.path.join(entry, node_name), None',
+     ET + 'TrustedNode.test_a_link_to_another_trusted_place_is_accepted_and_the_resolved_path_is_used'),
+    ('node-trust-which-fallback', "    return None, ('no trusted node executable was found on PATH",
+     "    if shutil.which('node'):\n        return shutil.which('node'), None\n    return None, ('no trusted node executable was found on PATH",
+     ET + 'FailClosed.test_a_project_local_node_that_is_the_only_one_is_never_started'),
+    ('node-trust-fail-open', "    if node is None:\n        raise AnalyzerProblem('unavailable', reason)", "    if node is None:\n        node = 'node'",
+     ET + 'FailClosed.test_a_project_local_node_that_is_the_only_one_is_never_started'),
+    ('cli-node-trust-discovery', "    node, node_message = core.trusted_node(root)", "    node, node_message = shutil.which('node'), None",
+     ET + 'TrustedNode.test_the_discovery_report_says_why_a_project_local_node_is_not_available'),
+    ('analyzer-cts-await-using', "\n            || (node.type === 'VariableDeclaration' && node.kind === 'await using')", '',
+     ET + 'AwaitUsing.test_top_level_await_using_is_rejected_in_cts_with_the_named_reason'),
+    ('analyzer-cts-await-using-function-scope', 'insideFunction = insideFunction || FUNCTIONS.has(node.type);', 'insideFunction = insideFunction;',
+     ET + 'AwaitUsing.test_await_using_inside_any_function_is_accepted_in_cts'),
+    ('analyzer-cts-await-using-mts', "extension === '.cts' && !insideFunction && (node.type === 'AwaitExpression'",
+     "extension !== '.mjs' && !insideFunction && (node.type === 'AwaitExpression'",
+     ET + 'AwaitUsing.test_the_other_extensions_keep_top_level_await_using'),
+    ('analyzer-script-module-format', "script = Path(workdir) / 'analyzer.cjs'", "script = Path(workdir) / 'analyzer.js'",
+     ET + 'ModuleFormat.test_a_module_package_above_the_temporary_directory_does_not_break_the_analysis'),
+    ('analyzer-contract-not-bumped-for-wave-2', "ANALYZERS = {'js-family': {'contract': 3,", "ANALYZERS = {'js-family': {'contract': 2,",
+     ET + 'ContractThree.test_an_adapter_with_the_pack_changes_only_its_contract_digest'),
+    ('analyzer-contract-proof-ignored', "    advanced.update({'analyzer:' + name: ANALYZERS[name]['contract']",
+     "    advanced.update({'analyzer:' + name: 2",
+     ET + 'ContractThree.test_a_contract_two_approval_is_stale_and_every_read_leaves_the_store_untouched'),
+    ('docs-node-trust-assumption', 'is an **external deployment assumption** that Dune does not verify or sandbox', 'is verified by Dune',
+     ET + 'Documentation.test_node_trust_is_documented_as_an_external_assumption_with_its_limits_and_debt'),
+    ('docs-approval-compatibility-evidence', 'from `1c4038fb…` (contract 2)', 'from an earlier digest (contract 2)',
+     ET + 'Documentation.test_the_approval_compatibility_decision_and_its_evidence_are_documented'),
+]
+if os.name == 'nt':
+    MUTATIONS += [
+        ('node-trust-windows-extensions', "NODE_NAMES = ('node.exe',) if os.name == 'nt' else ('node',)",
+         "NODE_NAMES = ('node.exe', 'node.cmd') if os.name == 'nt' else ('node',)",
+         ET + 'TrustedNode.test_only_a_real_node_executable_qualifies'),
+        ('node-trust-windows-rooted-entry', "return os.path.isabs(entry) and (os.name != 'nt' or bool(os.path.splitdrive(entry)[0]))",
+         'return os.path.isabs(entry)',
+         ET + 'TrustedNode.test_a_windows_rooted_entry_without_a_drive_is_not_a_fixed_place'),
+    ]
+else:
+    MUTATIONS += [
+        ('node-trust-executable-bit', "if not os.path.isfile(found) or (os.name != 'nt' and not os.access(found, os.X_OK)):",
+         'if not os.path.isfile(found):',
+         ET + 'TrustedNode.test_only_a_real_node_executable_qualifies'),
+    ]
 
 if os.name == 'nt':
     MUTATIONS.append(('evidence-command-resolution',

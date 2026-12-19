@@ -6,7 +6,7 @@
   an explicit `allow` interface, rule-local scope, an approved `base` and baseline tolerance for edges that already
   existed, Python source `roots`, JavaScript `aliases`, and `onUnresolved` (`report` by default). Python imports use
   the standard library parser; JavaScript-family imports use the new `imports` capability of the opt-in `js-family`
-  analyzer (pack version 1.1.0, analyzer contract 2). Failure semantics match Stage 6: a selected, authorized analyzer
+  analyzer (pack version 1.1.0, analyzer contract 3 after the Track A merge). Failure semantics match Stage 6: a selected, authorized analyzer
   that cannot run blocks; an unauthorized one leaves files unchecked. See [boundaries](docs/boundaries.md).
 - Core bytes change again. Adapter schema 1, existing rule contracts and proposal schemas are unchanged; an older Core
   rejects an adapter that selects the new rule. Acceptance is conditional on Stage 6 (PR #16).
@@ -31,6 +31,13 @@
   each of the eight extensions has an explicit module format and `.mts`/`.cts` TypeScript rules; comment scans and
   syntax comparison share one input limit; requests are limited by serialized size; stdout and stderr are read with
   bounds; timeout and cancellation are defined for Windows and Linux.
+- Acceptance remediation wave 2, Track A (analyzer contract 3, protocol 1): the Node executable is found by a trusted
+  `PATH` walk that never searches the working directory, ignores empty and relative entries and refuses any executable
+  inside the project (links and junctions followed), `node.exe` only on Windows (DAH-A-01); `.cts` top-level
+  `await using` is `cannot parse` (DAH-A-02); the generated analyzer script is `analyzer.cjs`, independent of any
+  surrounding `package.json` `type` (DAH-A-03). The contract bump deliberately makes approvals recorded under contract 1
+  or 2 stale (re-approval needed); adapters without analyzers keep their exact proofs and nothing clears `approvals.json`.
+  Node trust remains an external deployment assumption; the bare-name Git lookup is recorded as separate technical debt.
 - Round 2 remediation (analyzer contract 2, protocol 1): files that need no analysis (rename exemption, unchanged,
   out of scope) are no longer sent to the analyzer, and an analyzer failure is never masked by a rename or the
   baseline; `dune approve` uses one validated approval snapshot and stores only the proof the human confirmed (a change
