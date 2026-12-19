@@ -2,6 +2,7 @@
 
 ## Unreleased - Stage 7 dependency boundaries (stacked on Stage 6)
 
+- DAH-B-05: the file-name prefilter of the asset recheck is removed. Adding a forbidden asset or removing a non-source file re-judges every JavaScript-family importer in scope, so an escape sequence in a specifier or an alias that names the file itself can no longer hide a new forbidden edge (HEAD, Index and Working Tree each judged on their own; failures, limits and an exhausted budget still block). Provisional until the final integration with the accepted main.
 - Acceptance remediation wave 2 (Track B, provisional on Track A ec9ca6d merged as 010f760, analyzer contract 3): HEAD is re-judged as its own snapshot (an uncommitted deletion cannot hide an edge committed in HEAD), the recheck eligibility follows what the resolver can reach (assets by written name), an unchanged file with a NUL byte at the base is not blocked by an unrelated move while changed, unreadable and analyzer failures always are, and a Python absolute import of a project file outside the declared roots is unresolved instead of external. Residual risks of the static resolver are documented.
 
 - Add the `dependencyBoundaries` rule (contract 1): directional import boundaries between project areas with

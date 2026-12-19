@@ -1161,3 +1161,46 @@ Six existing controls were re-anchored (binary-source, analyzer-nul-bytes, bound
 (removing only the pre-filter in front of the HEAD re-judgement) is equivalent by construction (universe_affects repeats
 the check) and was deleted rather than weakened. A first run of the new tests used the file name nul.ts, a reserved device
 name on Windows; it was renamed. CI for the pushed head is recorded in PR #18.
+
+## DAH-B-05 minimal remediation (2026-12-19)
+
+Authority: "Dune V2 - Track A/B Final Integration Closure", Phase 2, after the independent Final Delta Review of
+47e8fa15102ef12e351fb0a4957599072ddf3489 (Track B verdict REQUEST_CHANGES, one Low finding). New commit on
+claude/stage7-integration; the reviewed head is its ancestor, no rebase, no force-push. Final integration with the accepted main
+(Track A and Stage 4) is Phase 3 and waits for PR #16 to be merged by the owner; this section is therefore PROVISIONAL.
+
+Finding. The asset recheck of DAH-B-02 re-judged only the JavaScript-family importers whose raw bytes contained the added or
+removed asset's file name. The resolver works on the decoded specifier and on aliases, so the byte search was neither
+necessary nor reliable. Duet reproduced two false negatives with the real Babel 7.29: an escape sequence in the specifier
+(`'../data/secret\u002ecss'`, test_B02_prefilter_unicode_escape_in_specifier) and an alias that names the file itself
+(`{"#styles": "data/secret.css"}`, test_B02_prefilter_alias_that_names_the_file_exactly). Both were reproduced here on the
+unmodified 47e8fa1 first (.local/b05/before-duet-wave2-trackB-47e8fa1.log: 2 failures, `0 != 1 : found []`).
+
+Fix (the CTO's preferred option). The byte prefilter is removed. When a file that is not a Python or JavaScript-family source is
+removed, or one that matches a forbid pattern is added, in the snapshot being judged, every JavaScript-family importer in a
+`from` scope is re-judged, conservatively; Python importers are not re-sent. changes_for() now returns (sources, assets) as two
+booleans, universe_affects(where, suffix) lost its data argument and the HEAD branch no longer reads a blob it does not judge.
+Failure semantics are the existing ones: a failing analyzer, a limit or an exhausted budget is a blocking finding for every
+re-judged importer, never a pass. docs/boundaries.md states the rule, the cost and the residual limit (assets are found by the
+decoded, statically written specifier only). Duet's B-04 observation (a project folder named like a third-party package) is
+documented as well.
+
+Evidence. Before the fix, the new suite tests/test_dah_b05.py (21 tests) fails 19 on 47e8fa1, all AssertionError, no import
+or attribute errors (.local/b05/before-new-suite-on-47e8fa1.log); after: 21 OK (.local/b05/after-new-suite-fixed.log). It
+covers six escape forms and three statement forms against the real parser, an exact-file alias, a directory alias, the
+Working Tree, HEAD (asset committed then deleted in the working tree), Index (staged only) and one-finding deduplication,
+tolerated baseline edges, asset addition and deletion, unchanged importers, bounded batches, identical bytes analyzed once,
+analyzer failure and budget exhaustion fail closed, and no recheck when nothing changed. The reviewer's whole Track B set passes
+after the fix (36 tests; only J2, the documented case-sensitivity residual risk, still fails by design;
+.local/b05/after-duet-trackB-b05.log). Two older tests that encoded the removed prefilter were updated to the new semantics
+(test_an_unrelated_asset_never_sends_an_importer_that_does_not_name_it became test_an_asset_that_cannot_create_a_hit_never_sends_an_importer,
+and the documentation phrase list). Controls: boundary-asset-rechecks-every-importer was replaced (its mutation is now the
+behavior) by boundary-asset-recheck-python-importers, boundary-asset-only-some-extensions was added, and
+boundary-recheck-unchanged, boundary-head-snapshot-ignored, boundary-head-judged-by-working-tree-changes,
+boundary-asset-never-rechecks and boundary-asset-removal-ignored were re-anchored with the same defect model and test; all
+detected.
+
+Full regression (.local/regression-20261219T1157189368493Z, Windows 11, Python 3.12.10, Node v24.19.0; Python 3.11 NOT RUN
+locally): 701 permanent tests passed (680 retained plus 21 new), 332/332 mutation controls detected on Windows (331 retained
+plus 1 net), sourceRestored=true, liveSettingsUnchanged=true; Linux expects 330. Core SHA-256
+879e517eac63ca13c7ed9705c89bccea193dd9786f705407bebcf588efd6ff81. CI for the pushed head is recorded in PR #18.

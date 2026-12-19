@@ -56,7 +56,9 @@ a check pass, and the Skill must not claim that a linter rule is enforced by Dun
   (for example `import src.core.engine` with `roots: ["src"]`) is never classified as a third-party package: it is
   unresolved, with a message that says it names a project file outside the configured roots. Dune does not widen the
   declared roots to judge it; declare the source directory in `roots`, or import through a root. Third-party and
-  standard-library names that match no project file stay external and silent.
+  standard-library names that match no project file stay external and silent. A project folder at the root that
+  happens to carry a third-party name (for example `yaml/__init__.py`) makes `import yaml` unresolved here, because
+  Python would load that local folder when the project root is on `sys.path`; with `onUnresolved: "block"` it blocks.
 * **Unresolved imports.** A dynamic import with a non-literal specifier, or a relative or aliased specifier that does
   not resolve to a project file, cannot be judged. By default it is an advisory finding. `onUnresolved: "block"`
   makes it blocking. An unresolved import that was already present at the base is not reported again, one occurrence for one
@@ -80,9 +82,13 @@ a check pass, and the Skill must not claim that a linter rule is enforced by Dun
   edge that is committed in HEAD; a finding that only HEAD has is labeled `(committed in HEAD)`, and the same
   occurrence in both snapshots is one finding. A removed or added file with an importable suffix concerns every
   importer. Any other file (an asset such as `.css` or `.svg`, a data file, a name without an extension) is reachable
-  only through its exact written name, so it re-judges only the JavaScript-family importers whose source contains that
-  file's basename; the resolver and this check use the same candidates. Other additions and removals do not re-send
-  unchanged importers. This is not a dependency graph: only direct edges of
+  only by a JavaScript-family specifier, so a removal of one, or the addition of one that matches a `forbid` pattern,
+  re-judges every JavaScript-family importer in a `from` scope, conservatively. Dune does not look for the file's name
+  in the importer's bytes: the resolver works on the decoded specifier and on aliases, so an escape sequence
+  (`'../data/secret\u002ecss'`) or an alias that names the file itself (`{"#styles": "data/secret.css"}`) would
+  hide it (DAH-B-05). The price is analyzer time, bounded by the same file, byte and time budgets as every analysis;
+  a failure, a limit or an exhausted budget is a blocking finding, never a pass. Python importers are not re-sent.
+  Other additions and removals do not re-send unchanged importers. This is not a dependency graph: only direct edges of
   files in a `from` scope are re-judged. A moved
   file is judged by its new location, so a move cannot launder an edge. `inventory` mode ignores the base and
   reports every edge; it never gates.
@@ -116,7 +122,8 @@ a check pass, and the Skill must not claim that a linter rule is enforced by Dun
 * Runtime import mechanisms are not modeled: `importlib` and `__import__` with a computed name, `sys.path` changes,
   `.pth` files, namespace-package merging across roots, bundler or TypeScript `paths` beyond `roots` and `aliases`,
   conditional `exports`, symlinked source trees. There is no full runtime resolver and none is planned.
-* Assets are found by their written name only; an import that reaches an asset through a loader rule is not seen.
+* Assets are found by the decoded, statically written specifier only; an import that reaches an asset through a loader
+  rule or a bundler convention is not seen.
 * Case-insensitive and path-normalizing behavior of the analyzer's own host is not corrected for.
 
 ## What is not claimed

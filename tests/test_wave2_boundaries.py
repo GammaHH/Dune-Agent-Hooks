@@ -155,12 +155,14 @@ class ResolvableAssets(Js):
                 self.assertEqual(self.lines(found), [(importer, 1)])
                 self.assertIn('cannot resolve', found[0]['message'])
 
-    def test_an_unrelated_asset_never_sends_an_importer_that_does_not_name_it(self):
-        self.write('data/other.css', 'a\n')
-        self.write('data/other.svg', 'a\n')
+    def test_an_asset_that_cannot_create_a_hit_never_sends_an_importer(self):
+        # DAH-B-05: a forbidden asset re-judges every importer in scope (test_dah_b05); one that matches no forbid pattern
+        # and was not removed cannot change any edge and sends nothing.
+        self.write('web/styles/other.css', 'a\n')
+        self.write('docs/other.svg', 'a\n')
         (self.repo / 'data' / 'store.ts').write_text('export const x = 1\n', encoding='utf-8')
         self.assertEqual(self.check_js()[0], [])
-        self.assertEqual(self.seen(), [], 'nothing names the new assets, so no unchanged importer needed analysis')
+        self.assertEqual(self.seen(), [], 'the new assets match no forbid pattern, so no unchanged importer needed analysis')
 
     def test_python_importers_do_not_care_about_assets(self):
         self.write('src/core/notes.txt', 'n\n')
@@ -312,7 +314,7 @@ class ResidualRisks(unittest.TestCase):
     def test_the_resolver_limits_are_documented(self):
         text = (Path(__file__).resolve().parents[1] / 'docs' / 'boundaries.md').read_text(encoding='utf-8')
         for phrase in ('case-sensitive', 'case-insensitive file system', 'onUnresolved', 'importlib', 'outside the configured roots',
-                       'HEAD', 'asset', 'NUL byte', 'basename'):
+                       'HEAD', 'asset', 'NUL byte', 'every JavaScript-family importer', 'escape sequence'):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
 

@@ -1664,21 +1664,23 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
         A removed file can shift an import to a lower-priority candidate or leave it unresolved, so any removal counts. An
         added file can only create a new boundary hit when it matches a forbidden pattern, so only those count. A file with
         a .py or JavaScript-family suffix can be reached by an extension-less specifier or an index file, so it concerns
-        every importer. Any other file (css, svg, a data file, a name without extension) is reachable only through its
-        exact written name, by the JavaScript resolver (`javascript_target` tries the specifier verbatim), so it concerns
-        only the JavaScript-family importers whose source names it: `assets` holds the basenames to look for.
+        every importer. Any other file (css, svg, a data file, a name without extension) is reachable only by the
+        JavaScript resolver, through a specifier written verbatim, so it concerns every JavaScript-family importer in
+        scope. It is deliberately not narrowed by looking for the file's name in the importer's bytes: the resolver works
+        on the decoded specifier and on aliases, so a name in the bytes is neither necessary (an escape sequence, an alias
+        that names the file itself) nor reliable.
         """
         if where not in changes:
             universe = current_universes[where]
             gone = base_universe - universe
             new = {name for name in universe - base_universe if any(matches(name, item['forbid']) for item in scoped)}
             changes[where] = (any(importable(name) for name in gone | new),
-                              {posixpath.basename(name) for name in gone | new if not importable(name)})
+                              any(not importable(name) for name in gone | new))
         return changes[where]
 
-    def universe_affects(where, suffix, data):
+    def universe_affects(where, suffix):
         sources, assets = changes_for(where)
-        return sources or (suffix in JS_FAMILY and any(asset.encode('utf-8') in data for asset in assets))
+        return sources or (suffix in JS_FAMILY and assets)
 
     run = None
     if rule_name in ('comments', BOUNDARIES) and rule.get('analyzers'):
@@ -1717,15 +1719,13 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
             if mode == 'normal' and name in head:
                 if head[name] != original.get(name):
                     selected.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
-                elif bounded and any(changes_for(' (committed in HEAD)')):
+                elif bounded and universe_affects(' (committed in HEAD)', suffix):
                     # HEAD is a snapshot of its own: its bytes equal the base's, but the files its imports resolve to may not.
-                    committed_data = git_output(root, 'cat-file', 'blob', head[name])
-                    if universe_affects(' (committed in HEAD)', suffix, committed_data):
-                        selected.append((' (committed in HEAD)', committed_data))
+                    selected.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
         versions = []
         for where, data in selected:
             unchanged = mode != 'inventory' and blob_id(data, base) == original.get(name)
-            if unchanged and not (bounded and universe_affects(where, suffix, data)):
+            if unchanged and not (bounded and universe_affects(where, suffix)):
                 continue
             # An unchanged importer is judged again when the files its imports resolve to were added, deleted or moved:
             # its bytes are the same but its edges may not be.
