@@ -1087,3 +1087,42 @@ The payload itself is already compared with its own git blob in the loop before 
 base equality only when the payload revision is the base (`if rev == BASE:`). An attempt to make that edit in this session was
 not permitted, so accept.py is unchanged and the npm distribution CI job of PR #16 is expected to fail on that line until the
 rule for Core-changing branches is decided.
+
+## Track A npm acceptance guard revision (2026-12-19)
+
+Authority: "CTO Decision" after the Track A/B Final Integration Closure: Stage 6 is authorized to change Governance Core; the
+fixed Stage 5 Core equality guard of the Stage 4 acceptance must not be applied unconditionally to later candidates.
+
+Failed evidence (preserved, not edited): `npm distribution` run 50484369531 on 2d4dabf failed on all six jobs with
+`ValueError: Core changed` (npm/scripts/accept.py compared the bundled Core with the Stage 5 base for every candidate);
+local copies `.local/npm-accept-1.log`, `.local/npm-accept-2.log`, `.local/ci-evidence/npm-distribution-50484369531-before-guard-fix.log`.
+The first attempt to scope the guard was declined by the permission layer and was not retried; the change was made only after
+the CTO decision above.
+
+Change (commit ed2b9db235c5cdbb0097db840e1c3564098e203c, tree 62d05160ba06d8ae6241245051ac490ef51b5b45): accept.py gained
+`check_core(core, rev, base, base_sha256, cwd)`. The bundled Core must equal the Core of the exact candidate revision
+(`rev` must be a full lowercase 40-hex commit id, never a ref or an abbreviation). A payload that IS the Stage 5 baseline must
+still carry the Stage 5 Core, pinned by its SHA-256 (cd13cf1c...c31) and its Git blob. The baseline Core is not accepted for a
+candidate that changed Core. Provenance (revision, tree), manifest, per-file blob, launcher-template and bundle checks are
+untouched. docs/npm.md states the rule.
+
+Tests and controls: tests/test_npm_acceptance_guard.py (13 tests; small temporary Git repositories, no Node, no ignored
+fixtures): accepted candidate Core, six one-byte/format variants rejected, baseline Core rejected for a changed candidate,
+another commit's Core rejected, full-commit-id boundary (ref, branch, short, empty, uppercase, 41 chars, None, range), missing
+revision, baseline payload accepted/rejected/pinned, real pin value, wiring of audit() and the other integrity checks and the
+documentation. 12 mutation controls (the harness now copies npm/ and routes `npm-` controls to npm/scripts/accept.py):
+npm-guard-candidate-core-unchecked, -compares-the-fixed-base, -historical-baseline-dropped, -baseline-pin-dropped,
+-abbreviated-revision, -uppercase-revision, -not-applied, -applied-to-the-fixed-base, npm-manifest-check-dropped,
+npm-tree-check-dropped, npm-blob-check-dropped, docs-npm-core-identity. One mutant first reported NOT DETECTED
+(`npm-guard-compares-the-fixed-base`: a success-path test let the refusal surface as an unrelated error); the test now asserts
+acceptance explicitly and the mutant is detected (.local/controls-npm-guard-windows-py312.log keeps the first run).
+
+Results on ed2b9db: Windows 3.12 full regression 568 tests OK, 269/269 controls, sourceRestored=true, liveSettingsUnchanged=true,
+Core SHA-256 1357cfa7...1c2 unchanged (.local/regression-20261219T1227579586299Z). Official `python npm/scripts/accept.py`
+unchanged invocation: exit 0, both clones SOURCE_VERIFIED, reproduced 14ad0fde..., node suites 62 tests / 54 pass / 0 fail /
+8 skipped (POSIX-only), npm negative controls 35/35 (.local/npm-accept-3.log). Packaged CLI vs source CLI: 14 operations
+identical; the bundled adapter proof (including `dune:rule-contracts` for analyzer js-family contract 3) is identical to the
+source proof and matches an independently computed digest; the bundled Core is the bundled file; no approvals.json or home
+content was created (.local/packaged-cli-differential-ed2b9db.json). CI: `npm distribution` run 50486861053 success on all six
+jobs (ubuntu/windows/macos x 3.11/3.12; 62 tests, 61 pass on the Linux job, 36 controls there), `Portable regression` run
+50486861065 success on all four jobs. Not merged; PR #16 awaits the owner's ruling.
