@@ -351,8 +351,16 @@ def cmd_rules(args, home, ask, tty):
                   if name in ('exceptionHandlers', 'restrictedDelays') else {}),
                **({'enforced': list(rule['enforced']), 'reportedOnly': list(rule['reported']),
                    'extensionCaseSensitive': False,
-                   'onUnchecked': list(rule['onUnchecked']), 'onUncheckedDefault': 'report'} if 'enforced' in rule else {})}
+                   'onUnchecked': list(rule['onUnchecked']), 'onUncheckedDefault': 'report',
+                   'analyzers': sorted(core.ANALYZERS), 'analyzersOptIn': True} if 'enforced' in rule else {})}
         for name, rule in core.RULES.items()},
+        'analyzers': {name: {'contract': item['contract'], 'version': item['version'], 'protocol': core.ANALYZER_PROTOCOL,
+                             'suffixes': list(item['suffixes']), 'capabilities': list(item['capabilities']),
+                             'parsers': list(item['parsers']), 'selectedBy': 'rules.comments.analyzers',
+                             'executesProjectCode': True, 'optIn': True, 'authorization': 'an approved adapter that pins the parser file',
+                             'onFailure': 'a selected analyzer that is unavailable, incompatible, failed, timed out or invalid '
+                                          'is a blocking finding for each changed file, never a pass'}
+                      for name, item in core.ANALYZERS.items()},
         'modeSemantics': {'normal': 'working tree and HEAD against the approved base (the Stop hook scope)',
                           'inventory': 'every finding in the working tree, base-independent; read-only report',
                           'staged': 'exact Git index source blobs against the base in the working-tree adapter'},
@@ -361,18 +369,35 @@ def cmd_rules(args, home, ask, tty):
     return 0
 
 
+def authorize_analyzers(home, root, proof):
+    """Selection is the adapter's, authorization is an approval of exactly this adapter proof."""
+    if not any(approval_reason(home, root, agent, proof) == 'current' for agent in core.AGENTS):
+        raise ValueError('Running analyzers executes the pinned project parser, so the current adapter must be '
+                         'approved first (dune approve); nothing was executed')
+
+
 def cmd_check(args, home, ask, tty):
     root = detect(args.project)
-    core.adapter(root)
-    config = core.read_json(root / '.dune-hook.json')
-    rules = config.get('rules', {})
+    snapshot = core.adapter_snapshot(root)
+    config = snapshot.config
+    rules = snapshot.rules
     report = {'mode': args.mode, 'project': str(root), 'executed': 'no project-controlled program',
               'writes': 'none', 'rules': {}, 'notChecked': {}}
+    if args.analyzers:
+        selected = rules.get('comments', {}).get('analyzers')
+        if not selected:
+            raise ValueError('The adapter selects no analyzers; nothing was executed')
+        authorize_analyzers(home, root, snapshot.proof)
+        report['executed'] = ('pinned analyzers ' + ', '.join(selected)
+                              + ' (node and the pinned parser file) under an approved adapter')
     failed = False
     if 'comments' in rules:
-        found, unchecked = core.scan_comments(root, rules['comments'], args.mode)
+        analysis = {}
+        found, unchecked = core.scan_comments(root, rules['comments'], args.mode, analysis, bool(args.analyzers),
+                                              core.snapshot_guard(root, snapshot) if args.analyzers else None)
         report['rules']['comments'] = {'violations': found, 'unchecked': sorted(unchecked),
-                                       'onUnchecked': rules['comments'].get('onUnchecked', 'report')}
+                                       'onUnchecked': rules['comments'].get('onUnchecked', 'report'),
+                                       **({'analyzers': analysis} if analysis else {})}
         failed = bool(found) and args.mode != 'inventory'
     if 'restrictedApis' in rules:
         policy = rules['restrictedApis']
@@ -392,8 +417,17 @@ def cmd_check(args, home, ask, tty):
             report['notChecked'][name] = 'no ' + args.mode + ' semantics; the Stop hook and diagnose evaluate it'
     if 'checker' in config:
         report['notChecked']['checker'] = 'a custom checker has no inventory or staged semantics and is never run by check'
+    # Findings and an incomplete analysis are different things: inventory may report findings and still exit 0, but a
+    # selected and authorized analyzer that did not finish means the report is partial, which is an operational failure.
+    incomplete = [f'analyzer {name} {state["status"]}: {state["message"]}'
+                  for name, state in report['rules'].get('comments', {}).get('analyzers', {}).items()
+                  if args.analyzers and state['status'] not in ('ok', 'not-run')]
+    if incomplete:
+        report['analysisIncomplete'] = incomplete
     emit(report)
-    return 1 if failed else 0
+    if incomplete:
+        print('dune: the analysis did not complete (' + '; '.join(incomplete) + '); the report above is partial', file=sys.stderr)
+    return 1 if failed or incomplete else 0
 
 
 def adapter_compat(root):
@@ -447,20 +481,27 @@ def update_check(home, codex, claude, claude_projects, codex_projects):
             'nativeReviewRequired': any(s['updateAvailable'] for s in scopes), 'writes': 'none (read-only preview)'}
 
 
-def describe(root, agent, home):
-    checker, timeout, _, proof = core.adapter(root)
-    config = core.read_json(root / '.dune-hook.json')
+def describe(root, agent, home, snapshot=None):
+    """The review text, built from one validated adapter snapshot: what is shown is what the proof covers."""
+    snapshot = snapshot or core.adapter_snapshot(root)
+    checker, timeout, proof, config = snapshot.checker, snapshot.timeout, snapshot.proof, snapshot.config
     lines = [f'Approve {agent} hook execution for {root}',
-             f'status now: {core.governance(home, root, agent)["approval"]}', 'files covered by this approval:']
+             f'status now: {approval_reason(home, root, agent, proof)}', 'files covered by this approval:']
     lines += [f'  {name}  sha256 {sha}' for name, sha in proof.items()]
     contracts = {n: core.RULES[n]['contract'] for n in config.get('rules', {})}
     lines.append(f'rule contracts: {contracts or "none"}')
+    analyzers = {n: core.ANALYZERS[n]['contract'] for n in config.get('rules', {}).get('comments', {}).get('analyzers', {})}
+    if analyzers:
+        lines.append(f'analyzer contracts: {analyzers}')
     lines.append(f'checker: {checker.name if checker else "none (built-in rules only)"}; timeout {timeout}s')
     rules = config.get('rules', {})
     if 'comments' in rules:
         rule = rules['comments']
         lines.append(f"comments: base {rule['base']}; include {rule.get('include', ['*'])}; exclude {rule.get('exclude', [])}"
                      + (f"; unchecked languages: {rule['onUnchecked']}" if 'onUnchecked' in rule else ''))
+        for analyzer, pin in rule.get('analyzers', {}).items():
+            lines.append(f"EXECUTES PROJECT CODE: analyzer {analyzer} runs node with {pin['parser']} file sha256 {pin['sha256']} "
+                         f"over changed {', '.join(core.ANALYZERS[analyzer]['suffixes'])} files at every Stop")
     if 'restrictedApis' in rules:
         policy = rules['restrictedApis']
         lines.append(f"restrictedApis: Python {list(policy.get('apis', core.PYTHON_APIS))}; base {policy['base']}; "
@@ -484,7 +525,8 @@ def describe(root, agent, home):
 
 def cmd_approve(args, home, ask, tty):
     root = detect(args.project)
-    text, proof, checker = describe(root, args.agent, home)
+    snapshot = core.adapter_snapshot(root)
+    text, proof, checker = describe(root, args.agent, home, snapshot)
     print(text)
     if not tty:
         raise ValueError('Approval needs an interactive terminal; nothing was approved')
@@ -492,7 +534,7 @@ def cmd_approve(args, home, ask, tty):
         print('Not approved.')
         return 1
     emit(core.approve(home, root, args.agent, proof['.dune-hook.json'],
-                      core.digest(checker.read_bytes()) if checker else None, expected=proof))
+                      proof[str(checker.relative_to(root))] if checker else None, expected=proof, confirmed=snapshot))
     return 0
 
 
@@ -634,7 +676,9 @@ def parser():
     restore.add_argument('--all', action='store_true', help='the scopes recorded in this Dune home (batch update)')
     sub.add_parser('rules', parents=[common], help='built-in rules, supported scope and contract versions')
     policy = sub.add_parser('policy', parents=[common, current], help='read-only capability discovery and policy proposal review')
-    policy.add_argument('operation', choices=['discover', 'review', 'inspect', 'history', 'compare', 'rollback', 'compat'])
+    policy.add_argument('operation', choices=['discover', 'review', 'inspect', 'history', 'compare', 'rollback', 'compat',
+                                              'analyzers', 'syntax'])
+    policy.add_argument('--file', help='project-relative JavaScript-family file (syntax comparison)')
     policy.add_argument('--proposal', type=Path, help='schema 1 or 2 proposal JSON, required for review')
     policy.add_argument('--rule', help='rule name (history filter, rollback target)')
     policy.add_argument('--from', dest='from_rev', help='revision: compare start, rollback source')
@@ -642,6 +686,8 @@ def parser():
     policy.add_argument('--max-count', dest='max_count', type=int, help='history entries, 1-500 (default 50)')
     check = sub.add_parser('check', parents=[common, current], help='read-only source checks: normal, inventory or staged')
     check.add_argument('--mode', choices=core.MODES, default='normal')
+    check.add_argument('--analyzers', action='store_true',
+                       help='also run the analyzers the approved adapter selects (executes the pinned project parser)')
     for name in ('approve', 'record'):
         item = sub.add_parser(name, parents=[common, current])
         item.add_argument('--agent', choices=core.AGENTS, required=True)
@@ -651,14 +697,58 @@ def parser():
     return top
 
 
-ACCEPTS = {'discover': set(), 'review': {'proposal'}, 'inspect': set(), 'compat': set(),
-           'history': {'rule', 'max_count'}, 'compare': {'from_rev', 'to_rev'}, 'rollback': {'rule', 'from_rev'}}
+ACCEPTS = {'discover': set(), 'review': {'proposal'}, 'inspect': set(), 'compat': set(), 'analyzers': set(),
+           'history': {'rule', 'max_count'}, 'compare': {'from_rev', 'to_rev'}, 'rollback': {'rule', 'from_rev'},
+           'syntax': {'file', 'from_rev'}}
+
+
+def analyzer_report(root, home):
+    """Availability and selection of analyzers. Authorization is reported separately and nothing is executed."""
+    snapshot = core.adapter_snapshot(root) if core.adapter_present(root) else None
+    selected = (snapshot.rules.get('comments', {}).get('analyzers') or {}) if snapshot else {}
+    parsers = core.parser_report(root)
+    node, node_message = core.trusted_node(root)
+    proof = snapshot.proof if snapshot else None
+    return {'project': str(root), 'protocol': core.ANALYZER_PROTOCOL,
+            'analyzers': {name: {'contract': item['contract'], 'version': item['version'], 'suffixes': list(item['suffixes']),
+                                 'capabilities': list(item['capabilities']), 'parsers': list(item['parsers']),
+                                 'executesProjectCode': True, 'optIn': True} for name, item in core.ANALYZERS.items()},
+            'node': {'available': node is not None, 'path': node, 'message': node_message},
+            'parsers': parsers,
+            'selected': {name: {**pin, 'pinMatchesInstalledFile': (parsers.get(f'{name}:{pin["parser"]}') or {}).get('sha256') == pin['sha256']}
+                         for name, pin in selected.items()},
+            'authorization': {agent: approval_reason(home, root, agent, proof) for agent in core.AGENTS} if proof else None,
+            'meaning': {'available': 'Node and a CommonJS parser file exist; discovery reads package metadata only',
+                        'selected': 'rules.comments.analyzers in the adapter, with the parser file SHA-256 it may load',
+                        'authorized': 'the current adapter proof is approved; a pin that no longer matches runs nothing'},
+            'executed': 'no project-controlled program', 'writes': 'none', 'approvalGranted': False}
+
+
+def syntax_report(root, home, name, revision):
+    from . import lifecycle
+    snapshot = core.adapter_snapshot(root) if core.adapter_present(root) else None
+    pins = snapshot.rules.get('comments', {}).get('analyzers') if snapshot else None
+    if not pins:
+        raise ValueError('The adapter selects no analyzers; nothing was executed')
+    authorize_analyzers(home, root, snapshot.proof)
+    relative = core.relative_name(name)
+    after = core.project_file(root, relative).read_bytes()
+    commit = lifecycle.resolve_commit(root, revision or 'HEAD')
+    oid = core.tree_files(root, commit).get(relative)
+    if oid is None:
+        raise ValueError(f'{relative} is not a regular file at {commit[:12]}')
+    result = core.syntax_compare(root, pins, relative, core.git_output(root, 'cat-file', 'blob', oid), after,
+                                 core.snapshot_guard(root, snapshot))
+    return {'project': str(root), 'file': relative, 'revision': commit, **result,
+            'comparison': 'parser syntax tree with positions, comments and non-directive string statements ignored',
+            'limitation': 'equal normalized syntax is not evidence of equal behaviour, types, evaluation order or runtime effects',
+            'executed': 'pinned analyzer under an approved adapter', 'writes': 'none', 'approvalGranted': False}
 
 
 def cmd_policy(args, home, ask, tty):
     from . import lifecycle, proposals
     root = detect(args.project)
-    given = {name for name in ('proposal', 'rule', 'from_rev', 'to_rev', 'max_count') if getattr(args, name) is not None}
+    given = {name for name in ('proposal', 'rule', 'from_rev', 'to_rev', 'max_count', 'file') if getattr(args, name) is not None}
     if args.operation == 'discover' and args.proposal:
         raise ValueError('discover does not accept a proposal')
     if given - ACCEPTS[args.operation]:
@@ -673,6 +763,14 @@ def cmd_policy(args, home, ask, tty):
         emit(lifecycle.inspect(root, home))
     elif args.operation == 'compat':
         emit(lifecycle.compat(root, home))
+    elif args.operation == 'analyzers':
+        emit(analyzer_report(root, home))
+    elif args.operation == 'syntax':
+        if not args.file:
+            raise ValueError('syntax requires --file')
+        report = syntax_report(root, home, args.file, args.from_rev)
+        emit(report)
+        return 0 if report['status'] == 'ok' else 1
     elif args.operation == 'history':
         emit(lifecycle.history(root, args.rule, 50 if args.max_count is None else args.max_count))
     elif args.operation == 'compare':

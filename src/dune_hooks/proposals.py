@@ -35,7 +35,7 @@ def same_json(left, right):
 def field_risks(name, previous, configuration):
     """Fields whose change weakens or redirects a rule and therefore needs an explicit reason."""
     if isinstance(previous, dict) and isinstance(configuration, dict) and name in core.PYTHON_RULES + ('comments',):
-        return [field for field in ('base', 'include', 'exclude', 'apis', 'onUnchecked')
+        return [field for field in ('base', 'include', 'exclude', 'apis', 'onUnchecked', 'analyzers')
                 if not same_json(previous.get(field), configuration.get(field))]
     return ['configuration']
 

@@ -48,6 +48,11 @@ Run the verifier before installing. Both source options are mandatory for SOURCE
 For historical payload tests only, specify a second trusted commit with --template-rev
 when the packaging templates come from a different commit. Otherwise both identities are --rev.
 
+- Core identity of a candidate (`npm/scripts/accept.py`, `check_core`): the Core inside the package must equal, byte for
+  byte, the Core of the exact candidate revision (a full lowercase commit id, never a ref or an abbreviation). A candidate
+  may change Core (Stage 6 and later); it is never compared with a fixed older Core. The historical Stage 5 baseline stays
+  verified: a payload that is that baseline must still carry the Stage 5 Core, pinned by its SHA-256 and its Git blob.
+  Provenance, manifest, tree, per-file blob and launcher-template checks apply to every candidate unchanged.
 - SOURCE_VERIFIED compares all members, Git blobs, generated metadata, bin mappings, manifests,
   launcher templates and entry point. Any missing input, unsupported option or incomplete comparison fails.
 - LOCAL_INTEGRITY checks the local inventory and recorded hashes. The installed dune-npm verify

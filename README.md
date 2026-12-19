@@ -257,9 +257,13 @@ and content after CRLF normalization. Sorted destinations consume one match each
 Copies and edited moves are scanned as new files. Staged source comes from the index,
 but the adapter comes from the working tree. See [matching details](docs/contracts.md#comments-contract-2).
 
-- **comments** is enforced for Python (`.py`), Java (`.java`) and Go (`.go`). JavaScript,
-  TypeScript, PowerShell, shell, C/C++, C#, Rust, Ruby, PHP, Kotlin, Swift, Lua, SQL and
-  batch files are only reported as unchecked; other languages are not examined.
+- **comments** is enforced for Python (`.py`), Java (`.java`) and Go (`.go`). PowerShell, shell,
+  C/C++, C#, Rust, Ruby, PHP, Kotlin, Swift, Lua, SQL and batch files are only reported as unchecked;
+  other languages are not examined. JavaScript, TypeScript, JSX and TSX (`.js .cjs .mjs .jsx .ts .cts .mts .tsx`)
+  are unchecked unless you opt in to the parser-based [`js-family` analyzer](docs/analyzers.md): it needs Node,
+  a project-installed CommonJS `@babel/parser` pinned by the SHA-256 of one file in the adapter, and an approved
+  adapter. Availability, selection and authorization are separate; a missing, changed or failing parser blocks.
+  `dune policy analyzers` reports availability and the pin to use.
 - `comments.onUnchecked` is `report` unless you set it. `report` keeps today's behaviour: changed files of languages Dune cannot check pass with a note. `block` (explicit, part of the approved adapter) turns each such changed file into a violation. Existing adapters are unaffected.
 - `dune check` covers configured `comments`, `restrictedApis`, `exceptionHandlers` and `restrictedDelays`. It lists `sha256`, `evidence` and custom checkers as unchecked and never runs them.
 - The comments base is fixed when you approve it; commits never move it. Refreshing it means
@@ -278,6 +282,7 @@ but the adapter comes from the working tree. See [matching details](docs/contrac
 
 - [`dune` command reference](docs/cli.md): init, approval, versions, deployment details
 - [Rule lifecycle](docs/lifecycle.md): history, comparison, disable, restore, rollback, compatibility
+- [Analyzers](docs/analyzers.md): analyzer protocol 1 and the parser-based JavaScript-family pack
 - [Isolated installation, legacy migration, rollback](docs/usage.md)
 - [Adapter and JSON contract; native lifecycle limitations](docs/contracts.md)
 - [Source provenance and migration policy](docs/migration.md)

@@ -902,3 +902,227 @@ every test and mutation directory.
 Still not claimed: CI for the corrected head, independent re-review, native Skill
 invocation, interpretation quality, native lifecycle or deployment. No merge; Stage 6
 does not start before re-review and owner merge.
+
+## Stage 6 analyzer protocol and JavaScript-family pack (2026-12-18)
+
+Branch claude/stage6-analyzers, cut from main 1533db21281fa97ee6bdf9cf4f64d515dfad7d55 (PR #15 merged). Decision record:
+docs/analyzers.md. Stage 7 is a separate dependent branch and is not part of this PR.
+
+Decisions: analyzers are opt-in (rules.comments.analyzers); availability, selection and authorization are separate; the
+adapter pins the SHA-256 of one CommonJS @babel/parser file and the approval proof binds it; the parser bytes that are
+hashed are the bytes loaded; read-only check, discovery and proposal review never run an analyzer; a selected, authorized
+analyzer that is unavailable, incompatible, failed, timed out or invalid blocks; Babel 8 (ES module, multiple packages)
+is reported incompatible rather than loaded. Adapter schema 1, every rule contract and proposal schemas 1 and 2 are
+unchanged. Core bytes changed: SHA-256 e65a93602f741afa6bbc8bbf428e9f5d29cd2db0c8fb148a199ef1bd62f960db (was
+cd13cf1cf487d5a51e35ec288451e8cc39e1380027d1b5d554c2a55e7eb1bc31).
+
+Evidence (local Windows, Python 3.12.10, Node 24.19.0, tools/Invoke-Regression.ps1): 432 permanent tests passed
+(375 retained, 57 new in tests/test_analyzers.py), 178/178 mutation controls detected (136 retained, 42 new),
+sourceRestored=true, liveSettingsUnchanged=true, all three runs completed=true exitCode=0.
+Evidence: .local/regression-20261217T1730251312465Z/.
+
+Preserved failed evidence: .local/regression-20261217T1715157130335Z/ and .local/regression-20261217T1722538270407Z/.
+Both permanent suites passed; the control run aborted on "Mutation anchor changed" because my edits had rewritten text
+that older controls anchor on (cli-check-runs-checker, then binary-source). The code was restructured so the original
+anchored text is intact; no control or assertion was weakened. Two new controls were first not detected because the
+tests raised KeyError instead of failing an assertion; the tests were hardened and the controls re-run.
+
+Not claimed: CI for this head, independent review, native Skill invocation, interpretation quality, native hook
+lifecycle, deployment. TypeScript compiler API, Flow and JSX in .js are not supported. Node is not pinned.
+
+## Stage 6 independent review remediation (2026-12-18)
+
+Reviewed head a0d63978eee12d1180b1cc8120865485de810fa6 (verdict REQUEST_CHANGES). The full review report was not
+available in the PR or the local checkout; the six findings were taken from the remediation task statement.
+
+Dispositions: (1) adapter snapshot: one read of .dune-hook.json (core.adapter_snapshot) serves parsing, validation,
+proof, rules and pins for the Stop hook, check --analyzers and policy syntax, and the bytes are re-verified before every
+analyzer starts; a changed adapter starts nothing. (2) single-file parser: the parser buffer runs in a bare vm context whose
+require refuses every module during initialization and while parsing (also when the parser swallows the error); documented
+as a loader restriction, not an OS sandbox; the single-file pin contract is unchanged, so nothing was escalated. (3)
+deletion-only: analyzer failure is decided before the added-lines filter (normal, staged, parse-error, unavailable; a
+valid deletion passes). (4) extensions: .mjs/.mts module, .cjs commonjs, .cts and the rest unambiguous; .mts/.cts reserve
+angle-bracket assertions, .mts rejects export = and import = require, .cts rejects import.meta; all eight suffixes
+are covered. (5) limits: one file_limit for comments and syntax, serialized request size (10 MiB, batches by serialized
+bytes), bounded stdout/stderr, defined timeout and kill of the process Dune started on Windows and Linux; descendants are
+not tracked or isolated and no isolation is claimed. (6) docs: analyzers, cli, contracts, lifecycle and usage agree on
+the three entries, the proof contents, inventory exit 0 and the analyzers field in restore/rollback reasons.
+
+Analyzer contract: unchanged (analyzer:js-family 1, pack 1.0.0). The pack has never been merged or released, so no
+approval can rely on earlier behaviour, and the proof covers adapter bytes and contract numbers, not the analyzer script.
+
+Test adaptation, disclosed: test_contract.test_concurrent_source_change_is_incomplete patched core.adapter; the end-of-
+validation recheck now uses adapter_snapshot, so the same scenario (proof changes between the two reads must raise)
+patches adapter_snapshot. The assertion is unchanged.
+
+Evidence (local Windows, Python 3.12.10, Node 24.19.0): 462 permanent tests passed (432 retained, 30 new); 206/206
+mutation controls detected (178 retained with anchors updated for moved text, 28 new), sourceRestored=true,
+liveSettingsUnchanged=true. Run against the reviewed source a0d6397 the new analyzer tests give 36 failures and 5 errors,
+so they detect the defects. Control anchors changed text only; no control or assertion was weakened. Two new controls were
+first not detected because tests raised KeyError instead of failing an assertion; the tests were hardened and re-run.
+Core SHA-256: b14609835a2370abf41afb65d6ddcfdf90cf47727cb72a48a3506a5f01ca37b1.
+
+Not claimed: CI for this head until recorded on the PR, independent delta review, OS-level isolation, process-tree
+cleanup, native Skill invocation, deployment. No merge. Stage 7 / PR #17 and OB-SF worktrees untouched.
+
+## Stage 6 remediation round 2 (2026-12-19)
+
+Reviewed head db56cbd9e6c7a45546d6afdd59c664b8840f7e22 (delta review REQUEST_CHANGES). Worktree D:\Dune-Stage6-Remediation,
+branch claude/stage6-analyzers, PR #16 open. Stage 7 / PR #17 and OB-SF worktrees untouched; no merge; no live settings
+or approval store touched.
+
+Dispositions: (1) Rename x analyzer failure: scan_source now builds one queue of per-version decisions (check, nul,
+exempt) after snapshot selection, scope classification and the rename exemption; the analyzer plan is derived from the
+queue, so a file that needs no analysis is never sent, and the outcome loop reports a selected, authorized analyzer's
+failure for every planned file before the added-lines filter. The rename exemption contract is unchanged (one removed
+file exempts one new file; copies, edited renames and renames out of an excluded path are analyzed). (2) Approval
+snapshot: dune approve, describe, core.approve, record and analyzer_report use one adapter_snapshot; after the human
+confirms, the files are verified against the reviewed snapshot (before the lock, to create no home on refusal, and again
+under the lock) and only the confirmed proof is stored; a mismatch is "changed after the review; nothing approved" with
+no project code run and the approval store untouched; record_evidence guards each command. (3) Analyzer contract:
+analyzer:js-family 1 -> 2 (pack 1.0.0, protocol 1); a contract-1 proof reads stale: rule contract changed and needs
+explicit re-approval; adapters without analyzers keep identical proofs; no other contract or schema changed. (4)
+exchange(): timeout, overflow and any BaseException (KeyboardInterrupt) kill and reap the direct child, release the
+pipes under one shared grace deadline, and re-raise the original; process trees are not isolated (external boundary).
+(5) .cts: top-level await and top-level for await are cannot parse (AST function-depth check over the pinned Babel
+parser, source type unchanged); await inside functions, import = require, export = and .mts top-level await work.
+(6) Docs: analyzers, contracts, cli, lifecycle, usage, CHANGELOG and this checkpoint state analyzer contract 2,
+prerelease proof invalidation, the Approval snapshot lifecycle, inventory exit semantics (never gates because of
+findings; an operational error exits 1) and that the loader restriction is not an operating-system sandbox.
+
+Inventory exit contract (CTO decision after the first full regression): normal completion with findings exits 0; an
+authorized selected analyzer that did not finish (unavailable, incompatible, failed, timeout, invalid-output, per-file
+limit) exits 1 with the existing CLI error code, prints the whole partial report with analysisIncomplete and a stderr
+line; unauthorized/unselected analysis stays unchecked with exit 0. The first full run (512 permanent tests passed; 230
+of 231 controls detected; the one miss, analyzer-failure-masked-for-new-files, raised KeyError instead of an assertion,
+log kept under .local/regression-20261218T1659118474723Z and .local/negative-controls) was kept as evidence and that
+control was rewritten to drop the finding silently.
+
+Evidence (local Windows, Python 3.12, Node 24): final full regression .local/regression-20261218T1720486602695Z:
+520 permanent tests passed (462 retained, 58 new in tests/test_remediation.py); 238/238 mutation controls detected
+(206 retained, of which 7 re-anchored for moved text with the same defect model and the same test, plus 32 new),
+sourceRestored=true, liveSettingsUnchanged=true. Core SHA-256 f871c5beac7ef7efde442bd351096022b0be1ce7d92a79abde9e6371c94b981f.
+Before-fix evidence against db56cbd9: .local/round2-before-fix (48 failures and 3 errors for the first 50 new tests;
+the two core.approve confirmed-keyword errors are API-missing and not counted as verified defects; the inventory-exit
+tests fail 5 of 8 with the 3 unchanged-behavior tests passing). Adjusted existing assertions: contract 1 -> 2 values in
+test_analyzers (digest, catalog, report, parse_analyzers, compat report; the compat predicted-state test swaps which
+installed-Core contract is stale, same defect model), and the real-parser table for .cts top-level await. Re-anchored
+controls: analyzer-base-skip, analyzer-timeout-kill, analyzer-descendant-grace, staged-reads-working-tree, index-hunks,
+api-index, approve-expected-proof (same defect, new code location). Not claimed: CI for the pushed head until recorded,
+independent delta review, OS-level or process-tree isolation, native acceptance. No merge.
+
+## Acceptance remediation wave 2 (Track A) (2026-12-19)
+
+Authority: CTO Decision "Dune V2 Acceptance Remediation Wave 2" after the independent review of PR #16 head
+2dcdf40415e123b2cd974621be1f88c9551db27a (verdict REQUEST_CHANGES). This work is a new commit on
+claude/stage6-analyzers; the reviewed SHA is untouched. Nothing is merged and no acceptance is claimed.
+
+Dispositions: (DAH-A-04) closed as not a defect: the control counts are platform-specific (PR #16 Windows 238,
+Linux 237; the difference is the Windows-only control evidence-command-resolution); reports now name the platform and
+read the JSON summary, never a textual count. (DAH-A-01, P0) trusted_node replaces shutil.which: PATH is walked by hand;
+empty, relative and drive-less rooted entries are never searched; the working directory is never searched; an entry as
+written, its real folder and the real executable are all refused when inside the project (links and junctions
+included); only node.exe qualifies on Windows (no node.cmd/.bat), an executable bit is required on POSIX; the resolved
+real path is what runs; discovery (dune check --analyzers report) starts no candidate; with no trusted node the analyzer
+is unavailable (fail closed). Reproduced first on 2dcdf40 with harmless fixtures and the NoDefaultCurrentDirectoryInExePath
+variable removed: shutil.which returned the project-local node.CMD (denial of service; the marker file was not written
+because the child runs in a temporary working directory, so code execution was not demonstrated and is not claimed).
+Node trust is documented as an external deployment assumption; this is not an operating-system sandbox; the bare-name
+git resolution in git_output is recorded as separate technical debt and was not rewritten. (DAH-A-02) a top-level
+`await using` declaration in a .cts file is cannot parse (direct, in a block, nested, in a for-of head), valid inside
+async functions and in .mts, checked against the real pinned @babel/parser. (DAH-A-03) the analyzer script is written as
+analyzer.cjs, so a package.json "type": "module" in the temporary directory or any ancestor cannot change how it loads.
+
+Approval compatibility decision: analyzer contract 3 (analyzer:js-family 2 -> 3; pack version stays 1.0.0, protocol
+stays 1, comments contract stays 2, no other contract or schema changes). The contract digest of an adapter that selects
+the analyzer changes, so every contract 1 or 2 prerelease approval reads stale: rule contract changed and needs explicit
+re-approval; an adapter without analyzers keeps a byte-identical proof; approvals.json is never cleared or edited.
+Exact proof evidence: .local/a01/proof-compatibility-before-after.log (plain adapter .dune-hook.json 7f86bc98...2d and
+dune:rule-contracts 9816f75d...fd identical before and after; selected adapter contract digest
+1c4038fb083844d91a86a41a496629e7698f5183279bf994d9b7a521407cb861 -> 70aaecf16ece641d0733c1a6863e8570405f7996011f4150758b5b07277ec260).
+
+Evidence (local Windows 11, Python 3.12.10, node v24.19.0; Python 3.11 is not installed locally and is NOT RUN here,
+CI only): .local/a01/before-2dcdf40-*.log (defect reproductions), after-*.log (corrected behavior),
+new-suite-on-2dcdf40.log (the new tests against the unmodified reviewed source: 13 failures, 18 errors, 5 passes),
+controls-wave2-subset*.log (isolated mutation runs). New permanent tests: tests/test_executable_trust.py, 35 tests.
+New mutation controls: 17 common, 2 Windows-only, 1 POSIX-only; the POSIX-only control runs only in Linux CI.
+The first full regression of this wave (.local/regression-20261219T0424147144069Z) is kept as failed evidence: 555 tests,
+1 failure (this checkpoint did not yet contain the phrase analyzer contract 3) and 1 error (a test patched the whole
+PATH, which also removed git; it now patches only the Node search). Final full regression (.local/regression-20261219T0437186946328Z, Windows, Python 3.12.10): 555 permanent tests passed (520 retained plus 35 new); 257/257 mutation controls detected on Windows (238 retained plus 19 new: 17 common and 2 Windows-only); Linux expects 255 (237 retained plus 17 common plus the 1 POSIX-only control), to be confirmed from CI; sourceRestored=true, liveSettingsUnchanged=true; Core SHA-256 1357cfa7af9c711668588efe1272ab185318597dfebfbf8095afa9a48d8fb1c2. Changed existing assertions are expected-value changes only (contract 2 -> 3, trusted_node-based node checks); no test was weakened or skipped. CI for the pushed head is recorded in PR #16.
+
+## Track A integration closure (2026-12-19)
+
+Authority: "Dune V2 - Track A/B Final Integration Closure", Phase 1, after the independent Final Delta Review of
+ec9ca6dbf83e98265c82bcc170a31677627c315f (verdict APPROVE). Latest main: c56a684d5b107398912b0419496a483ef6b29db3 (PR #22,
+Stage 4 npm distribution). Nothing is merged by this work and PR #16 is not merged by the implementer.
+
+Integration: main was absorbed with a merge commit (c6092b23d6cdb8f177c6c6f27d8de5890fcf8e57, tree
+9a69dee3c3f7b6bae819f409bcc20979bd800b00; parents ec9ca6d and c56a684). No conflicts, nothing edited by hand, no rebase and no
+force-push; src/ and tests/ are byte-identical to the reviewed ec9ca6d (Core SHA-256 1357cfa7...b981 unchanged, the merge only
+adds the npm distribution files, .github/workflows/npm.yml and docs/npm*.md). DAH-A-05 (macOS case-insensitive project-path
+comparison, Low, non-blocking) is recorded as technical debt and is not changed in this round.
+
+Verification on the merged head (local Windows 11, Python 3.12.10, Node v24.19.0; Python 3.11 and
+macOS NOT RUN locally):
+* Full regression .local/regression-20261219T1135083090507Z: 555 permanent tests passed, 257/257 mutation controls detected on
+  Windows, sourceRestored=true, liveSettingsUnchanged=true.
+* npm distribution: bundle.js and verify-bundle.js on the merged revision give SOURCE_VERIFIED (provenance ok, 6 Python
+  modules, 15 package files); the node suites (bundle, candidate, interactive, launcher, lifecycle, package, shim, detection,
+  remediation) ran 62 tests: 54 passed, 0 failed, 8 skipped (POSIX-only end-to-end cases on Windows); the npm mutation
+  controls detected 35/35 with live settings unchanged (.local/npm-suites-1.log).
+* Packaged CLI against the source CLI of the same revision (.local/packaged_cli.py, .local/packaged-cli-differential.json),
+  same sandboxed home over a temporary repository: 14 read-only operations (--version, rules, policy discover, inspect,
+  history, analyzers, compare, compat, rollback draft, check, check --mode inventory, diagnose, and review of a schema 2
+  and of a schema 1 proposal) are byte-identical in stdout, stderr and exit code. The packaged CLI reports analyzer
+  js-family contract 3, version 1.0.0, protocol 1, comments contract 2, the trusted Node path (node.exe from Program Files)
+  and no project-local node; the schema 2 rollback draft and the schema 1 proposal are both parsed and rejected for empty
+  human text; no approvals.json and no Dune home content was created.
+
+Integration difference (needs a CTO/HH ruling; not changed by the implementer): the Stage 4 acceptance script
+npm/scripts/accept.py requires the bundled Core to equal the Stage 5 base (BASE 1533db2) for every candidate
+(`require(core.py == git show BASE:src/dune_hooks/core.py, 'Core changed')`, line 57), so the official npm distribution
+gate fails with "Core changed" for any branch that changes Core, including PR #16 (reproduced at c6092b2,
+.local/npm-accept-1.log; the build, verification and every later step of that script succeed when run separately as above).
+The payload itself is already compared with its own git blob in the loop before that line. Proposed minimal change: apply the
+base equality only when the payload revision is the base (`if rev == BASE:`). An attempt to make that edit in this session was
+not permitted, so accept.py is unchanged and the npm distribution CI job of PR #16 is expected to fail on that line until the
+rule for Core-changing branches is decided.
+
+## Track A npm acceptance guard revision (2026-12-19)
+
+Authority: "CTO Decision" after the Track A/B Final Integration Closure: Stage 6 is authorized to change Governance Core; the
+fixed Stage 5 Core equality guard of the Stage 4 acceptance must not be applied unconditionally to later candidates.
+
+Failed evidence (preserved, not edited): `npm distribution` run 50484369531 on 2d4dabf failed on all six jobs with
+`ValueError: Core changed` (npm/scripts/accept.py compared the bundled Core with the Stage 5 base for every candidate);
+local copies `.local/npm-accept-1.log`, `.local/npm-accept-2.log`, `.local/ci-evidence/npm-distribution-50484369531-before-guard-fix.log`.
+The first attempt to scope the guard was declined by the permission layer and was not retried; the change was made only after
+the CTO decision above.
+
+Change (commit ed2b9db235c5cdbb0097db840e1c3564098e203c, tree 62d05160ba06d8ae6241245051ac490ef51b5b45): accept.py gained
+`check_core(core, rev, base, base_sha256, cwd)`. The bundled Core must equal the Core of the exact candidate revision
+(`rev` must be a full lowercase 40-hex commit id, never a ref or an abbreviation). A payload that IS the Stage 5 baseline must
+still carry the Stage 5 Core, pinned by its SHA-256 (cd13cf1c...c31) and its Git blob. The baseline Core is not accepted for a
+candidate that changed Core. Provenance (revision, tree), manifest, per-file blob, launcher-template and bundle checks are
+untouched. docs/npm.md states the rule.
+
+Tests and controls: tests/test_npm_acceptance_guard.py (13 tests; small temporary Git repositories, no Node, no ignored
+fixtures): accepted candidate Core, six one-byte/format variants rejected, baseline Core rejected for a changed candidate,
+another commit's Core rejected, full-commit-id boundary (ref, branch, short, empty, uppercase, 41 chars, None, range), missing
+revision, baseline payload accepted/rejected/pinned, real pin value, wiring of audit() and the other integrity checks and the
+documentation. 12 mutation controls (the harness now copies npm/ and routes `npm-` controls to npm/scripts/accept.py):
+npm-guard-candidate-core-unchecked, -compares-the-fixed-base, -historical-baseline-dropped, -baseline-pin-dropped,
+-abbreviated-revision, -uppercase-revision, -not-applied, -applied-to-the-fixed-base, npm-manifest-check-dropped,
+npm-tree-check-dropped, npm-blob-check-dropped, docs-npm-core-identity. One mutant first reported NOT DETECTED
+(`npm-guard-compares-the-fixed-base`: a success-path test let the refusal surface as an unrelated error); the test now asserts
+acceptance explicitly and the mutant is detected (.local/controls-npm-guard-windows-py312.log keeps the first run).
+
+Results on ed2b9db: Windows 3.12 full regression 568 tests OK, 269/269 controls, sourceRestored=true, liveSettingsUnchanged=true,
+Core SHA-256 1357cfa7...1c2 unchanged (.local/regression-20261219T1227579586299Z). Official `python npm/scripts/accept.py`
+unchanged invocation: exit 0, both clones SOURCE_VERIFIED, reproduced 14ad0fde..., node suites 62 tests / 54 pass / 0 fail /
+8 skipped (POSIX-only), npm negative controls 35/35 (.local/npm-accept-3.log). Packaged CLI vs source CLI: 14 operations
+identical; the bundled adapter proof (including `dune:rule-contracts` for analyzer js-family contract 3) is identical to the
+source proof and matches an independently computed digest; the bundled Core is the bundled file; no approvals.json or home
+content was created (.local/packaged-cli-differential-ed2b9db.json). CI: `npm distribution` run 50486861053 success on all six
+jobs (ubuntu/windows/macos x 3.11/3.12; 62 tests, 61 pass on the Linux job, 36 controls there), `Portable regression` run
+50486861065 success on all four jobs. Not merged; PR #16 awaits the owner's ruling.

@@ -50,6 +50,15 @@ Schema 2 proposals add three actions, each with `history.commit` (a full commit 
 
 A past approval never authorizes a restored or modified policy. Any adapter edit needs the current proof approved again with `dune approve`. Do not move a baseline, broaden an exclusion or reactivate a rule to make this succeed. Dune cannot tell a removal from a disable after the fact; only the recorded commit identifies the restore point.
 
+## Analyzers (opt-in parser-based checks)
+
+By default JavaScript, TypeScript, JSX and TSX changes are unchecked. The `comments` rule can opt in to the `js-family` analyzer through `rules.comments.analyzers`: `{"js-family": {"parser": "@babel/parser", "sha256": "<sha256 of the installed parser file>"}}`. Keep three things apart: available (Node and a CommonJS parser exist), selected (the adapter) and authorized (the adapter proof is approved).
+
+- `dune policy analyzers --project <root>` is read-only. It reports availability, the installed parser's version, file and SHA-256 (use that value; never invent one), whether a selected pin still matches and the current approval status. It executes nothing.
+- Propose enabling or changing it as a `modify` of `comments` that preserves every other field, with a reason under `changeReasons.analyzers`. Say plainly that approving the adapter authorizes running Node with that exact parser file at every Stop.
+- Do not install a parser, pick a different one, or run `dune check --analyzers` or `dune policy syntax` unless the user asks and the adapter is already approved. Review and discovery never run the analyzer.
+- A selected analyzer that is unavailable, changed, incompatible or failing blocks; never describe that as a pass or as unchecked. Normalized syntax equality is not behavioural equivalence.
+
 ## Review, verify and obtain approval
 
 Run `dune policy review --project <root> --proposal <file.json>`. Inspect the diff, explicit change reasons, fresh discovery and prospective results. Structural validity does not prove that the model understood the requirement. Confirm that the proposed policy matches the user's intent and the documented rule behavior.

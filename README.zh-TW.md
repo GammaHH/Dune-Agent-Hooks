@@ -234,8 +234,9 @@ Go 原始碼若含 NUL 位元組，會回報解析失敗。Java 和 Go 僅做詞
 複製或移動後修改的檔案視為新檔。staged 從索引讀取原始碼，從工作樹讀取 adapter。
 詳見[配對規則](docs/contracts.md#comments-contract-2)。
 
-- **comments** 強制檢查 Python（`.py`）、Java（`.java`）、Go（`.go`）。JavaScript、TypeScript、PowerShell、
+- **comments** 強制檢查 Python（`.py`）、Java（`.java`）、Go（`.go`）。PowerShell、
   shell、C/C++、C#、Rust、Ruby、PHP、Kotlin、Swift、Lua、SQL 與批次檔只會回報為未檢查；其他語言不會檢視。
+  JavaScript、TypeScript、JSX、TSX（`.js .cjs .mjs .jsx .ts .cts .mts .tsx`）預設也是未檢查；可明確選用以真正解析器為基礎的 [`js-family` analyzer](docs/analyzers.md)（英文）：需要 Node、專案內已安裝的 CommonJS `@babel/parser`（以 adapter 中單一檔案的 SHA-256 固定），以及已核准的 adapter。「可用」、「已選用」與「已授權」彼此分開；解析器缺少、被更動或失敗時會阻擋而不是通過。`dune policy analyzers` 回報可用性與應使用的 pin。
 - `comments.onUnchecked` 未設定時為 `report`：維持現狀，無法檢查語言的變更檔案會通過並附上說明。`block`（需明確設定，並屬於已核准的 adapter 內容）會把每個此類變更檔案視為違規。既有 adapter 不受影響。
 - `dune check` 涵蓋已設定的 `comments`、`restrictedApis`、`exceptionHandlers` 和 `restrictedDelays`。`sha256`、`evidence` 與自訂 checker 會回報為未檢查，絕不執行。
 - comments 基準在你核准時固定，新的 commit 不會移動它。要更新基準需修改 adapter 並重新核准，
@@ -254,6 +255,7 @@ Go 原始碼若含 NUL 位元組，會回報解析失敗。Java 和 Go 僅做詞
 
 - [`dune` 指令參考](docs/cli.md)：init、核准、版本、部署細節
 - [規則生命週期](docs/lifecycle.md)：歷史、比較、disable、restore、rollback、相容性
+- [Analyzer](docs/analyzers.md)（英文）：analyzer 協定 1 與以解析器為基礎的 JavaScript 家族套件
 - [隔離安裝、舊版遷移、回滾](docs/usage.md)
 - [Adapter 與 JSON 契約；native 生命週期限制](docs/contracts.md)
 - [來源出處與遷移政策](docs/migration.md)

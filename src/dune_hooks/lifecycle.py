@@ -350,6 +350,8 @@ def signals(name, before, after):
             found.append(('apis-removed', 'a restricted API is no longer selected'))
         if name == 'comments' and before.get('onUnchecked', 'report') == 'block' and after.get('onUnchecked', 'report') == 'report':
             found.append(('on-unchecked-relaxed', 'unchecked languages no longer block'))
+        if name == 'comments' and not proposals.same_json(before.get('analyzers'), after.get('analyzers')):
+            found.append(('analyzers-changed', 'selected analyzers or their parser pin differ; a selected analyzer executes a project parser file'))
     elif name == 'sha256':
         if set(before) - set(after):
             found.append(('pins-removed', 'files are no longer pinned'))
@@ -417,13 +419,33 @@ def parse_core(data):
     return contracts, schema
 
 
+def parse_analyzers(data):
+    """Analyzer contracts a Core declares (ANALYZERS literal), or {} when it predates analyzers."""
+    for node in ast.parse(data).body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == 'ANALYZERS'):
+            if not isinstance(node.value, ast.Dict):
+                raise ValueError('ANALYZERS is not a literal table')
+            found = {}
+            for key, value in zip(node.value.keys, node.value.values):
+                if not (isinstance(key, ast.Constant) and isinstance(key.value, str) and isinstance(value, ast.Dict)):
+                    raise ValueError('ANALYZERS is not a literal table')
+                numbers = [v.value for k, v in zip(value.keys, value.values) if isinstance(k, ast.Constant)
+                           and k.value == 'contract' and isinstance(v, ast.Constant) and type(v.value) is int]
+                if len(numbers) != 1:
+                    raise ValueError('Analyzer contract is not a literal integer')
+                found[key.value] = numbers[0]
+            return found
+    return {}
+
+
 def same_path(left, right):
     return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
 
 
 def describe_core(home, scope, agent, entry):
     info = {'scope': scope, 'agent': agent, 'core': None, 'sha256': None, 'integrity': 'unknown',
-            'contracts': None, 'adapterSchema': None, 'sameAsCli': False}
+            'contracts': None, 'analyzers': None, 'adapterSchema': None, 'sameAsCli': False}
     if not isinstance(entry, dict) or not isinstance(entry.get('core'), str):
         return {**info, 'integrity': 'invalid-manifest-entry'}
     path = Path(entry['core'])
@@ -442,6 +464,7 @@ def describe_core(home, scope, agent, entry):
     info['integrity'] = 'verified'
     try:
         info['contracts'], info['adapterSchema'] = parse_core(data)
+        info['analyzers'] = parse_analyzers(data)
     except (SyntaxError, ValueError, RecursionError) as error:
         info['integrity'] = 'unparseable: ' + str(error)
     return info
@@ -476,8 +499,14 @@ def predicted(info, policy, proof, recorded):
         return 'incompatible: installed Core does not support ' + ', '.join(missing)
     if info['adapterSchema'] != policy['schemaVersion']:
         return 'incompatible: adapter schema differs'
+    wanted = (selected.get('comments') or {}).get('analyzers') if isinstance(selected.get('comments'), dict) else None
+    wanted = wanted if isinstance(wanted, dict) else {}
+    unsupported = sorted(set(wanted) - set(info['analyzers'] or {}))
+    if unsupported:
+        return 'incompatible: installed Core does not support analyzers ' + ', '.join(unsupported)
     expected = {k: v for k, v in proof.items() if k != AGENT_PROOF}
     advanced = {name: info['contracts'][name] for name in selected if info['contracts'][name] > 1}
+    advanced.update({'analyzer:' + name: info['analyzers'][name] for name in wanted})
     if advanced:
         expected[AGENT_PROOF] = core.digest(core.encode(advanced))
     if recorded is None:
