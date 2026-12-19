@@ -1,4 +1,4 @@
-# Development checkpoint
+﻿# Development checkpoint
 
 Status: **P1-P3 isolated functionality and cross-platform CI acceptance complete for the published SHA**.
 Latest cycle: main synchronized; development-only native lab increment prepared.
