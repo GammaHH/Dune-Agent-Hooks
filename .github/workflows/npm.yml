@@ -1,0 +1,45 @@
+name: npm distribution
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  npm:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ['20', '22']
+        python: ['3.11', '3.12']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Bundle this revision (read-only git access, no publication)
+        shell: bash
+        run: node npm/scripts/bundle.js --source . --rev "$(git rev-parse HEAD)" --out "$RUNNER_TEMP/dune-bundle"
+      - name: Verify local integrity and provenance
+        shell: bash
+        run: node npm/scripts/verify-bundle.js "$RUNNER_TEMP/dune-bundle-tarball/"*.tgz --source .
+      - name: Package, launcher, lifecycle and bundler tests
+        shell: bash
+        env:
+          DUNE_PKG_ROOT: ${{ runner.temp }}/dune-bundle
+          DUNE_REF_ROOT: ${{ github.workspace }}
+          DUNE_SOURCE: ${{ github.workspace }}
+        run: node --test npm/test/
+      - name: Negative controls
+        shell: bash
+        env:
+          DUNE_PKG_ROOT: ${{ runner.temp }}/dune-bundle
+          DUNE_REF_ROOT: ${{ github.workspace }}
+          DUNE_SOURCE: ${{ github.workspace }}
+        run: node npm/scripts/negative-controls.js
