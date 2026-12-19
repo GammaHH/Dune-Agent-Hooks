@@ -1010,3 +1010,42 @@ installed-Core contract is stale, same defect model), and the real-parser table 
 controls: analyzer-base-skip, analyzer-timeout-kill, analyzer-descendant-grace, staged-reads-working-tree, index-hunks,
 api-index, approve-expected-proof (same defect, new code location). Not claimed: CI for the pushed head until recorded,
 independent delta review, OS-level or process-tree isolation, native acceptance. No merge.
+
+## Acceptance remediation wave 2 (Track A) (2026-12-19)
+
+Authority: CTO Decision "Dune V2 Acceptance Remediation Wave 2" after the independent review of PR #16 head
+2dcdf40415e123b2cd974621be1f88c9551db27a (verdict REQUEST_CHANGES). This work is a new commit on
+claude/stage6-analyzers; the reviewed SHA is untouched. Nothing is merged and no acceptance is claimed.
+
+Dispositions: (DAH-A-04) closed as not a defect: the control counts are platform-specific (PR #16 Windows 238,
+Linux 237; the difference is the Windows-only control evidence-command-resolution); reports now name the platform and
+read the JSON summary, never a textual count. (DAH-A-01, P0) trusted_node replaces shutil.which: PATH is walked by hand;
+empty, relative and drive-less rooted entries are never searched; the working directory is never searched; an entry as
+written, its real folder and the real executable are all refused when inside the project (links and junctions
+included); only node.exe qualifies on Windows (no node.cmd/.bat), an executable bit is required on POSIX; the resolved
+real path is what runs; discovery (dune check --analyzers report) starts no candidate; with no trusted node the analyzer
+is unavailable (fail closed). Reproduced first on 2dcdf40 with harmless fixtures and the NoDefaultCurrentDirectoryInExePath
+variable removed: shutil.which returned the project-local node.CMD (denial of service; the marker file was not written
+because the child runs in a temporary working directory, so code execution was not demonstrated and is not claimed).
+Node trust is documented as an external deployment assumption; this is not an operating-system sandbox; the bare-name
+git resolution in git_output is recorded as separate technical debt and was not rewritten. (DAH-A-02) a top-level
+`await using` declaration in a .cts file is cannot parse (direct, in a block, nested, in a for-of head), valid inside
+async functions and in .mts, checked against the real pinned @babel/parser. (DAH-A-03) the analyzer script is written as
+analyzer.cjs, so a package.json "type": "module" in the temporary directory or any ancestor cannot change how it loads.
+
+Approval compatibility decision: analyzer contract 3 (analyzer:js-family 2 -> 3; pack version stays 1.0.0, protocol
+stays 1, comments contract stays 2, no other contract or schema changes). The contract digest of an adapter that selects
+the analyzer changes, so every contract 1 or 2 prerelease approval reads stale: rule contract changed and needs explicit
+re-approval; an adapter without analyzers keeps a byte-identical proof; approvals.json is never cleared or edited.
+Exact proof evidence: .local/a01/proof-compatibility-before-after.log (plain adapter .dune-hook.json 7f86bc98...2d and
+dune:rule-contracts 9816f75d...fd identical before and after; selected adapter contract digest
+1c4038fb083844d91a86a41a496629e7698f5183279bf994d9b7a521407cb861 -> 70aaecf16ece641d0733c1a6863e8570405f7996011f4150758b5b07277ec260).
+
+Evidence (local Windows 11, Python 3.12.10, node v24.19.0; Python 3.11 is not installed locally and is NOT RUN here,
+CI only): .local/a01/before-2dcdf40-*.log (defect reproductions), after-*.log (corrected behavior),
+new-suite-on-2dcdf40.log (the new tests against the unmodified reviewed source: 13 failures, 18 errors, 5 passes),
+controls-wave2-subset*.log (isolated mutation runs). New permanent tests: tests/test_executable_trust.py, 35 tests.
+New mutation controls: 17 common, 2 Windows-only, 1 POSIX-only; the POSIX-only control runs only in Linux CI.
+The first full regression of this wave (.local/regression-20261219T0424147144069Z) is kept as failed evidence: 555 tests,
+1 failure (this checkpoint did not yet contain the phrase analyzer contract 3) and 1 error (a test patched the whole
+PATH, which also removed git; it now patches only the Node search). Final full regression (.local/regression-20261219T0437186946328Z, Windows, Python 3.12.10): 555 permanent tests passed (520 retained plus 35 new); 257/257 mutation controls detected on Windows (238 retained plus 19 new: 17 common and 2 Windows-only); Linux expects 255 (237 retained plus 17 common plus the 1 POSIX-only control), to be confirmed from CI; sourceRestored=true, liveSettingsUnchanged=true; Core SHA-256 1357cfa7af9c711668588efe1272ab185318597dfebfbf8095afa9a48d8fb1c2. Changed existing assertions are expected-value changes only (contract 2 -> 3, trusted_node-based node checks); no test was weakened or skipped. CI for the pushed head is recorded in PR #16.

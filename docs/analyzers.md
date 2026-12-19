@@ -39,13 +39,13 @@ analyzer, or picks a parser for the project.
 No new adapter schema, no new rule and no change to any rule contract number were needed. `comments` stays at
 contract 2 and an adapter that does not select analyzers behaves exactly as before. An adapter that does select one is
 rejected by an older Core (unknown field), so it fails closed instead of silently ignoring the pack. The pack itself
-is at analyzer contract 2 (see [Compatibility](#compatibility)); the wire protocol is still protocol 1.
+is at analyzer contract 3 (see [Compatibility](#compatibility)); the wire protocol is still protocol 1.
 
 ## Authorization and the approval proof
 
 * The pin is part of the adapter bytes, so the existing adapter hash already binds it. Changing the pin makes the
   approval stale and nothing runs until the new adapter is reviewed and approved again.
-* The proof also records the analyzer contract (`analyzer:js-family`: 2 inside `dune:rule-contracts`), so a pack
+* The proof also records the analyzer contract (`analyzer:js-family`: 3 inside `dune:rule-contracts`), so a pack
   contract bump invalidates approvals exactly like a rule contract bump. The proof does not contain Core bytes, the
   analyzer script or Node: it binds the adapter (with the pin), the optional checker and guidance files, and the
   contract numbers.
@@ -67,7 +67,26 @@ is at analyzer contract 2 (see [Compatibility](#compatibility)); the wire protoc
   snapshot, nothing is approved, no project code runs and the approval store is not touched. See
   [contracts](contracts.md).
 
-Node itself is a system tool like Git or Python: it is found on `PATH`, not pinned.
+Node itself is a system tool like Git or Python: it is found on `PATH`, not pinned, and that the directories on `PATH`
+hold a genuine Node is an **external deployment assumption** that Dune does not verify or sandbox. What Dune does decide
+is which `PATH` entries it will look in (`core.trusted_node`):
+
+* `PATH` is walked entry by entry and `shutil.which` is not used for it. The working directory is never searched, and an
+  empty or relative entry (`""`, `.`, `bin`, `..`), or on Windows a rooted entry without a drive, is ignored. This does
+  not depend on the host exporting `NoDefaultCurrentDirectoryInExePath`.
+* An entry, or a Node executable, whose location is the project root or below is refused, in the form it is written and
+  after symbolic links, junctions and other reparse points are followed. A project cannot shadow Node, not even through a
+  link that lives outside the project and points into it, and `node_modules/.bin` on `PATH` does not qualify.
+* On Windows only `node.exe` qualifies (a `node.cmd` or `node.bat` would run through `cmd.exe`); elsewhere the file must
+  be executable. The resolved real path is what runs. If no trusted Node exists the analyzer is `unavailable`, which
+  blocks and is never a pass.
+* Discovery (`dune policy analyzers`) uses the same lookup and only looks files up; it never starts a candidate.
+* Not covered: hard links (a copy cannot be told from the original), a trusted directory that an attacker can write to,
+  and the contents of Node itself. The inherited bare-name `git` lookup (`git_output`) has the same class of risk on
+  Windows and is recorded as separate technical debt, not changed here.
+
+The generated analyzer script is written as `analyzer.cjs`, so its module format is CommonJS whatever `package.json`
+`type` the temporary directory or any ancestor of it declares.
 
 ## Where an analyzer runs
 
@@ -190,9 +209,9 @@ Each extension is parsed with its own format, and a file that violates it is `ca
 | `.mjs` | ES module | strict mode; `import`/`export`, top-level `await` |
 | `.cjs` | CommonJS | top-level `return`; `import`/`export` and `import.meta` are errors |
 | `.mts` | ES module + TypeScript | `export =` and `import x = require()` are errors; `<T>x` assertions are reserved syntax |
-| `.cts` | CommonJS-style TypeScript | `export =` and `import x = require()` are allowed; `import.meta` is an error; top-level `await` and top-level `for await` are errors (`await` inside any function is allowed); `<T>x` assertions are reserved syntax |
+| `.cts` | CommonJS-style TypeScript | `export =` and `import x = require()` are allowed; `import.meta` is an error; top-level `await`, top-level `for await` and top-level `await using` are errors (`await` and `await using` inside any function are allowed); `<T>x` assertions are reserved syntax |
 
-The `.cts` rule rejects top-level await as a syntactic check on the parser's tree (an `await` outside every function), made because the
+The `.cts` rule rejects top-level await as a syntactic check on the parser's tree (an `await`, a `for await` or an `await using` declaration outside every function), made because the
 parser's `commonjs` source type cannot also accept `import x = require()`. It validates what the pinned Babel parser
 and that check accept; it is not a TypeScript compiler and does not claim TypeScript's semantic validation.
 
@@ -214,16 +233,21 @@ evaluation order or runtime effects**, and the report says so. Automatic AST cle
 
 * Core bytes change (new SHA-256), so `dune update` is the distribution path; adapter schema 1 and every rule contract
   number are unchanged, and adapters that do not select an analyzer keep their exact proofs.
-* The analyzer contract is now `analyzer:js-family` = 2 (it was 1 on this unmerged branch); the pack version stays
-  `1.0.0` and the wire is still protocol 1 (the request and response shapes did not change). The bump records that the
-  pack's accepted-input and blocking behaviour changed (`.cts` top-level `await` is now `cannot parse`; renamed files
-  that need no analysis are no longer sent; interrupted exchanges clean up). No Core carrying contract 1 was ever
-  merged or released (a prerelease), so there is no published approval to protect, but any approval recorded against an
-  earlier commit of this branch (contract 1) is no longer current: `dune approve` shows `status now: stale: rule
-  contract changed` and the Stop hook is incomplete until that adapter is explicitly re-approved (a re-approval
-  invalidated by the contract is deliberate, never automatic). Nothing clears or edits `approvals.json`. Adapters that
-  do not select analyzers are unaffected, and no other rule contract or schema changed. A later change to what a
-  published pack accepts or blocks must bump the contract again.
+* The analyzer contract is now `analyzer:js-family` = 3 (it was 1, then 2, on this unmerged branch); the pack version
+  stays `1.0.0` and the wire is still protocol 1 (the request and response shapes did not change). Contract 3 records
+  that the approved *execution* contract changed again: which Node runs (a trusted `PATH` lookup that refuses
+  project-local executables, `node.exe` only on Windows) and what the pack accepts (`.cts` top-level `await using` is now
+  `cannot parse`); contract 2 had already changed renamed-file handling, cleanup and `.cts` top-level `await`. The
+  analyzer script's file name (`analyzer.cjs`) is not part of any approval. No Core carrying contract 1 or 2 was ever
+  merged or released (a prerelease), so there is no published approval to protect, but the decision here is
+  conservative: any approval recorded against an earlier commit of this branch (contract 1 or 2) is no longer current.
+  `dune approve` shows `status now: stale: rule contract changed` and the Stop hook is incomplete until that adapter is
+  explicitly re-approved (a re-approval invalidated by the contract is deliberate, never automatic). Nothing clears or
+  edits `approvals.json`. Exact proof evidence for a fixed adapter that selects the pack: the adapter digest is
+  unchanged and only `dune:rule-contracts` changes, from `1c4038fb…` (contract 2) to `70aaecf1…` (contract 3); for a
+  fixed adapter without analyzers the whole proof is byte-identical before and after (`7f86bc98…` and `9816f75d…`).
+  No other rule contract, schema or unrelated contract changed. A later change to what a published pack accepts, blocks
+  or executes must bump the contract again.
 * `dune policy compat` parses the `ANALYZERS` table of installed Cores statically. An installed Core without it
   predicts `incompatible: installed Core does not support analyzers js-family`; one with it predicts the proof it would
   compute. Compare reports `analyzers-changed` for review.
@@ -239,5 +263,10 @@ evaluation order or runtime effects**, and the report says so. Automatic AST cle
 * Availability probing reads package metadata; it does not run `node --version` or the parser.
 * The pin covers the one parser file, not other packages in `node_modules`, which the pack never loads.
 * Windows reparse points and symbolic links below the project root are refused; links above the root are not examined.
+* Node and the directories it is found in are an external deployment assumption (see above); no operating-system
+  sandbox is implemented. Bare-name `git` resolution (`git_output`, Windows `CreateProcess` search) is inherited technical
+  debt and is not part of this change.
+* Case-insensitive file systems: the project-root check compares normalized, resolved paths; a hard link to a Node
+  executable inside the project cannot be detected.
 * Whole-scan time budget is 30 s; very large inventories fail as `timeout` rather than pass.
 * Native Skill invocation, interpretation quality, native hook lifecycle and deployment acceptance remain outstanding.

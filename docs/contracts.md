@@ -130,9 +130,9 @@ adapter snapshot: the Stop hook, `dune check --analyzers` and `dune policy synta
 (with the pin), checker and guidance files and the contract numbers, not Core bytes or Node. A selected analyzer that
 cannot run is a blocking finding, never a pass (`inventory` never gates because of findings and exits 0 when the check
 completed; an authorized analyzer that did not finish, like any operational error, exits 1 and keeps the partial report). The loader refuses every module but the one pinned parser file; that is not
-an operating-system sandbox. The analyzer contract is 2 (analyzer contract 2: `analyzer:js-family` = 2 in the proof);
+an operating-system sandbox. The analyzer contract is 3 (analyzer contract 3: `analyzer:js-family` = 3 in the proof);
 protocol 1 and every rule contract are unchanged. The pack is a prerelease, so no published approval exists, but a
-proof recorded against contract 1 is no longer current and needs explicit re-approval; adapters without analyzers are
+proof recorded against contract 1 or 2 is no longer current and needs explicit re-approval; adapters without analyzers are
 unaffected. See [analyzers](analyzers.md).
 
 ### Approval snapshot lifecycle

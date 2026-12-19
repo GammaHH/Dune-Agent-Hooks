@@ -35,7 +35,7 @@ UNCHECKED = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx', '.ps1
              '.cpp', '.hpp', '.cs', '.rs', '.rb', '.sh', '.kt', '.swift', '.php', '.lua', '.sql', '.bat', '.cmd')
 JS_FAMILY = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx')
 ANALYZER_PROTOCOL = 1
-ANALYZERS = {'js-family': {'contract': 2, 'version': '1.0.0', 'suffixes': JS_FAMILY,
+ANALYZERS = {'js-family': {'contract': 3, 'version': '1.0.0', 'suffixes': JS_FAMILY,
                            'capabilities': ('comments', 'syntax'), 'parsers': ('@babel/parser',)}}
 ANALYZER_LIMITS = {'files': 100, 'bytes': 8 * 1024 * 1024, 'file': 2 * 1024 * 1024, 'seconds': 20,
                    'budget': 30, 'output': 16 * 1024 * 1024, 'parser': 16 * 1024 * 1024,
@@ -756,7 +756,8 @@ function analyze(parser, file, syntax) {
             return 'CommonJS-only TypeScript syntax is not valid in a .mts file';
         if (extension === '.cts' && node.type === 'MetaProperty' && node.meta && node.meta.name === 'import')
             return 'import.meta is not valid in a .cts file';
-        if (extension === '.cts' && !insideFunction && (node.type === 'AwaitExpression' || (node.type === 'ForOfStatement' && node.await)))
+        if (extension === '.cts' && !insideFunction && (node.type === 'AwaitExpression' || (node.type === 'ForOfStatement' && node.await)
+            || (node.type === 'VariableDeclaration' && node.kind === 'await using')))
             return 'top-level await is not valid in a .cts file';
         return null;
     };
@@ -914,17 +915,69 @@ def parser_report(root):
     return report
 
 
+NODE_NAMES = ('node.exe',) if os.name == 'nt' else ('node',)
+
+
+def path_inside(path, folder):
+    """True when `path` is `folder` or lies below it (case-insensitive where the file system is)."""
+    path, folder = os.path.normcase(path), os.path.normcase(folder)
+    try:
+        return os.path.commonpath([path, folder]) == folder
+    except ValueError:  # another drive
+        return False
+
+
+def absolute_entry(entry):
+    """A PATH entry that names one fixed place: absolute, and on Windows carrying a drive or UNC share."""
+    return os.path.isabs(entry) and (os.name != 'nt' or bool(os.path.splitdrive(entry)[0]))
+
+
+def trusted_node(root, search=None):
+    """(path, None) of the first Node executable on PATH that does not live in the project, else (None, reason).
+
+    PATH is walked here instead of calling shutil.which, which on Windows looks in the current directory first (unless
+    the host exports NoDefaultCurrentDirectoryInExePath) and treats empty and relative entries as the current directory.
+    Empty and relative entries are ignored and the working directory is never searched. An entry, or an executable,
+    whose location is the project root or below, as written or once symbolic links, junctions and other reparse points
+    are followed, is refused: a link outside the project that points into it does not help, and neither does an entry
+    inside the project that links elsewhere (the user, not the project, decides what PATH contains). On Windows only `node.exe`
+    qualifies (a `.cmd` or `.bat` would run through cmd.exe). A candidate is looked up as a file and never started.
+
+    Node itself is not pinned: that the directories on PATH hold a genuine Node is an external deployment assumption.
+    The resolved real path is what runs, so a link swapped after this check changes nothing the check already saw."""
+    roots = {os.path.realpath(root), os.path.abspath(root)}
+    walked = os.environ.get('PATH', '') if search is None else search
+    refused = []
+    for entry in walked.split(os.pathsep):
+        entry = entry.strip('"') if os.name == 'nt' else entry
+        if not entry or not absolute_entry(entry):
+            continue
+        written = os.path.abspath(entry)
+        folder = os.path.realpath(entry)
+        for node_name in NODE_NAMES:
+            found = os.path.realpath(os.path.join(folder, node_name))
+            if not os.path.isfile(found) or (os.name != 'nt' and not os.access(found, os.X_OK)):
+                continue
+            if any(path_inside(place, inside) for place in (written, folder, found) for inside in roots):
+                refused.append(found)
+            else:
+                return found, None
+    where = f'; the only candidate is inside the project ({refused[0]})' if refused else ''
+    return None, ('no trusted node executable was found on PATH (empty, relative and project-local entries are not '
+                  'searched, and the working directory is not either)' + where)
+
+
 def analyzer_command(root, name, pins, workdir):
     """(argv, parser identity) after the pinned parser file has been located and its SHA-256 compared."""
     pin = pins[name]
-    node = shutil.which('node')
+    node, reason = trusted_node(root)
     if node is None:
-        raise AnalyzerProblem('unavailable', 'the node executable was not found on PATH')
+        raise AnalyzerProblem('unavailable', reason)
     file, version = locate_parser(root, pin['parser'])
     actual = digest(file.read_bytes())
     if actual != pin['sha256']:
         raise AnalyzerProblem('unavailable', f'the parser file changed: pinned {pin["sha256"][:12]}, found {actual[:12]}')
-    script = Path(workdir) / 'analyzer.js'
+    script = Path(workdir) / 'analyzer.cjs'
     script.write_text(JS_FAMILY_SCRIPT, encoding='utf-8')
     return [node, '--no-warnings', str(script)], {'name': pin['parser'], 'version': version, 'sha256': actual,
                                                     'file': str(file)}
