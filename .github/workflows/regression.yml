@@ -17,6 +17,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Provision the pinned analyzer test parser (lockfile integrity, no install scripts)
+        working-directory: tests/parsers
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Permanent tests (explicit discovery)
         run: python -X utf8 -m unittest discover -s tests -p "test_*.py" -v
       - name: Negative controls (isolated source copies)

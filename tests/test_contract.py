@@ -174,8 +174,8 @@ class Contract(Fixture):
         self.assertEqual(self.dispatch(cwd=str(self.directory)), {})
 
     def test_concurrent_source_change_is_incomplete(self):
-        values = CORE.adapter(self.repo)
-        with patch.object(CORE, 'adapter', side_effect=[values, (*values[:3], {'changed': 'hash'})]):
+        values = CORE.adapter_snapshot(self.repo)
+        with patch.object(CORE, 'adapter_snapshot', side_effect=[values, values._replace(proof={'changed': 'hash'})]):
             with self.assertRaises(ValueError):
                 self.dispatch()
 
