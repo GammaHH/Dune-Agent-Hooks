@@ -1,4 +1,4 @@
-﻿# Development checkpoint
+# Development checkpoint
 
 Status: **P1-P3 isolated functionality and cross-platform CI acceptance complete for the published SHA**.
 Latest cycle: main synchronized; development-only native lab increment prepared.
@@ -1303,7 +1303,7 @@ Local results on 5f5e3ff (Windows 11, Python 3.12.10, Node v24.19.0; Python 3.11
   tests from main); 344/344 mutation controls detected (332 Track B plus 12 npm guard controls), sourceRestored=true,
   liveSettingsUnchanged=true; the anchor check reported 0 bad anchors.
 - The official `python npm/scripts/accept.py` ran unchanged and exited 0: both clones SOURCE_VERIFIED, reproduced
-  520d3c48...a7a1d, node suites 62 tests (54 pass, 0 fail, 8 POSIX-only skipped), npm negative controls 35/35 detected,
+  520d3c48bf415548d750e358407bf9dbae0264f1d2b6913aafe19d23ebbe7a1d, node suites 62 tests (54 pass, 0 fail, 8 POSIX-only skipped), npm negative controls 35/35 detected,
   live settings unchanged (`.local/npm-accept-final.log`). The revised Core guard accepts this Core-changing candidate.
 - Packaged CLI vs source CLI of the same revision: 14 operations identical; the bundled adapter proof (including
   `dune:rule-contracts`, analyzer js-family contract 3, pack 1.1.0 with the `imports` capability) equals the source proof
