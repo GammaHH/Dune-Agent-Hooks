@@ -112,7 +112,7 @@ function project(sb, name = 'proj 專案 with space') {
 function extractTgz(tgz, to) {
   fs.mkdirSync(to, { recursive: true });
   const tar = WIN ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar';
-  const r = spawnSync(tar, ['-xzf', path.resolve(tgz), '-C', to], { encoding: 'utf8' });
+  const r = spawnSync(tar, ['-xzf', '-'], { cwd: to, input: fs.readFileSync(tgz), encoding: 'utf8' });
   if (r.status !== 0) throw new Error('extract failed: ' + (r.error || r.stderr));
   return true;
 }

@@ -22,9 +22,9 @@ function verifyBundle(target, { source } = {}) {
   let dir = target, temp = null;
   if (fs.statSync(target).isFile()) {
     temp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'dune-verify-'));
-    // Git Bash's GNU tar can interpret a drive letter as a remote host.
+    // Pass bytes and a native cwd so tar never decodes Windows paths through the active code page.
     const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar';
-    const r = spawnSync(tar, ['-xzf', path.resolve(target), '-C', temp], { encoding: 'utf8' });
+    const r = spawnSync(tar, ['-xzf', '-'], { cwd: temp, input: fs.readFileSync(target), encoding: 'utf8' });
     if (r.status !== 0) {
       fs.rmSync(temp, { recursive: true, force: true });
       return { local: { ok: false, problems: ['cannot extract tarball: ' + (r.error || r.stderr)] }, provenance: null };
