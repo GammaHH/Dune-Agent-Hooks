@@ -22,9 +22,13 @@ function verifyBundle(target, { source } = {}) {
   let dir = target, temp = null;
   if (fs.statSync(target).isFile()) {
     temp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'dune-verify-'));
-    let r = spawnSync('tar', ['-xzf', target, '-C', temp]);
-    if (r.status !== 0) r = spawnSync('tar', ['--force-local', '-xzf', target, '-C', temp]); // GNU tar reads C:\\x as host:path
-    if (r.status !== 0) return { local: { ok: false, problems: ['cannot extract tarball'] }, provenance: null };
+    // Git Bash's GNU tar can interpret a drive letter as a remote host.
+    const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar';
+    const r = spawnSync(tar, ['-xzf', path.resolve(target), '-C', temp], { encoding: 'utf8' });
+    if (r.status !== 0) {
+      fs.rmSync(temp, { recursive: true, force: true });
+      return { local: { ok: false, problems: ['cannot extract tarball: ' + (r.error || r.stderr)] }, provenance: null };
+    }
     dir = path.join(temp, 'package');
   }
   try {

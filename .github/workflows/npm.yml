@@ -27,18 +27,18 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Verify candidate, reproduce twice, exercise installed CLI and mutation controls
-        shell: bash
+        shell: pwsh
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          # Avoid the runner's DOS 8.3 temp alias when asserting canonical Unicode paths.
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            export TMP="$RUNNER_TEMP" TEMP="$RUNNER_TEMP"
-          fi
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_HEAD) { throw 'Unexpected checkout' }
+          if ($IsWindows) {
+            $env:TEMP = $env:RUNNER_TEMP
+            $env:TMP = $env:RUNNER_TEMP
+          }
           node --version
-          npm --version
-          python -X utf8 npm/scripts/accept.py "$RUNNER_TEMP/distribution"
+          Write-Host "npm version is recorded in identity.json"
+          python -X utf8 npm/scripts/accept.py "$env:RUNNER_TEMP/distribution"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

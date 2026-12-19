@@ -111,9 +111,10 @@ function project(sb, name = 'proj 專案 with space') {
 // tar on PATH may be GNU tar (reads "C:\\x" as host:path) or bsdtar (no --force-local).
 function extractTgz(tgz, to) {
   fs.mkdirSync(to, { recursive: true });
-  let r = spawnSync('tar', ['-xzf', tgz, '-C', to]);
-  if (r.status !== 0) r = spawnSync('tar', ['--force-local', '-xzf', tgz, '-C', to]);
-  return r.status === 0;
+  const tar = WIN ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar';
+  const r = spawnSync(tar, ['-xzf', path.resolve(tgz), '-C', to], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error('extract failed: ' + (r.error || r.stderr));
+  return true;
 }
 
 module.exports = { REF, VERSION, BASELINE, extractTgz, PYTHON, LAB, PKG, WIN, NPM_CLI, sandbox, run, node, npm, launcher, shim, pack, installGlobal, installedRoot, variant, treeHash, liveGuard, project, sha256 };
