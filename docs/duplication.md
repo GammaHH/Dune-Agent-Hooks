@@ -38,8 +38,15 @@ A formatted string is **one literal token holding its exact source text** on eve
 `f"{n+1}"` and `f"{n + 1}"` are different tokens, and an assignment of an f-string always has three tokens. Python 3.12
 tokenizes the parts of an f-string separately; they are put back together from the source (nesting included), which is
 what 3.11 reports as a single STRING token. The literal and expression spelling is therefore compared as written, never
-parsed or normalized. Supported and tested: 3.11 and 3.12, on Windows and Linux, with shared hand-derived golden
-fixtures. Other Python versions, and PEP 701 same-quote nesting (a 3.12-only syntax), are not covered by this contract.
+parsed or normalized. This is the **candidate contract** (one exact-source literal token per f-string); normalizing the
+spacing inside replacement fields instead is a possible alternative that needs a CTO/HH decision and a fingerprint version,
+and either choice is reversible because nothing persists fingerprints. Supported and tested: 3.11 and 3.12, on Windows and
+Linux, with shared hand-derived golden fixtures and the same token counts (`x=f"{n+1}"` is three tokens: one window at
+`tokens` 3, none at 4 or 5). Other Python versions are not covered. PEP 701 same-quote nesting (`f"{f"{a}"}"`, 3.12
+syntax) is one literal on 3.12 and is not one literal before 3.12: it is not part of the common contract, a test records
+the difference, and
+fingerprints of such code must not be compared across Python minor versions. Base and Current of one call are always
+evaluated by the same interpreter, so they are never mixed.
 
 ### What "cannot be tokenized" means
 
@@ -83,7 +90,7 @@ and `minBase` are the largest `current` and the smallest `base` among its findin
 ### Completeness of a result
 
 `duplication_findings` returns `status`, `complete`, `files` (current side), `baseFiles` (base side) and `incomplete`
-(each unevaluated file as `{side, file, status}`):
+(each unevaluated file as `{side, file, status}`; a corpus-wide limit as `{side, file: null, status: 'limit', message}` naming the side that tripped it):
 
 | `status` | `complete` | Meaning |
 |---|---|---|
@@ -98,7 +105,9 @@ unchecked, never as clean.
 
 At most 2,000 files, 1 MiB (1,048,576 **bytes**) per file and 500,000 qualifying windows. The size limit is applied to
 the actual bytes, so a text and its UTF-8 bytes always get the same decision. An oversized file is `limit` for that
-file and a corpus over the file or window limit is `limit` overall. A limit is never a pass.
+file and a corpus over the file or window limit is `limit` overall. A limit is never a pass. The boundaries are tested at
+their real values, not patched ones: 2,000 and 2,001 files, 500,000 and 500,001 qualifying windows, and 1,048,575,
+1,048,576 and 1,048,577 bytes for ASCII and multi-byte text and for bytes, on the Base and the Current side.
 
 **Residual resource risk, recorded for any future integration:** these limits are not a complete CPU or memory security
 boundary. The window limit counts *qualifying* windows, not work: the evaluator still tokenizes up to 2,000 files of up
@@ -112,12 +121,26 @@ JavaScript/TypeScript (needs an analyzer capability and an approval decision, CO
 source, a verdict that a duplicate is harmful, Python versions other than 3.11 and 3.12, and any project linter's
 duplicate detection (Dune neither reads nor replaces it). The net-count baseline cannot, from text alone, tell a copy that
 moved from a new copy that appeared elsewhere while another disappeared; a design that must never tolerate that needs
-a verifiable pairing contract first.
+a verifiable pairing contract first. A test pins this: with a baseline of two copies, removing one and adding a copy
+elsewhere (net count unchanged) is not reported, one more than the base is. Stage 7's per-occurrence semantics are not
+borrowed and no matching heuristic is used. **Decision awaiting CTO/HH:** keep the net count, or define occurrence
+identity, before any integration claims more than "more copies than the base".
 
 ## Tests
 
-`tests/test_duplication.py` (54 tests): hand-derived golden fixtures `tests/golden/duplication.json` (16 cases, each also
-run with CRLF and CR endings), line-ending, completeness, lexical-error, f-string, hand-written fingerprint-vector and
-region tests, plus the original evaluator tests. Mutation controls `duplication-*` (35 on 3.12, 34 on 3.11): the
-original 15 and the reviewer's six, with targeted controls for each remediated finding. Controls that change behavior on
-only one Python version are registered for that version only.
+`tests/test_duplication.py` (68 tests): hand-derived golden fixtures `tests/golden/duplication.json` (16 cases, each also
+run with CRLF and CR endings), line-ending, completeness, real-limit boundary, lexical-error, f-string, hand-written
+fingerprint-vector, region, purity and net-count tests, plus the original 23 evaluator tests. Mutation controls
+`duplication-*`: 42 on Python 3.12 and 41 on 3.11. They are the original 15, the reviewer's six, and targeted controls for
+each remediated finding and each boundary. Three controls (`duplication-operator-and-name-check`,
+`duplication-fstring-reassembly`, `duplication-fstring-start`) only change behavior on 3.12 and two
+(`duplication-nul-byte`, `duplication-error-token`) only on 3.11, because the two tokenizers differ; each is registered for
+the version where it is meaningful, never skipped. Which control counts belong to which operating system is in the CI
+summary: the Stage 8B controls are identical on Windows and Linux.
+
+### Purity
+
+The evaluator never executes, imports or compiles the source it reads and performs no file, process or network access. A
+static test walks the call sites of every evaluator function for `eval`, `exec`, `compile`, `open`, `__import__`,
+process, file and socket calls, and a dynamic test runs hostile-looking source with sentinels on `eval`, `exec`, `compile`,
+`open`, `os.system`, `subprocess` and `Path` file access. This is a test of this code, not an operating-system sandbox.

@@ -5,6 +5,7 @@ runs, no Git, no files except the golden fixture whose expected items were deriv
 Rule integration (adapter, approval proof, other languages) is a separate, conditional step and is not tested here.
 """
 import json
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -395,6 +396,23 @@ class FormattedStrings(unittest.TestCase):
                 self.assertEqual(len(core.duplication_index({'f.py': source}, 1, 3)['groups']), 1)
                 self.assertEqual(core.duplication_index({'f.py': source}, 1, 4)['groups'], {})
 
+    def test_the_token_minimum_treats_every_spacing_of_an_assignment_alike(self):
+        for source in ('x=f"{n+1}"\n', 'x=f"{n + 1}"\n', "x = f'{n+1}'\n"):
+            for tokens, windows in ((3, 1), (4, 0), (5, 0)):
+                with self.subTest(source=source, tokens=tokens):
+                    index = core.duplication_index({'f.py': source}, 1, tokens)
+                    self.assertEqual(sum(len(places_) for places_ in index['groups'].values()), windows)
+
+    def test_nested_formatted_strings_with_different_quotes_are_one_literal_on_every_version(self):
+        items = core.duplication_items("x = f\"{f'{a}'}\"\n")['items']
+        self.assertEqual(list(items[0]['tokens']), ['x', '=', "f\"{f'{a}'}\""])
+
+    def test_same_quote_nesting_is_a_python_3_12_syntax_and_is_not_part_of_the_common_contract(self):
+        tokens = list(core.duplication_items('x = f"{f"{a}"}"\n')['items'][0]['tokens'])
+        if sys.version_info >= (3, 12):
+            self.assertEqual(tokens, ['x', '=', 'f"{f"{a}"}"'])
+        else:
+            self.assertNotEqual(tokens, ['x', '=', 'f"{f"{a}"}"'], 'before 3.12 this is not one literal: documented, not supported')
     def test_formatted_strings_inside_other_syntax_keep_their_place_and_count(self):
         source = "print(f\"{a}\" \"b\", f'{c}')\n"
         self.assertEqual(len(core.duplication_index({'f.py': source}, 1, 7)['groups']), 1)
@@ -483,6 +501,135 @@ class OverlapsAndRegions(unittest.TestCase):
         self.assertFalse({'current', 'base'} & set(region))
         self.assertEqual(sorted((h['file'], h['current'], h['base']) for h in result['findings'] if h['file'] == 'n.py'), [('n.py', 2, 0), ('n.py', 4, 3)])
         self.assertEqual(len(result['findings']), 3)
+
+class TrueLimits(unittest.TestCase):
+    """H-2: the documented limits at their real values, never patched. Empty files and one-token lines keep it cheap."""
+
+    def test_the_documented_limits_are_the_real_constants(self):
+        self.assertEqual(core.DUPLICATION_LIMITS, {'files': 2000, 'bytes': 1 << 20, 'windows': 500000})
+
+    def test_two_thousand_files_are_indexed_and_two_thousand_and_one_are_a_limit(self):
+        for count, status in ((2000, 'ok'), (2001, 'limit')):
+            with self.subTest(files=count):
+                index = core.duplication_index({f'f{number}.py': '' for number in range(count)}, 1, 1)
+                self.assertEqual(index['status'], status)
+                self.assertEqual(len(index['files']), count if status == 'ok' else 0)
+        many, few = {f'f{number}.py': '' for number in range(2001)}, {'a.py': BLOCK}
+        for side, current, base, sides in (('current', many, few, ['current']), ('base', few, many, ['base']),
+                                           ('both', many, many, ['current', 'base'])):
+            with self.subTest(limited=side):
+                result = judge(base, current)
+                self.assertEqual((result['status'], result['complete'], result['findings'], result['regions']), ('limit', False, [], []))
+                self.assertEqual([(item['side'], item['file'], item['status']) for item in result['incomplete']], [(s, None, 'limit') for s in sides])
+                self.assertTrue(all(result['message'].count(f'{s}: more than 2000 files') == 1 for s in sides), result['message'])
+
+    def test_five_hundred_thousand_qualifying_windows_are_indexed_and_one_more_is_a_limit(self):
+        at, over = 'x\n' * 500000, 'x\n' * 500001
+        self.assertLessEqual(len(over), CAP)
+        index = core.duplication_index({'f.py': at}, 1, 1)
+        self.assertEqual((index['status'], sum(len(places) for places in index['groups'].values())), ('ok', 500000))
+        index = core.duplication_index({'f.py': over}, 1, 1)
+        self.assertEqual((index['status'], index['groups']), ('limit', {}))
+        for side, current, base in (('current', {'f.py': over}, {}), ('base', {'a.py': 'y = 1\n'}, {'f.py': over})):
+            with self.subTest(limited=side):
+                result = judge(base, current, window=1, tokens=1)
+                self.assertEqual((result['status'], result['complete'], result['findings']), ('limit', False, []))
+                self.assertEqual([(item['side'], item['file']) for item in result['incomplete']], [(side, None)])
+
+    def test_windows_below_the_token_minimum_do_not_count_toward_the_limit(self):
+        self.assertEqual(core.duplication_index({'f.py': 'x\n' * 500001}, 1, 2)['status'], 'ok')
+
+    def test_the_byte_boundary_holds_for_ascii_and_multibyte_text_and_bytes_on_both_sides(self):
+        ascii_text = lambda size: 'x = 1\n' + '#' * (size - 6 - 1) + '\n'
+        for label, make in (('ascii', ascii_text), ('multibyte', sized)):
+            for delta, status in ((-1, 'ok'), (0, 'ok'), (1, 'limit')):
+                text = make(CAP + delta)
+                self.assertEqual(len(text.encode('utf-8')), CAP + delta)
+                for form, value in (('str', text), ('bytes', text.encode('utf-8'))):
+                    with self.subTest(content=label, delta=delta, form=form):
+                        self.assertEqual(first_status({'f.py': value}), {'f.py': status})
+                        result = judge({'f.py': value}, {'g.py': BLOCK})
+                        self.assertEqual(result['baseFiles'], {'f.py': status})
+                        result = judge({'g.py': BLOCK}, {'f.py': value})
+                        self.assertEqual(result['files'], {'f.py': status})
+                        self.assertEqual(result['complete'], status == 'ok')
+
+
+class Purity(unittest.TestCase):
+    """The evaluator is a pure function of its input: it never runs the source and never touches files or processes."""
+
+    FUNCTIONS = ('source_bytes', 'source_lines', 'source_between', 'malformed_token', 'duplication_items',
+                 'duplication_parameters', 'duplication_index', 'duplication_findings')
+    FORBIDDEN = {'eval', 'exec', 'compile', 'open', '__import__', 'input', 'system', 'popen', 'Popen', 'run', 'call',
+                 'check_call', 'check_output', 'read_text', 'read_bytes', 'write_text', 'write_bytes', 'urlopen', 'socket',
+                 'import_module', 'getattr', 'setattr'}
+
+    def test_no_function_of_the_evaluator_calls_anything_that_executes_or_does_io(self):
+        import ast
+        tree = ast.parse((Path(core.__file__)).read_text(encoding='utf-8'))
+        found = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in self.FUNCTIONS}
+        self.assertEqual(sorted(found), sorted(self.FUNCTIONS))
+        for name, function in found.items():
+            for node in ast.walk(function):
+                if isinstance(node, ast.Call):
+                    callee = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, 'id', '')
+                    with self.subTest(function=name, line=node.lineno):
+                        self.assertNotIn(callee, self.FORBIDDEN)
+
+    def test_hostile_looking_source_is_only_read_as_text_and_every_sentinel_stays_silent(self):
+        import builtins
+        import io
+        import os
+        import subprocess
+        import tempfile
+
+        def tripped(name):
+            def sentinel(*args, **kwargs):
+                raise AssertionError(f'the evaluator called {name}')
+            return sentinel
+        hostile = ("import os\nos.system('echo ran')\n__import__('subprocess').Popen(['x'])\nexec('boom')\neval('1')\n"
+                   "open('f', 'w').write('x')\nx = f\"{__import__('os').getcwd()}\"\nprint(compile('1', 'f', 'eval'))\n")
+        targets = [(builtins, 'eval'), (builtins, 'exec'), (builtins, 'compile'), (builtins, 'open'), (io, 'open'),
+                   (os, 'system'), (os, 'popen'), (os, 'execv'), (subprocess, 'Popen'), (subprocess, 'run'),
+                   (tempfile, 'mkdtemp'), (Path, 'open'), (Path, 'read_text'), (Path, 'read_bytes')]
+        patches = [mock.patch.object(owner, name, tripped(f'{getattr(owner, "__name__", owner)}.{name}')) for owner, name in targets]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        result = judge({'a.py': hostile}, {'a.py': hostile, 'b.py': hostile}, window=3, tokens=1)
+        self.assertEqual(result['status'], 'ok')
+        self.assertTrue(result['findings'])
+
+
+class NetCountCharacterization(unittest.TestCase):
+    """E3: the baseline is a corpus-wide net count per fingerprint, not a tracked identity per copy. These cases pin the
+    candidate contract, including the case it cannot tell apart; a stronger guarantee needs a decision first."""
+
+    def test_a_moved_copy_and_a_removal_plus_a_new_copy_of_equal_multiplicity_look_the_same(self):
+        base = {'a.py': BLOCK, 'b.py': BLOCK}
+        moved = judge(base, {'a.py': 'y = 1\n', 'b.py': BLOCK, 'c.py': BLOCK})
+        self.assertEqual((moved['status'], moved['findings']), ('ok', []), 'net count unchanged: not reported')
+        self.assertEqual(judge(base, {'a.py': 'y = 1\n', 'b.py': 'y = 2\n', 'c.py': BLOCK})['findings'], [], 'fewer copies: never')
+        added = judge(base, {'a.py': BLOCK, 'b.py': BLOCK, 'c.py': BLOCK})
+        self.assertEqual(sorted(places(added)), [('c.py', 1, 5, 3, 2)], 'one more than the base: the changed file is reported')
+
+    def test_a_second_copy_in_the_same_file_or_another_file_and_a_third_copy_are_findings(self):
+        self.assertEqual(places(judge({'a.py': BLOCK}, {'a.py': BLOCK + BLOCK})), [('a.py', 1, 5, 2, 1), ('a.py', 6, 10, 2, 1)])
+        self.assertEqual(places(judge({'a.py': BLOCK}, {'a.py': BLOCK, 'b.py': BLOCK})), [('b.py', 1, 5, 2, 1)])
+        both = {'a.py': BLOCK, 'b.py': BLOCK}
+        self.assertEqual(places(judge(both, {**both, 'c.py': BLOCK})), [('c.py', 1, 5, 3, 2)])
+
+    def test_an_existing_duplicate_an_unchanged_corpus_and_a_comment_edit_are_not_findings(self):
+        both = {'a.py': BLOCK, 'b.py': BLOCK}
+        self.assertEqual(judge(both, both)['findings'], [])
+        self.assertEqual(judge(both, {**both, 'b.py': BLOCK + '# edit\n'})['findings'], [])
+        self.assertEqual(judge(both, {'a.py': BLOCK, 'b.py': BLOCK.replace('total', 'sum')})['findings'], [])
+
+    def test_a_malformed_base_file_tolerates_nothing_and_the_result_stays_incomplete(self):
+        result = judge({'a.py': 'x = (\n', 'b.py': BLOCK}, {'a.py': 'x = (\n', 'b.py': BLOCK, 'c.py': BLOCK})
+        self.assertEqual(places(result), [('c.py', 1, 5, 2, 1)])
+        self.assertEqual((result['status'], result['complete']), ('incomplete', False))
+
 
 if __name__ == '__main__':
     unittest.main()

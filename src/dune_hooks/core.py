@@ -1672,8 +1672,10 @@ def duplication_findings(current, base, window, tokens):
                    for name, state in sorted(index['files'].items()) if state != 'ok']
     outcome = {'files': now['files'], 'baseFiles': before['files'], 'incomplete': unevaluated}
     if now['status'] != 'ok' or before['status'] != 'ok':
-        return {'status': 'limit', 'complete': False, 'message': (now if now['status'] != 'ok' else before)['message'],
-                'findings': [], 'regions': [], **outcome}
+        corpus = [{'side': side, 'file': None, 'status': 'limit', 'message': index['message']}
+                  for side, index in (('current', now), ('base', before)) if index['status'] != 'ok']
+        return {'status': 'limit', 'complete': False, 'message': '; '.join(f"{item['side']}: {item['message']}" for item in corpus),
+                'findings': [], 'regions': [], **outcome, 'incomplete': corpus + unevaluated}
     changed = {name for name in current if name not in base or source_bytes(current[name]) != source_bytes(base[name])}
     found = []
     for fingerprint, places in now['groups'].items():

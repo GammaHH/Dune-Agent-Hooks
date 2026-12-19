@@ -1104,3 +1104,47 @@ by CI only. Full regression (`.local/regression-20261219T0341470382568Z`, Python
 347/347 controls detected, sourceRestored=true, liveSettingsUnchanged=true**, Core SHA-256
 `971e847f2a82894517a40be67dca85c49fe63b90ac5325ec7e08fb4f7a660246`. CI and the new head SHA are recorded in PR #20.
 Awaiting Delta Review; not accepted.
+
+### Stage 8B non-blocking remediation and evidence reconciliation (2026-12-19)
+
+Authority: "Stage 8B Non-blocking Remediation / Evidence Reconciliation" addendum; scope PR #20 / claude/stage8b-duplication only.
+Starting point verified: remote head aaf3673d7285e69ebfff778896c9bc0b9ada43ff, reviewed head 3a6a7c7 is its ancestor, worktree clean,
+PR #20 draft. CI of aaf3673 (run 50440960033): ubuntu 3.11, ubuntu 3.12, windows 3.11, windows 3.12 all success. New commit on
+the same branch, no rebase, no force-push. Label: **REMEDIATION CANDIDATE - AWAITING INDEPENDENT DELTA REVIEW** (not accepted).
+
+Finding audit (status at aaf3673 -> action in this commit):
+* H-1 line endings: FIX_ALREADY_PRESENT; no change.
+* H-2 byte limit and completeness: FIX_ALREADY_PRESENT; NEEDS_FIX in evidence only: added the true-limit boundary tests (2,000 and
+  2,001 files per side; 500,000 and 500,001 qualifying windows unpatched, windows below the token minimum do not count; 1 MiB - 1,
+  1 MiB and 1 MiB + 1 bytes for ASCII text, multibyte text and bytes, on both sides). One real defect found while writing them:
+  a corpus-level limit lost which side hit it; the result now carries corpus-level `incomplete` entries
+  (`side`, `file: null`, `status: limit`) and a side-prefixed message.
+* H-3 lexical errors: FIX_ALREADY_PRESENT; no change (3.12 OP/NAME stray characters via `malformed_token`).
+* M-1 f-string as one exact-source literal token: FIX_ALREADY_PRESENT; added both-version evidence: token threshold at 3, 4 and 5
+  tokens for every spacing, a nested f-string with a different quote is one literal, and the PEP 701 same-quote nesting limitation
+  is characterized per interpreter version (>= 3.12 one literal, < 3.12 not). BLOCKED_DECISION: whether the literal-token model
+  or a normalization of f-string internals is wanted is a reversible candidate decision for the CTO/HH.
+* L-1 region aggregates (`maxCurrent`, `minBase`, `members`): FIX_ALREADY_PRESENT; no change.
+* Six dot mutants: durable (controls in tests/negative_controls.py, detected).
+* Purity: new static call-site scan of the eight evaluator functions for forbidden callees plus dynamic sentinels on eval, exec,
+  compile, open, io.open, os.system, popen, exec*, subprocess Popen/run, tempfile.mkdtemp, Path.open/read_text/read_bytes with a
+  hostile source.
+* E3 net-count behavior: characterized by tests (moved copy and remove-plus-add of equal multiplicity are not reported; the second
+  and third copies are; existing duplicates, comment edits and renamed identifiers are not findings; a malformed base tolerates
+  nothing and the result is incomplete). BLOCKED_DECISION: net count versus occurrence identity is recorded in docs/duplication.md
+  as a decision awaiting the CTO/HH; it is not changed here.
+* Resource risk: 500,000 qualifying windows is bounded by count, not by CPU or memory time; documented, not changed.
+* dot's Unicode vector 39907252c0ae094c27da29815641fa2f718eb68ddde8690a2d00206b20e80edf: **NOT REPRODUCIBLE from the supplied
+  evidence** (the input text is not in the evidence; 212 candidate constructions were tried, none hashed to it). Hand-written
+  vectors remain the oracle. Needs the original input from dot.
+* Local Python 3.11: **NOT RUN** (not installed locally); 3.11 evidence comes from CI only.
+
+Evidence (local Windows 11, Python 3.12.10): tests/test_duplication.py 68 tests OK; 42 duplication controls detected on 3.12 (33
+earlier + 9 new; 41 are expected on 3.11, where three f-string/operator controls do not exist and two lexical-error controls do).
+Full regression .local/regression-20261219T0534435949198Z: 702 permanent tests passed (688 retained + 14 new), 356/356 mutation
+controls detected on Windows with Python 3.12 (347 retained + 9 new), sourceRestored=true, liveSettingsUnchanged=true, Core
+SHA-256 7ae1cde4c37255f9d05652939e5a6f102e942a3e11c97918b87d7bb874da9e40. Counts differ per platform and interpreter; the CI of the
+pushed head is recorded in PR #20. Earlier evidence kept: .local/stage8b-remediation/ (before-reviewed-head, survivors, new suite
+on 3a6a7c7: 63 failures + 14 errors; controls-subset-py312-reconcile.log). Decisions awaiting the CTO/HH: f-string token model,
+net count versus occurrence identity. No scope leakage: no other branch, no rule/CLI/Stop/adapter/approval integration, no
+Type-2/3/4, no live settings, approval store, OB-SF or npm use.

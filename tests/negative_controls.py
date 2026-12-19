@@ -626,6 +626,27 @@ else:
         ('duplication-fstring-start', 'opened = token.start if depth == 0 else opened', 'opened = token.start',
          DP + 'Golden.test_every_golden_case_matches_its_hand_derived_items'),
     ]
+# Stage 8B non-blocking reconciliation: the real limits at their boundaries, purity, and the net-count candidate contract.
+MUTATIONS += [
+    ('duplication-files-limit-inclusive', "if len(files) > DUPLICATION_LIMITS['files']:", "if len(files) >= DUPLICATION_LIMITS['files']:",
+     DP + 'TrueLimits.test_two_thousand_files_are_indexed_and_two_thousand_and_one_are_a_limit'),
+    ('duplication-windows-limit-inclusive', "if windows > DUPLICATION_LIMITS['windows']:", "if windows >= DUPLICATION_LIMITS['windows']:",
+     DP + 'TrueLimits.test_five_hundred_thousand_qualifying_windows_are_indexed_and_one_more_is_a_limit'),
+    ('duplication-bytes-limit-inclusive', "if len(data) > DUPLICATION_LIMITS['bytes']:", "if len(data) >= DUPLICATION_LIMITS['bytes']:",
+     DP + 'TrueLimits.test_the_byte_boundary_holds_for_ascii_and_multibyte_text_and_bytes_on_both_sides'),
+    ('duplication-corpus-limit-side-lost', "**outcome, 'incomplete': corpus + unevaluated}", '**outcome}',
+     DP + 'TrueLimits.test_two_thousand_files_are_indexed_and_two_thousand_and_one_are_a_limit'),
+    ('duplication-purity-eval', "    duplication_parameters(window, tokens)\n    if len(files) >", "    duplication_parameters(window, tokens)\n    eval('0')\n    if len(files) >",
+     DP + 'Purity.test_no_function_of_the_evaluator_calls_anything_that_executes_or_does_io'),
+    ('duplication-purity-open', "        parsed = duplication_items(data)\n", "        open(name)\n        parsed = duplication_items(data)\n",
+     DP + 'Purity.test_no_function_of_the_evaluator_calls_anything_that_executes_or_does_io'),
+    ('duplication-net-count-reports-moves', "if len(places) < 2 or len(places) <= earlier:", 'if len(places) < 2:',
+     DP + 'NetCountCharacterization.test_a_moved_copy_and_a_removal_plus_a_new_copy_of_equal_multiplicity_look_the_same'),
+    ('duplication-third-copy-ignored', "if len(places) < 2 or len(places) <= earlier:", 'if len(places) < 3 or len(places) <= earlier:',
+     DP + 'NetCountCharacterization.test_a_second_copy_in_the_same_file_or_another_file_and_a_third_copy_are_findings'),
+    ('duplication-token-threshold-structure', "if sum(len(item['tokens']) for item in real) < tokens:", "if sum(len(item['tokens']) for item in real) < tokens - 1:",
+     DP + 'FormattedStrings.test_the_token_minimum_treats_every_spacing_of_an_assignment_alike'),
+]
 CX = 'test_complexity.'
 MUTATIONS += [
     ('complexity-bool-operands', 'return len(node.values) - 1', 'return 1', CX + 'Metrics.test_cyclomatic_counts_each_decision_and_nothing_else'),
