@@ -32,6 +32,10 @@ jobs:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          # Avoid the runner's DOS 8.3 temp alias when asserting canonical Unicode paths.
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export TMP="$RUNNER_TEMP" TEMP="$RUNNER_TEMP"
+          fi
           node --version
           npm --version
           python -X utf8 npm/scripts/accept.py "$RUNNER_TEMP/distribution"

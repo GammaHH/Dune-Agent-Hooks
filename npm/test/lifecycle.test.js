@@ -152,7 +152,12 @@ test('coexists with the pip-installed CLI: same Core, same rules, same deploymen
   assert.equal(theirs.status, 0, theirs.stderr);
   assert.equal(mine.stdout, theirs.stdout, 'identical rules and Core SHA-256');
   assert.equal(h.shim(sb, 'dune', ['--version']).stdout, h.run(pipDune, ['--version'], { env: sb.env }).stdout);
-  const view = (cmd, args) => { const r = cmd === 'npm' ? h.shim(sb, 'dune', args, { cwd: proj.dir }) : h.run(pipDune, args, { cwd: proj.dir, env: sb.env }); return JSON.parse(r.stdout).agents; };
+  const view = (cmd, args) => {
+    const r = cmd === 'npm' ? h.shim(sb, 'dune', args, { cwd: proj.dir }) :
+      h.run(pipDune, args, { cwd: proj.dir, env: { ...sb.env, PYTHONIOENCODING: 'utf-8' } });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout).agents;
+  };
   assert.deepEqual(view('npm', ['diagnose', '--home', sb.dune]), view('pip', ['diagnose', '--home', sb.dune]));
 });
 

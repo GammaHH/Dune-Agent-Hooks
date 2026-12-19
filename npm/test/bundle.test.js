@@ -215,11 +215,17 @@ test('npm and pip CLIs: PATH order decides; equal Core is interchangeable, a ske
   fs.rmSync(path.join(exported, 'a.tar'));
   const pip = h.run(py, ['-m', 'pip', 'install', '--disable-pip-version-check', '--quiet', exported], { env: sb.env });
   assert.equal(pip.status, 0, pip.stderr);
+  // The pip venv path contains Unicode even on an ANSI Windows console.
+  const probe = h.shim(sb, 'dune-npm', ['info'], {env: {...sb.env, DUNE_PYTHON: py, PYTHONIOENCODING: 'ascii'}});
+  assert.equal(probe.status, 0, probe.stderr);
+  assert.equal(fs.realpathSync(JSON.parse(probe.stdout).python.executable), fs.realpathSync(py));
   const npmBin = h.WIN ? sb.prefix : path.join(sb.prefix, 'bin');
   // Resolve bare `dune` the way a shell does. Stage 3 (npm) lists `policy`; Stage 2A (pip) does not.
   const resolved = (dirs) => {
-    const env = { ...sb.env, PATH: [...dirs, path.dirname(process.execPath), ...(h.WIN ? [path.join(process.env.SystemRoot, 'System32')] : ['/usr/bin', '/bin'])].join(path.delimiter) };
+    const env = { ...sb.env, PYTHONIOENCODING: 'utf-8', PATH: [...dirs, path.dirname(process.execPath), ...(h.WIN ? [path.join(process.env.SystemRoot, 'System32')] : ['/usr/bin', '/bin'])].join(path.delimiter) };
     const r = h.WIN ? h.run('cmd.exe', ['/d', '/c', 'dune --help'], { env }) : h.run('sh', ['-c', 'dune --help'], { env });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /usage: dune/);
     return /policy/.test(r.stdout) ? 'npm-stage3' : 'pip-stage2a';
   };
   assert.equal(resolved([npmBin, bin]), 'npm-stage3');
@@ -227,7 +233,9 @@ test('npm and pip CLIs: PATH order decides; equal Core is interchangeable, a ske
   // Deploy a Core with the pip (Stage 2A) CLI, then inspect with the npm (Stage 3) CLI.
   const p = h.project(sb, 'coexist');
   const pipDune = path.join(bin, h.WIN ? 'dune.exe' : 'dune');
-  assert.equal(h.run(pipDune, ['install', '--agent', 'claude', '--global', '--home', sb.dune], { env: sb.env, cwd: p.dir }).status, 0);
+  const installed = h.run(pipDune, ['install', '--agent', 'claude', '--global', '--home', sb.dune],
+    { env: {...sb.env, PYTHONIOENCODING: 'utf-8'}, cwd: p.dir });
+  assert.equal(installed.status, 0, installed.stderr);
   const snap = h.treeHash(sb.dune, sb.claude);
   const diag = JSON.parse(h.shim(sb, 'dune', ['diagnose', '--home', sb.dune, '--project', p.dir], { cwd: p.dir }).stdout);
   assert.equal(diag.agents.claude.coreHashValid, true);

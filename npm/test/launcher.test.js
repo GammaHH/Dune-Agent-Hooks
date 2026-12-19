@@ -88,8 +88,10 @@ test('DUNE_PYTHON pointing at a non-Python program is rejected, not run', () => 
   assert.equal(r.status, 127);
 });
 
-test('minimum boundary: Python 3.11 is accepted', { skip: !h.WIN || !python('3.11') }, () => {
-  const r = h.launcher(['--version'], opt({ DUNE_PYTHON: python('3.11') }));
+const current = h.run(h.PYTHON, ['-c', 'import sys; print(sys.executable if sys.version_info[:2] == (3,11) else "")']);
+const minimum = current.stdout.trim() || (h.WIN && python('3.11'));
+test('minimum boundary: Python 3.11 is accepted', { skip: !minimum && 'needs Python 3.11 matrix entry' }, () => {
+  const r = h.launcher(['--version'], opt({ DUNE_PYTHON: minimum }));
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), h.VERSION);
 });

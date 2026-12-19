@@ -16,6 +16,8 @@ function supported(version, min = MIN) {
 
 function probeReal(candidate) {
   const r = spawnSync(candidate.command, [...candidate.args, '-c', PROBE], {
+    // Python prints its own executable path. A legacy code page can reject that path.
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
     encoding: 'utf8', timeout: 15000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
   });
   if (r.error || r.status !== 0) return { ok: false, reason: r.error ? r.error.code || r.error.message : `exit ${r.status}` };

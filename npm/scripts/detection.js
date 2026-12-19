@@ -21,7 +21,7 @@ function check(suite, target, env, baseline) {
   if (suite === 'bundle') names.push('bundler builds both revisions; tarballs are deterministic');
   if (suite === 'lifecycle') names.push('npm install -g: no Dune state is created and the shim runs');
   const pattern = names.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  const run = spawnSync(process.execPath, ['--test', '--test-reporter', path.join(__dirname, 'events.js'),
+  const run = spawnSync(process.execPath, ['--test', '--test-reporter', require('node:url').pathToFileURL(path.join(__dirname, 'events.js')).href,
     '--test-name-pattern', '^(?:' + pattern + ')$', path.join(__dirname, '../test', suite + '.test.js')],
   { env, encoding: 'utf8', timeout: 180000 });
   const result = classify(run, target, baseline);
