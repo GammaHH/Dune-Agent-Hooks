@@ -2,6 +2,8 @@
 
 ## Unreleased - Stage 7 dependency boundaries (stacked on Stage 6)
 
+- Acceptance remediation wave 2 (Track B, provisional on Track A ec9ca6d merged as 010f760, analyzer contract 3): HEAD is re-judged as its own snapshot (an uncommitted deletion cannot hide an edge committed in HEAD), the recheck eligibility follows what the resolver can reach (assets by written name), an unchanged file with a NUL byte at the base is not blocked by an unrelated move while changed, unreadable and analyzer failures always are, and a Python absolute import of a project file outside the declared roots is unresolved instead of external. Residual risks of the static resolver are documented.
+
 - Add the `dependencyBoundaries` rule (contract 1): directional import boundaries between project areas with
   an explicit `allow` interface, rule-local scope, an approved `base` and baseline tolerance for edges that already
   existed, Python source `roots`, JavaScript `aliases`, and `onUnresolved` (`report` by default). Python imports use

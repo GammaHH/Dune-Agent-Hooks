@@ -1499,6 +1499,10 @@ def python_target(name, edge, roots, universe):
         target = resolve_dotted([] if root == '.' else root.split('/'), edge, universe)
         if target:
             return 'internal', target
+    if '.' not in roots and resolve_dotted([], edge, universe):
+        # The name leads to a project file, just not through a declared root. Calling it a third-party package would
+        # hide a local dependency, and resolving it would widen what the rule governs: it is reported as unresolved.
+        return 'outside-roots', None
     return 'external', None
 
 
@@ -1542,7 +1546,9 @@ def import_edges(name, data, suffix, run, rule, universe):
         aliases = rule.get('aliases', {})
         resolved = [(edge, *javascript_target(name, edge, aliases, universe)) for edge in result['imports']]
     return {'status': 'ok', 'edges': [{'line': edge['line'], 'kind': edge['kind'], 'specifier': edge['specifier'],
-                                       'status': status, 'target': target} for edge, status, target in resolved]}
+                                       'status': 'unresolved' if status == 'outside-roots' else status, 'target': target,
+                                       'why': 'outside-roots' if status == 'outside-roots' else None}
+                                      for edge, status, target in resolved]}
 
 
 def boundary_hits(name, edges, boundaries):
@@ -1646,18 +1652,33 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
         current_universes = {'': frozenset(name for name in names if working_file(name)),
                              ' (committed in HEAD)': frozenset(head)}
     resolvable = ('.py',) + JS_RESOLVE
+    changes = {}
 
-    def universe_changed(universe):
-        """True when an unchanged importer's edges could differ because project files were added, deleted or moved.
+    def importable(name):
+        return Path(name).suffix.lower() in resolvable
 
-        A removed file can shift an import to a lower-priority candidate or leave it unresolved, so any removal counts.
-        An added file can only create a new boundary hit when it matches a forbidden pattern, so only those count.
+    def changes_for(where):
+        """(sources, assets): what differs between the approved base and the snapshot `where` and could change the edges
+        of an importer whose own bytes did not.
+
+        A removed file can shift an import to a lower-priority candidate or leave it unresolved, so any removal counts. An
+        added file can only create a new boundary hit when it matches a forbidden pattern, so only those count. A file with
+        a .py or JavaScript-family suffix can be reached by an extension-less specifier or an index file, so it concerns
+        every importer. Any other file (css, svg, a data file, a name without extension) is reachable only through its
+        exact written name, by the JavaScript resolver (`javascript_target` tries the specifier verbatim), so it concerns
+        only the JavaScript-family importers whose source names it: `assets` holds the basenames to look for.
         """
-        def importable(name):
-            return Path(name).suffix.lower() in resolvable
-        return (any(importable(name) for name in base_universe - universe)
-                or any(importable(name) and any(matches(name, item['forbid']) for item in scoped)
-                       for name in universe - base_universe))
+        if where not in changes:
+            universe = current_universes[where]
+            gone = base_universe - universe
+            new = {name for name in universe - base_universe if any(matches(name, item['forbid']) for item in scoped)}
+            changes[where] = (any(importable(name) for name in gone | new),
+                              {posixpath.basename(name) for name in gone | new if not importable(name)})
+        return changes[where]
+
+    def universe_affects(where, suffix, data):
+        sources, assets = changes_for(where)
+        return sources or (suffix in JS_FAMILY and any(asset.encode('utf-8') in data for asset in assets))
 
     run = None
     if rule_name in ('comments', BOUNDARIES) and rule.get('analyzers'):
@@ -1693,20 +1714,26 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
                     selected.append(('', project_file(root, name).read_bytes()))
                 except (OSError, ValueError) as error:
                     problems.append((f'cannot read ({error})', None))
-            if mode == 'normal' and name in head and head[name] != original.get(name):
-                selected.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
+            if mode == 'normal' and name in head:
+                if head[name] != original.get(name):
+                    selected.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
+                elif bounded and any(changes_for(' (committed in HEAD)')):
+                    # HEAD is a snapshot of its own: its bytes equal the base's, but the files its imports resolve to may not.
+                    committed_data = git_output(root, 'cat-file', 'blob', head[name])
+                    if universe_affects(' (committed in HEAD)', suffix, committed_data):
+                        selected.append((' (committed in HEAD)', committed_data))
         versions = []
         for where, data in selected:
             unchanged = mode != 'inventory' and blob_id(data, base) == original.get(name)
-            if unchanged and not (bounded and universe_changed(current_universes[where])):
+            if unchanged and not (bounded and universe_affects(where, suffix, data)):
                 continue
             # An unchanged importer is judged again when the files its imports resolve to were added, deleted or moved:
             # its bytes are the same but its edges may not be.
             decision = 'recheck' if unchanged else 'check'
-            if suffix in COMMENTED and b'\0' in data:
-                decision = 'nul'
-            elif run is not None and run.active and run.selects(suffix) and b'\0' in data:
-                decision = 'nul'
+            if b'\0' in data and (suffix in COMMENTED or (run is not None and run.active and run.selects(suffix))):
+                # Identical bytes to the approved base already failed there and tolerate nothing; a file whose bytes
+                # changed is a new parse failure. A read failure or an analyzer failure never takes this path.
+                decision = 'baseline' if decision == 'recheck' else 'nul'
             elif mode != 'inventory' and name not in original:
                 pool = committed if where else available
                 key = suffix, normalized_id(data, base)
@@ -1738,6 +1765,8 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
         reported_unchecked = False
         for where, data, decision in versions:
             lines = None
+            if decision == 'baseline':
+                continue
             if decision == 'nul':
                 note(name, f'cannot parse{where} (NUL byte)', fix='fix the file')
                 continue
@@ -1792,8 +1821,12 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
                         continue
                     reported.add(key)
                     message = (f"cannot resolve {edge['kind']} {edge['specifier']!r} to a project file" if edge['specifier'] is not None
-                               else f"cannot resolve a {edge['kind']} with a non-literal specifier") + where
+                               else f"cannot resolve a {edge['kind']} with a non-literal specifier")
                     fix = 'use a static specifier that resolves to a project file (see roots and aliases)'
+                    if edge.get('why') == 'outside-roots':
+                        message += ' (it names a project file outside the configured roots)'
+                        fix = 'import it through a configured root, or declare the source directory in roots (which widens what is governed)'
+                    message += where
                     if rule.get('onUnresolved') == 'block':
                         note(name, message, edge['line'], fix)
                     elif advisories is not None:
