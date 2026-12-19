@@ -248,7 +248,8 @@ MUTATIONS += [
 LIFE = 'test_lifecycle.'
 AZ = 'test_analyzers.'
 RM = 'test_remediation.'
-DOCUMENTS = {'docs-boundary-resolver-limits': 'docs/boundaries.md', 'docs-analyzer-entries': 'docs/analyzers.md', 'docs-lifecycle-analyzers': 'docs/lifecycle.md',
+DOCUMENTS = {'docs-boundary-resolver-limits': 'docs/boundaries.md', 'docs-npm-core-identity': 'docs/npm.md',
+             'docs-analyzer-entries': 'docs/analyzers.md', 'docs-lifecycle-analyzers': 'docs/lifecycle.md',
              'docs-analyzer-contract-three': 'docs/analyzers.md', 'docs-node-trust-assumption': 'docs/analyzers.md',
              'docs-approval-compatibility-evidence': 'docs/analyzers.md', 'docs-approval-snapshot': 'docs/contracts.md',
              'docs-inventory-exit': 'docs/analyzers.md', 'docs-inventory-incomplete': 'docs/analyzers.md', 'docs-rename-plan': 'docs/analyzers.md'}
@@ -780,6 +781,39 @@ MUTATIONS += [
      W2 + 'ResidualRisks.test_the_resolver_limits_are_documented'),
 ]
 
+# Stage 4 npm acceptance: the Core identity guard of a candidate (CTO decision, Track A/B final integration closure).
+NG = 'test_npm_acceptance_guard.'
+MUTATIONS += [
+    ('npm-guard-candidate-core-unchecked',
+     "require(core == git('show', rev + ':src/dune_hooks/core.py', cwd=cwd), 'Core differs from the candidate revision')", 'pass',
+     NG + 'CandidateCore.test_the_bundle_must_carry_the_exact_core_of_the_candidate_revision'),
+    ('npm-guard-compares-the-fixed-base',
+     "require(core == git('show', rev + ':src/dune_hooks/core.py', cwd=cwd), 'Core differs from the candidate revision')",
+     "require(core == git('show', base + ':src/dune_hooks/core.py', cwd=cwd), 'Core differs from the candidate revision')",
+     NG + 'CandidateCore.test_a_candidate_that_changes_core_is_verified_against_its_own_revision'),
+    ('npm-guard-historical-baseline-dropped', "    if rev == base:\n", "    if False:\n",
+     NG + 'HistoricalBaseline.test_the_baseline_is_also_held_to_its_pinned_digest'),
+    ('npm-guard-baseline-pin-dropped', "require(digest(core) == base_sha256 and core == git(", "require(True and core == git(",
+     NG + 'HistoricalBaseline.test_the_baseline_is_also_held_to_its_pinned_digest'),
+    ('npm-guard-abbreviated-revision', "len(rev) == 40 and all(", "all(",
+     NG + 'CandidateCore.test_the_revision_must_be_a_full_lowercase_commit_id'),
+    ('npm-guard-uppercase-revision', "all(c in '0123456789abcdef' for c in rev)", 'True',
+     NG + 'CandidateCore.test_the_revision_must_be_a_full_lowercase_commit_id'),
+    ('npm-guard-not-applied', "    check_core(files['python/dune_hooks/core.py'], rev)", '    pass',
+     NG + 'Wiring.test_audit_applies_the_guard_to_the_payload_revision_and_not_to_the_fixed_base'),
+    ('npm-guard-applied-to-the-fixed-base', "check_core(files['python/dune_hooks/core.py'], rev)",
+     "check_core(files['python/dune_hooks/core.py'], BASE)",
+     NG + 'Wiring.test_audit_applies_the_guard_to_the_payload_revision_and_not_to_the_fixed_base'),
+    ('npm-manifest-check-dropped', "require(manifest['files'] == {f: digest(files[f]) for f in expected}, 'manifest')", 'pass',
+     NG + 'Wiring.test_the_other_integrity_checks_of_audit_are_still_in_place'),
+    ('npm-tree-check-dropped', "require(bundle['source']['tree'] == git('rev-parse', rev + '^{tree}').decode().strip(), 'tree')", 'pass',
+     NG + 'Wiring.test_the_other_integrity_checks_of_audit_are_still_in_place'),
+    ('npm-blob-check-dropped', "require(files[name] == git('cat-file', 'blob', blob), path)", 'pass',
+     NG + 'Wiring.test_the_other_integrity_checks_of_audit_are_still_in_place'),
+    ('docs-npm-core-identity', 'Core identity of a candidate', 'Core check',
+     NG + 'Wiring.test_the_rule_is_documented'),
+]
+
 if os.name == 'nt':
     MUTATIONS += [
         ('node-trust-windows-extensions', "NODE_NAMES = ('node.exe',) if os.name == 'nt' else ('node',)",
@@ -820,7 +854,7 @@ def main():
         profile = isolated / 'profile'
         sandbox = {**os.environ, 'HOME': str(profile), 'USERPROFILE': str(profile),
                    'CODEX_HOME': str(profile / '.codex'), 'CLAUDE_CONFIG_DIR': str(profile / '.claude')}
-        for directory in ['src', 'tests', 'tools', 'skills', 'docs']:
+        for directory in ['src', 'tests', 'tools', 'skills', 'docs', 'npm']:
             shutil.copytree(ROOT / directory, isolated / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         for name, old, new, test in MUTATIONS:
@@ -829,6 +863,7 @@ def main():
                                  else 'tools/build_dune_skill.py' if name.startswith('skill-')
                                  else 'tools/native_acceptance_lab.py' if name.startswith('lab-')
                                  else 'src/dune_hooks/lifecycle.py' if name.startswith('lifecycle-')
+                                 else 'npm/scripts/accept.py' if name.startswith('npm-')
                                  else 'src/dune_hooks/cli.py' if name.startswith('cli-') else 'src/dune_hooks/core.py')
             original = source.read_bytes()
             text = original.decode('utf-8-sig')
