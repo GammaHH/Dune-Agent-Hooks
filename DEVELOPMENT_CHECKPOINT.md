@@ -1049,3 +1049,41 @@ New mutation controls: 17 common, 2 Windows-only, 1 POSIX-only; the POSIX-only c
 The first full regression of this wave (.local/regression-20261219T0424147144069Z) is kept as failed evidence: 555 tests,
 1 failure (this checkpoint did not yet contain the phrase analyzer contract 3) and 1 error (a test patched the whole
 PATH, which also removed git; it now patches only the Node search). Final full regression (.local/regression-20261219T0437186946328Z, Windows, Python 3.12.10): 555 permanent tests passed (520 retained plus 35 new); 257/257 mutation controls detected on Windows (238 retained plus 19 new: 17 common and 2 Windows-only); Linux expects 255 (237 retained plus 17 common plus the 1 POSIX-only control), to be confirmed from CI; sourceRestored=true, liveSettingsUnchanged=true; Core SHA-256 1357cfa7af9c711668588efe1272ab185318597dfebfbf8095afa9a48d8fb1c2. Changed existing assertions are expected-value changes only (contract 2 -> 3, trusted_node-based node checks); no test was weakened or skipped. CI for the pushed head is recorded in PR #16.
+
+## Track A integration closure (2026-12-19)
+
+Authority: "Dune V2 - Track A/B Final Integration Closure", Phase 1, after the independent Final Delta Review of
+ec9ca6dbf83e98265c82bcc170a31677627c315f (verdict APPROVE). Latest main: c56a684d5b107398912b0419496a483ef6b29db3 (PR #22,
+Stage 4 npm distribution). Nothing is merged by this work and PR #16 is not merged by the implementer.
+
+Integration: main was absorbed with a merge commit (c6092b23d6cdb8f177c6c6f27d8de5890fcf8e57, tree
+9a69dee3c3f7b6bae819f409bcc20979bd800b00; parents ec9ca6d and c56a684). No conflicts, nothing edited by hand, no rebase and no
+force-push; src/ and tests/ are byte-identical to the reviewed ec9ca6d (Core SHA-256 1357cfa7...b981 unchanged, the merge only
+adds the npm distribution files, .github/workflows/npm.yml and docs/npm*.md). DAH-A-05 (macOS case-insensitive project-path
+comparison, Low, non-blocking) is recorded as technical debt and is not changed in this round.
+
+Verification on the merged head (local Windows 11, Python 3.12.10, Node v24.19.0; Python 3.11 and
+macOS NOT RUN locally):
+* Full regression .local/regression-20261219T1135083090507Z: 555 permanent tests passed, 257/257 mutation controls detected on
+  Windows, sourceRestored=true, liveSettingsUnchanged=true.
+* npm distribution: bundle.js and verify-bundle.js on the merged revision give SOURCE_VERIFIED (provenance ok, 6 Python
+  modules, 15 package files); the node suites (bundle, candidate, interactive, launcher, lifecycle, package, shim, detection,
+  remediation) ran 62 tests: 54 passed, 0 failed, 8 skipped (POSIX-only end-to-end cases on Windows); the npm mutation
+  controls detected 35/35 with live settings unchanged (.local/npm-suites-1.log).
+* Packaged CLI against the source CLI of the same revision (.local/packaged_cli.py, .local/packaged-cli-differential.json),
+  same sandboxed home over a temporary repository: 14 read-only operations (--version, rules, policy discover, inspect,
+  history, analyzers, compare, compat, rollback draft, check, check --mode inventory, diagnose, and review of a schema 2
+  and of a schema 1 proposal) are byte-identical in stdout, stderr and exit code. The packaged CLI reports analyzer
+  js-family contract 3, version 1.0.0, protocol 1, comments contract 2, the trusted Node path (node.exe from Program Files)
+  and no project-local node; the schema 2 rollback draft and the schema 1 proposal are both parsed and rejected for empty
+  human text; no approvals.json and no Dune home content was created.
+
+Integration difference (needs a CTO/HH ruling; not changed by the implementer): the Stage 4 acceptance script
+npm/scripts/accept.py requires the bundled Core to equal the Stage 5 base (BASE 1533db2) for every candidate
+(`require(core.py == git show BASE:src/dune_hooks/core.py, 'Core changed')`, line 57), so the official npm distribution
+gate fails with "Core changed" for any branch that changes Core, including PR #16 (reproduced at c6092b2,
+.local/npm-accept-1.log; the build, verification and every later step of that script succeed when run separately as above).
+The payload itself is already compared with its own git blob in the loop before that line. Proposed minimal change: apply the
+base equality only when the payload revision is the base (`if rev == BASE:`). An attempt to make that edit in this session was
+not permitted, so accept.py is unchanged and the npm distribution CI job of PR #16 is expected to fail on that line until the
+rule for Core-changing branches is decided.
