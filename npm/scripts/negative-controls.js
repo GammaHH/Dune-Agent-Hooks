@@ -5,7 +5,6 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const { compute } = require('../lib/manifest');
 
 const LAB = path.join(__dirname, '..');
@@ -61,13 +60,55 @@ const TOOL_CONTROLS = [
   ['verify-bundle ignores CR in launcher files', edit('scripts/verify-bundle.js', '.includes(13)) problems.push', '.includes(999)) problems.push')],
   ['verify-bundle provenance always passes', edit('scripts/verify-bundle.js', 'ok: !pp.length, revision', 'ok: true, revision')],
 ];
-const WINDOWS_ONLY = new Set(['UTF-8 mode dropped']); // Linux/macOS locales are already UTF-8, so the flag has no observable effect there
-const only = process.argv[2];
+const { check } = require('./detection');
+const targets = {
+  "arguments dropped": "arguments are forwarded verbatim (spaces, Unicode, quotes, empty string)",
+  "arguments mangled by a shell": "arguments are forwarded verbatim (spaces, Unicode, quotes, empty string)",
+  "exit code always 0": "exit codes propagate: 0, 1 (runtime failure) and 2 (usage)",
+  "exit code collapsed to 1": "exit codes propagate: 0, 1 (runtime failure) and 2 (usage)",
+  "stdin not forwarded": "stdin payload reaches Python unchanged",
+  "stderr merged into stdout": "stdout and stderr stay separate streams",
+  "UTF-8 mode dropped": "launcher requests explicit UTF-8 even with a UTF-8 system locale",
+  "Python 3.10 accepted": "discovery: unsupported versions are rejected (3.10, 2.7) and 3.11/3.12/4.0 accepted",
+  "version never checked": "discovery: unsupported versions are rejected (3.10, 2.7) and 3.11/3.12/4.0 accepted",
+  "missing Python exits 1 instead of 127": "missing Python: exit 127 with an actionable message",
+  "DUNE_PYTHON silently falls back": "DUNE_PYTHON is exact: a bad value fails with 127 and never falls back",
+  "non-Python accepted as interpreter": "DUNE_PYTHON pointing at a non-Python program is rejected, not run",
+  "approval forced interactive (piped input approves)": "stdin is forwarded: non-interactive approval is refused and changes nothing",
+  "bytecode written into the installed package": "running dune writes nothing into the installed package (no bytecode)",
+  "launcher writes agent settings": "read-only commands leave the Dune home and agent homes untouched",
+  "launcher rewrites a deployed Core release": "Core deployment and project approval are explicit, separate steps",
+  "postinstall script added": "no lifecycle scripts and no dependencies of any kind",
+  "runtime dependency added": "no lifecycle scripts and no dependencies of any kind",
+  "bundled Core modified": "bundled Python is byte-identical to the recorded baseline (git blobs, else the reference archive)",
+  "integrity check always passes": "installed package verifies, and tampering is detected by dune-npm verify",
+  "stray file packed": "tarball contains exactly the allowed files and nothing else",
+  "bundler accepts abbreviated or symbolic revisions": "bundler refuses unsafe inputs (abbreviated or symbolic revision, unknown commit, non-empty output)",
+  "bundler writes altered bytes": "the Stage 2A bundle is byte-identical to the accepted PoC Python",
+  "bundler ships unreviewed file types": "fail closed: unreviewed file types, forbidden or nested names, incomplete package, version skew",
+  "bundler copies private evidence": "private files, evidence and settings in the source repository are never bundled",
+  "bundler skips the completeness check": "fail closed: unreviewed file types, forbidden or nested names, incomplete package, version skew",
+  "bundler ignores Core/pyproject version skew": "fail closed: unreviewed file types, forbidden or nested names, incomplete package, version skew",
+  "verify-bundle ignores files outside the manifest": "missing, modified and extra bundled files are detected",
+  "verify-bundle ignores forbidden paths": "missing, modified and extra bundled files are detected",
+  "verify-bundle ignores CR in launcher files": "launcher files in a bundle are LF even if the template checkout used CRLF",
+  "verify-bundle provenance always passes": "a self-consistent forgery passes local integrity but fails provenance (an unsigned manifest proves no authenticity)"
+};
+const baselines = new Set();
+function detect(name, suite, env) {
+  const target = targets[name];
+  if (!target) throw new Error('Unmapped mutation: ' + name);
+  if (!baselines.has(target)) {
+    if (check(suite, target, process.env, true) !== 'PASS') throw new Error('Baseline: ' + target);
+    baselines.add(target);
+  }
+  const detected = check(suite, target, env, false) === 'DETECTED';
+  results.push({name, detected, by: [target]});
+  console.log(detected ? 'confirmed' : 'ERROR', name);
+}
 const before = hashLive();
 const results = [];
 for (const [name, suite, mutate] of CONTROLS) {
-  if (only && !name.includes(only)) continue;
-  if (WINDOWS_ONLY.has(name) && process.platform !== 'win32') { results.push({ name, detected: true, na: true, by: [] }); continue; }
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'dune-control-'));
   try {
     for (const f of ['bin', 'lib', 'python', 'package.json', 'MANIFEST.json', 'README.md', 'BUNDLE.json']) if (fs.existsSync(path.join(PKG, f))) fs.cpSync(path.join(PKG, f), path.join(dir, f), { recursive: true, filter: (s) => !s.includes('__pycache__') });
@@ -77,21 +118,15 @@ for (const [name, suite, mutate] of CONTROLS) {
     if (!['bundled Core modified', 'stray file packed', 'integrity check always passes'].includes(name)) {
       fs.writeFileSync(path.join(dir, 'MANIFEST.json'), JSON.stringify({ baseline: JSON.parse(fs.readFileSync(path.join(PKG, 'MANIFEST.json'), 'utf8')).baseline, files: compute(dir) }, null, 2));
     }
-    const files = suite === 'launcher' ? ['test/launcher.test.js', 'test/lifecycle.test.js', 'test/interactive.test.js'] : suite === 'lifecycle' ? ['test/lifecycle.test.js'] : ['test/package.test.js'];
-    const r = spawnSync(process.execPath, ['--test', ...files.map((f) => path.join(LAB, f))], { env: { ...process.env, DUNE_PKG_ROOT: dir }, encoding: 'utf8' });
-    const failed = (r.stdout.match(/^✖ (?!failing tests).*$/gm) || []).map((l) => l.replace(/ \(\d.*$/, '').replace('✖ ', ''));
-    results.push({ name, detected: r.status !== 0, by: [...new Set(failed)].slice(0, 2) });
+    detect(name, suite, { ...process.env, DUNE_PKG_ROOT: dir });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 for (const [name, mutate] of TOOL_CONTROLS) {
-  if (only && !name.includes(only)) continue;
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'dune-tool-control-'));
   try {
     for (const f of ['bin', 'lib', 'scripts', 'package.json', 'python/dune_entry.py']) fs.cpSync(path.join(LAB, f), path.join(dir, f), { recursive: true, filter: (x) => !x.includes('__pycache__') });
     mutate(dir);
-    const r = spawnSync(process.execPath, ['--test', path.join(LAB, 'test', 'bundle.test.js')], { env: { ...process.env, DUNE_TOOLS_ROOT: path.join(dir, 'scripts') }, encoding: 'utf8' });
-    const failed = (r.stdout.match(/^✖ (?!failing tests).*$/gm) || []).map((l) => l.replace(/ \(\d.*$/, '').replace('✖ ', ''));
-    results.push({ name, detected: r.status !== 0, by: [...new Set(failed)].slice(0, 2) });
+    detect(name, 'bundle', { ...process.env, DUNE_TOOLS_ROOT: path.join(dir, 'scripts') });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 const live = hashLive() === before;

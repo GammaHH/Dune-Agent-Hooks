@@ -52,7 +52,7 @@ function verifyBundle(target, { source } = {}) {
     const result = { local: { ok: !problems.length, files: files.length, problems }, provenance: null };
     if (source && bundle) {
       const pp = [];
-      const git = (...a) => spawnSync('git', ['-c', 'safe.directory=*', '-C', source, ...a]);
+      const git = (...a) => spawnSync('git', ['-C', source, ...a]);
       const rev = bundle.source.revision;
       if (git('rev-parse', '--verify', `${rev}^{commit}`).stdout.toString().trim() !== rev) pp.push('revision not found in source repository');
       else {

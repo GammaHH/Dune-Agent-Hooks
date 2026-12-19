@@ -32,14 +32,21 @@ test('bundler builds both revisions; tarballs are deterministic', { skip }, () =
   assert.notEqual(b2.sha, b3.sha);
 });
 
-test('the Stage 2A bundle is byte-identical to the accepted PoC Python', { skip: skip || (fs.existsSync(path.join(h.LAB, 'python', 'dune_hooks', 'core.py')) && h.PKG === h.LAB ? false : 'accepted PoC Python not present') }, () => {
-  for (const f of fs.readdirSync(path.join(h.LAB, 'python', 'dune_hooks')).filter((n) => n.endsWith('.py'))) {
-    assert.equal(h.sha256(path.join(b2.out, 'python', 'dune_hooks', f)), h.sha256(path.join(h.LAB, 'python', 'dune_hooks', f)), f);
-  }
+test('the Stage 2A bundle is byte-identical to the accepted PoC Python', { skip }, () => {
+  // Preserved PoC digests from Dune-NPM-Lab 77423bc, checked without an ignored Lab fixture.
+  const expected = {
+    '__init__.py': '00e193e4d72f6606e74ec1daae9e098bd737ba905259493a091993d75a548ef7',
+    '__main__.py': '889f673c2145e28095264339dbb3be024859a0bd7242435c479850567be2fd49',
+    'cli.py': '03f3e6b86eafc8b2c6b1189593d931f55b19fe7ae70bb156b83a2b6600bfa07e',
+    'core.py': '1625c6352f7e4c252f46c8f2651512cc45eef38420b35598dff606949dd2882a',
+  };
+  const dir = path.join(b2.out, 'python', 'dune_hooks');
+  assert.deepEqual(fs.readdirSync(dir).sort(), Object.keys(expected).sort());
+  for (const [file, sha] of Object.entries(expected)) assert.equal(h.sha256(path.join(dir, file)), sha, file);
 });
 
 test('bundle is complete: every file of src/dune_hooks at the revision, nothing else from the repository', { skip }, () => {
-  const tree = h.run('git', ['-c', 'safe.directory=*', '-C', SOURCE, 'ls-tree', '--name-only', STAGE3, 'src/dune_hooks/']).stdout.split(/\r?\n/).filter(Boolean).map((p) => path.basename(p)).sort();
+  const tree = h.run('git', ['-C', SOURCE, 'ls-tree', '--name-only', STAGE3, 'src/dune_hooks/']).stdout.split(/\r?\n/).filter(Boolean).map((p) => path.basename(p)).sort();
   const shipped = fs.readdirSync(path.join(b3.out, 'python', 'dune_hooks')).sort();
   assert.deepEqual(shipped, tree);
   assert.ok(shipped.includes('proposals.py'));
@@ -201,7 +208,7 @@ test('npm and pip CLIs: PATH order decides; equal Core is interchangeable, a ske
   // pip installs an export (git archive) of the Stage 2A revision of the official project.
   const exported = fs.mkdtempSync(path.join(fs.realpathSync(require('node:os').tmpdir()), 'dune-s2a-'));
   temps.push(exported);
-  const archive = require('node:child_process').spawnSync('git', ['-c', 'safe.directory=*', '-C', SOURCE, 'archive', '--format=tar', STAGE2A]);
+  const archive = require('node:child_process').spawnSync('git', ['-C', SOURCE, 'archive', '--format=tar', STAGE2A]);
   assert.equal(archive.status, 0);
   fs.writeFileSync(path.join(exported, 'a.tar'), archive.stdout);
   assert.equal(h.run('tar', ['-xf', 'a.tar'], { cwd: exported }).status, 0);

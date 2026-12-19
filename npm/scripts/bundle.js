@@ -15,7 +15,7 @@ const fail = (m) => { console.error('bundle: ' + m); process.exit(1); };
 const source = arg('--source'), rev = arg('--rev'), out = arg('--out');
 if (!source || !rev || !out) fail('usage: --source <repo> --rev <40-hex> --out <dir>');
 if (!/^[0-9a-f]{40}$/.test(rev)) fail('--rev must be a full 40-character commit id (no branch, tag or abbreviation)');
-const git = (...a) => { const r = spawnSync('git', ['-c', 'safe.directory=*', '-C', source, ...a], { maxBuffer: 1 << 28 }); if (r.status !== 0) fail(`git ${a.join(' ')}: ${r.stderr}`); return r.stdout; };
+const git = (...a) => { const r = spawnSync('git', ['-C', source, ...a], { maxBuffer: 1 << 28 }); if (r.status !== 0) fail(`git ${a.join(' ')}: ${r.stderr}`); return r.stdout; };
 const text = (...a) => git(...a).toString('utf8').trim();
 
 if (text('rev-parse', '--verify', `${rev}^{commit}`) !== rev) fail('revision does not resolve to itself');
@@ -89,7 +89,7 @@ if (!process.argv.includes('--no-pack')) {
   if (r.status !== 0) fail('npm pack: ' + r.stderr);
   const info = JSON.parse(r.stdout)[0];
   const file = path.join(dist, info.filename);
-  const report = { tarball: file, sha256: sha256(fs.readFileSync(file)), integrity: info.integrity, shasum: info.shasum, size: info.size, files: info.files.map((f) => f.path), sourceRevision: rev, sourceTree: tree };
+  const report = { npm: require(path.join(path.dirname(npmCli), '..', 'package.json')).version, tarball: file, sha256: sha256(fs.readFileSync(file)), integrity: info.integrity, shasum: info.shasum, size: info.size, files: info.files.map((f) => f.path), sourceRevision: rev, sourceTree: tree };
   fs.writeFileSync(path.join(dist, 'bundle-report.json'), JSON.stringify(report, null, 2) + '\n');
   console.log(`tarball ${file}\nsha256 ${report.sha256}`);
 }

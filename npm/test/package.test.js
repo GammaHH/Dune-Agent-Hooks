@@ -36,7 +36,7 @@ test('bundled Python is byte-identical to the recorded baseline (git blobs, else
   assert.ok(shipped.length >= 3);
   for (const f of shipped) {
     // A Windows checkout may rewrite line endings (autocrlf), so prefer the committed blob over a working file.
-    const blob = OFFICIAL && require('node:child_process').spawnSync('git', ['-c', 'safe.directory=*', '-C', OFFICIAL, 'cat-file', 'blob', `${manifest.baseline}:src/dune_hooks/${f}`]);
+    const blob = OFFICIAL && require('node:child_process').spawnSync('git', ['-C', OFFICIAL, 'cat-file', 'blob', `${manifest.baseline}:src/dune_hooks/${f}`]);
     const expected = blob && blob.status === 0 ? crypto.createHash('sha256').update(blob.stdout).digest('hex') : h.sha256(path.join(ref, f));
     assert.equal(h.sha256(path.join(h.PKG, 'python', 'dune_hooks', f)), expected, f);
   }
@@ -45,7 +45,7 @@ test('bundled Python is byte-identical to the recorded baseline (git blobs, else
 
 test('baseline archive matches the reference commit blobs (read-only git)', { skip: !OFFICIAL }, () => {
   for (const f of ['core.py', 'cli.py', '__init__.py']) {
-    const r = require('node:child_process').spawnSync('git', ['-c', 'safe.directory=*', '-C', OFFICIAL, 'cat-file', 'blob', `${manifest.baseline}:src/dune_hooks/${f}`]);
+    const r = require('node:child_process').spawnSync('git', ['-C', OFFICIAL, 'cat-file', 'blob', `${manifest.baseline}:src/dune_hooks/${f}`]);
     assert.equal(r.status, 0);
     const blob = crypto.createHash('sha256').update(r.stdout).digest('hex');
     assert.equal(h.sha256(path.join(h.REF, 'src', 'dune_hooks', f)), blob, f);

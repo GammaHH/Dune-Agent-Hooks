@@ -156,3 +156,24 @@ test('POSIX end-to-end: an executable reporting exactly 3.11.0 is accepted and u
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), h.VERSION);
 });
+
+
+test('stdin payload reaches Python unchanged', () => {
+  const dir = h.variant(d => fs.writeFileSync(path.join(d, 'python', 'dune_entry.py'),
+    'import sys\nprint(sys.stdin.read())\n'));
+  try {
+    const r = h.node([path.join(dir, 'bin', 'dune.js')], { ...opt(), input: 'probe42' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), 'probe42');
+  } finally { fs.rmSync(dir, {recursive: true, force: true}); }
+});
+
+test('launcher requests explicit UTF-8 even with a UTF-8 system locale', () => {
+  const dir = h.variant(d => fs.writeFileSync(path.join(d, 'python', 'dune_entry.py'),
+    'import sys\nprint(sys._xoptions.get("utf8", "missing"))\n'));
+  try {
+    const r = h.node([path.join(dir, 'bin', 'dune.js')], opt());
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), 'True');
+  } finally { fs.rmSync(dir, {recursive: true, force: true}); }
+});

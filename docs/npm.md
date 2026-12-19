@@ -48,3 +48,32 @@ extra files (`dune-npm verify`, `verify-bundle.js`), but whoever can change a fi
 Authenticity needs something outside the package: `verify-bundle.js --source <checkout>` re-reads the recorded
 revision's git blobs, and a future signed release (npm provenance or a detached signature) would bind the tarball
 to a publisher. Neither is claimed by the manifest alone.
+
+## Integration acceptance
+
+Use a clean checkout with full history. The CI target is Node 24.19.0 with its bundled npm,
+Python 3.11 or 3.12 and Git on Windows, Ubuntu and macOS. The package limits Node to 24.x.
+These are test targets. Treat each OS as pending until the corresponding exact-head job passes.
+Windows interactive approval also needs the [owner checklist](../npm/acceptance/manual-windows.md).
+Only run lifecycle fixtures with synthetic homes and disposable prefixes.
+
+From the repository root, supply a new output path for each invocation:
+
+```powershell
+python -X utf8 npm/scripts/accept.py .local/npm-current
+python -X utf8 npm/scripts/accept.py .local/npm-main --accepted
+```
+
+The first command builds the current commit in two separate clean clones and runs the suites.
+The second packages accepted Stage 5 commit 1533db21281fa97ee6bdf9cf4f64d515dfad7d55
+with the current templates and runs the installed candidate policy checks. Historical Stage 2A
+and Stage 3 builds have their own regression tests. Allow network access for pip build requirements.
+The output identity.json binds Git revisions, tarball SHA-256 and all file hashes. Compare it
+against trusted CI output before manual acceptance. Local manifests do not establish publisher identity.
+
+The mutation runner first checks each selected contract without changes. Only a test-code assertion
+in that specific regression counts as detection. Missing tests, malformed reports, setup errors,
+unrelated failures and abnormal exits block acceptance. The UTF-8 control checks the explicit interpreter option on all platforms.
+POSIX terminal checks and Windows shim checks run on their respective operating systems. Python 3.11
+launcher checks require the corresponding Windows interpreter. Windows PowerShell users should select
+the .ps1 shim explicitly when shell resolution is ambiguous. Never pass arbitrary text via .cmd.
