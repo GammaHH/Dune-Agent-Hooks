@@ -63,6 +63,18 @@ Rules for any later change:
    when it is not above the supported number, and added to the proof only when above 1. Stage 1 implements none of
    this and keeps one supported number per rule.
 
+## Dependency boundaries contract 1
+
+`dependencyBoundaries` is a new rule at contract 1 (see [boundaries](boundaries.md)). It adds no rule-contract
+number to the approval proof by itself; selecting the `js-family` analyzer adds `analyzer:js-family` exactly as in
+Stage 6. Adapter schema 1, every existing rule contract and proposal schemas 1 and 2 are unchanged, and an older Core
+rejects the unknown rule name, so an adapter that uses it fails closed there. The `js-family` pack gains the
+`imports` capability (pack version 1.1.0, analyzer contract 1, protocol 1): a request with capability `imports`
+returns, per file, `{"id", "status": "ok", "imports": [{"specifier", "line", "kind", "literal"}]}` or a
+`parse-error`; `kind` is one of `import`, `export`, `import-equals`, `import-type`, `require`, `dynamic-import`, `line` is a whole
+number inside the file, and `literal` is true exactly when `specifier` is a string. Any other shape is
+`invalid-output`.
+
 ## Stage 2B rule contracts
 
 Stage 2B adds independent exceptionHandlers and restrictedDelays contract 1.
@@ -118,6 +130,33 @@ Git history never grants approval: a restored or modified adapter is authorized 
 proof equals the recorded proof. Proposal schema 2 (adds `history`; actions `disable`, `restore`,
 `rollback`) lives outside adapter schema 1 and the approval proof. Adapter bytes, rule contracts and
 Core bytes are unchanged. See [rule lifecycle](lifecycle.md).
+
+## Analyzer protocol 1
+
+Stage 6 adds an opt-in analyzer protocol outside adapter schema 1 and every rule contract. Selecting
+`rules.comments.analyzers` (analyzer, parser and the SHA-256 of one parser file) adds `analyzer:<id>` to the
+`dune:rule-contracts` proof digest. A Core without the analyzer table rejects such an adapter; adapters that do not
+select analyzers keep their exact proofs. Availability (Node and a parser package exist), selection (the adapter) and
+authorization (an approved current proof) are separate, and only three entries ever start one, each on an approved
+adapter snapshot: the Stop hook, `dune check --analyzers` and `dune policy syntax`. The proof binds the adapter bytes
+(with the pin), checker and guidance files and the contract numbers, not Core bytes or Node. A selected analyzer that
+cannot run is a blocking finding, never a pass (`inventory` never gates because of findings and exits 0 when the check
+completed; an authorized analyzer that did not finish, like any operational error, exits 1 and keeps the partial report). The loader refuses every module but the one pinned parser file; that is not
+an operating-system sandbox. The analyzer contract is 3 (analyzer contract 3: `analyzer:js-family` = 3 in the proof);
+protocol 1 and every rule contract are unchanged. The pack is a prerelease, so no published approval exists, but a
+proof recorded against contract 1 or 2 is no longer current and needs explicit re-approval; adapters without analyzers are
+unaffected. See [analyzers](analyzers.md).
+
+### Approval snapshot lifecycle
+
+`dune approve` takes one validated snapshot of the adapter, checker and guidance. The review text, the semantic
+validation, the analyzer pins and rule contracts shown, and the proof all derive from that one snapshot. After the
+human confirms, the files are verified against the snapshot again (adapter bytes, checker and guidance hashes, the
+reviewed proof); on any difference the result is `nothing approved`: no project code ran, and the approval store is not
+touched. Otherwise the reviewed proof is stored, never a proof recomputed from later bytes. `dune record` and the
+analyzer entries use the same rule (one snapshot, re-verified before each command or analyzer starts). Verification
+narrows the window; it does not make a hostile concurrent writer safe, and neither the loader restriction nor any
+operating-system sandbox replaces it.
 
 ## Trust boundary
 

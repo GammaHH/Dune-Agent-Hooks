@@ -13,7 +13,17 @@ $Python = Get-Command python -CommandType Application -ErrorAction Stop | Select
 $Stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ')
 $Evidence = Join-Path $Repo ".local/regression-$Stamp"
 New-Item -ItemType Directory -Path $Evidence -ErrorAction Stop | Out-Null
+# The analyzer integration tests need the pinned parser (tests/parsers/package-lock.json). BAT/CMD launchers such as
+# npm.cmd run in an isolated cmd.exe child; a failed provision is preserved evidence, not a skipped test.
+if ($IsWindows) {
+    $Npm = @{ File = (Get-Command cmd.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Source)
+              Arguments = @('/d', '/c', 'npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline') }
+} else {
+    $Npm = @{ File = (Get-Command npm -CommandType Application -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Source)
+              Arguments = @('ci', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline') }
+}
 $Runs = @(
+    @{ Name = 'parsers'; File = $Npm.File; Arguments = $Npm.Arguments; Directory = (Join-Path $Repo 'tests/parsers') },
     @{ Name = 'permanent'; Arguments = @('-X', 'utf8', '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_*.py', '-v') },
     @{ Name = 'negative-controls'; Arguments = @('-X', 'utf8', 'tests/negative_controls.py', '--evidence', '.local/negative-controls') }
 )
@@ -26,8 +36,10 @@ foreach ($Run in $Runs) {
         throw 'Fresh output paths already exist; nothing was deleted.'
     }
     try {
-        $Process = Start-Process -FilePath $Python -ArgumentList $Run.Arguments `
-            -WorkingDirectory $Repo -Wait -PassThru -NoNewWindow `
+        $Program = if ($Run.File) { $Run.File } else { $Python }
+        $Directory = if ($Run.Directory) { $Run.Directory } else { $Repo }
+        $Process = Start-Process -FilePath $Program -ArgumentList $Run.Arguments `
+            -WorkingDirectory $Directory -Wait -PassThru -NoNewWindow `
             -RedirectStandardOutput $Stdout -RedirectStandardError $Stderr
         $RunCompleted = $Process.HasExited
         if ($RunCompleted) { $RunExitCode = $Process.ExitCode }

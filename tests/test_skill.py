@@ -69,7 +69,7 @@ class Proposals(Dune):
         self.assertEqual([x['command'] for x in live['commands']], [
             ['dune', 'rules'], ['dune', 'diagnose'], ['dune', 'check', '--mode', 'inventory'],
             ['dune', 'check'], ['dune', 'check', '--mode', 'staged']])
-        self.assertEqual(len(live['capabilities']), 6)
+        self.assertEqual(len(live['capabilities']), 7)
         self.assertFalse(live['projectProgramsExecuted'])
         self.assertFalse(self.home.exists())
 
