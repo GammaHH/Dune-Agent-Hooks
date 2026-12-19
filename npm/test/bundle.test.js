@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
+const contract = require('./contract');
 const TOOLS = process.env.DUNE_TOOLS_ROOT || path.join(__dirname, '..', 'scripts'); // negative controls aim this at a mutated copy
 const { verifyBundle } = require(path.join(TOOLS, 'verify-bundle'));
 
@@ -42,7 +43,7 @@ test('the Stage 2A bundle is byte-identical to the accepted PoC Python', { skip 
   };
   const dir = path.join(b2.out, 'python', 'dune_hooks');
   assert.deepEqual(fs.readdirSync(dir).sort(), Object.keys(expected).sort());
-  for (const [file, sha] of Object.entries(expected)) assert.equal(h.sha256(path.join(dir, file)), sha, file);
+  for (const [file, sha] of Object.entries(expected)) contract('poc-' + file, () => assert.equal(h.sha256(path.join(dir, file)), sha, file));
 });
 
 test('bundle is complete: every file of src/dune_hooks at the revision, nothing else from the repository', { skip }, () => {
@@ -60,7 +61,7 @@ test('bundle is complete: every file of src/dune_hooks at the revision, nothing 
 
 test('local integrity and provenance both pass for the genuine bundles', { skip }, () => {
   for (const b of [b2, b3]) {
-    const r = verifyBundle(b.tgz, { source: SOURCE });
+    const r = verifyBundle(b.tgz, { source: SOURCE, rev: b === b2 ? STAGE2A : STAGE3, templateRev: process.env.DUNE_REVISION });
     assert.deepEqual(r.local.problems, []);
     assert.deepEqual(r.provenance.problems, []);
   }
@@ -69,7 +70,7 @@ test('local integrity and provenance both pass for the genuine bundles', { skip 
 test('bundler refuses unsafe inputs (abbreviated or symbolic revision, unknown commit, non-empty output)', { skip }, () => {
   for (const rev of [STAGE3.slice(0, 12), 'main', 'HEAD', '0'.repeat(40)]) {
     const r = h.node([bundler, '--source', SOURCE, '--rev', rev, '--out', path.join(sb.root, 'bad-' + rev.slice(0, 6)), '--no-pack']);
-    assert.notEqual(r.status, 0, rev);
+    contract('revision-' + rev, () => assert.notEqual(r.status, 0, rev));
   }
   const r = h.node([bundler, '--source', SOURCE, '--rev', STAGE3, '--out', b3.out, '--no-pack']);
   assert.notEqual(r.status, 0);
@@ -98,7 +99,7 @@ test('private files, evidence and settings in the source repository are never bu
   const r = bundleOf(s, 'ok');
   assert.equal(r.status, 0, r.stderr);
   const files = fs.readdirSync(r.out, { recursive: true }).map((f) => f.split(path.sep).join('/'));
-  assert.ok(!files.some((f) => /\.local|settings|tests\.py/.test(f)), files.join());
+  contract('private', () => assert.ok(!files.some((f) => /\.local|settings|tests\.py/.test(f)), files.join()));
 });
 
 test('fail closed: unreviewed file types, forbidden or nested names, incomplete package, version skew', () => {
@@ -112,7 +113,7 @@ test('fail closed: unreviewed file types, forbidden or nested names, incomplete 
   };
   for (const [name, [extra, opts, pattern]] of Object.entries(cases)) {
     const r = bundleOf(syntheticSource(extra, opts), name.replace(/\W+/g, '-'));
-    assert.notEqual(r.status, 0, name);
+    contract('reject-' + name, () => assert.notEqual(r.status, 0, name));
     assert.match(r.stderr, pattern, name);
   }
 });
@@ -128,12 +129,12 @@ function extract(tgz) {
 }
 
 test('missing, modified and extra bundled files are detected', { skip }, () => {
-  const mutate = (name, fn) => { const dir = extract(b3.tgz); fn(dir); return verifyBundle(dir, { source: SOURCE }); };
+  const mutate = (name, fn) => { const dir = extract(b3.tgz); fn(dir); return verifyBundle(dir, { source: SOURCE, rev: STAGE3, templateRev: process.env.DUNE_REVISION }); };
   assert.match(mutate('missing', (d) => fs.rmSync(path.join(d, 'python', 'dune_hooks', 'proposals.py'))).local.problems.join(), /missing: python\/dune_hooks\/proposals\.py/);
   assert.match(mutate('modified', (d) => fs.appendFileSync(path.join(d, 'python', 'dune_hooks', 'cli.py'), '#')).local.problems.join(), /changed: python\/dune_hooks\/cli\.py/);
-  assert.match(mutate('extra', (d) => fs.writeFileSync(path.join(d, 'python', 'dune_hooks', 'evil.py'), '')).local.problems.join(), /not covered by manifest: python\/dune_hooks\/evil\.py/);
+  contract('extra', () => assert.match(mutate('extra', (d) => fs.writeFileSync(path.join(d, 'python', 'dune_hooks', 'evil.py'), '')).local.problems.join(), /not covered by manifest: python\/dune_hooks\/evil\.py/));
   assert.match(mutate('extra-root', (d) => fs.writeFileSync(path.join(d, 'lib', 'x.js'), '')).local.problems.join(), /not covered by manifest: lib\/x\.js/);
-  assert.match(mutate('forbidden', (d) => fs.writeFileSync(path.join(d, 'settings.json'), '{}')).local.problems.join(), /forbidden path shipped: settings\.json/);
+  contract('forbidden', () => assert.match(mutate('forbidden', (d) => fs.writeFileSync(path.join(d, 'settings.json'), '{}')).local.problems.join(), /forbidden path shipped: settings\.json/));
 });
 
 test('a self-consistent forgery passes local integrity but fails provenance (an unsigned manifest proves no authenticity)', { skip }, () => {
@@ -147,9 +148,9 @@ test('a self-consistent forgery passes local integrity but fails provenance (an 
   bundle.sourceFiles['python/dune_hooks/core.py'].sha256 = h.sha256(core);
   fs.writeFileSync(bundleFile, JSON.stringify(bundle, null, 2));
   fs.writeFileSync(path.join(dir, 'MANIFEST.json'), JSON.stringify({ baseline: bundle.source.revision, files: compute(dir) }, null, 2));
-  const r = verifyBundle(dir, { source: SOURCE });
+  const r = verifyBundle(dir, { source: SOURCE, rev: STAGE3, templateRev: process.env.DUNE_REVISION });
   assert.deepEqual(r.local.problems, [], 'local integrity is satisfied by a coherent forgery');
-  assert.equal(r.provenance.ok, false);
+  contract('provenance', () => assert.equal(r.provenance.ok, false));
   assert.match(r.provenance.problems.join(), /bytes differ from revision: python\/dune_hooks\/core\.py/);
   const verifyBin = h.node([path.join(dir, 'bin', 'dune-npm.js'), 'verify']);
   assert.equal(verifyBin.status, 0, 'the installed dune-npm verify cannot see this either');
@@ -284,5 +285,5 @@ test('launcher files in a bundle are LF even if the template checkout used CRLF'
   for (const f of files) assert.equal(fs.readFileSync(path.join(b3.out, f)).includes(13), false, f);
   const dir = extract(b3.tgz);
   fs.writeFileSync(path.join(dir, 'bin', 'dune.js'), fs.readFileSync(path.join(dir, 'bin', 'dune.js'), 'utf8').replace(/\n/g, '\r\n'));
-  assert.match(verifyBundle(dir).local.problems.join(), /CR in launcher file/);
+  contract('crlf', () => assert.match(verifyBundle(dir).local.problems.join(), /CR in launcher file/));
 });

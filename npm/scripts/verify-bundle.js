@@ -1,85 +1,126 @@
 'use strict';
-// Verifies a bundle (directory or .tgz). LOCAL checks need nothing else. PROVENANCE checks need
-// --source <official checkout>: they re-read the recorded revision's git blobs and compare bytes.
-// A self-contained manifest can only prove the files are internally consistent; it cannot prove
-// who built them. Only the --source comparison (or a signature, not implemented) addresses that.
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawnSync } = require('node:child_process');
-
+const { execFileSync } = require('node:child_process');
+const { readMembers } = require('./archive');
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const FORBIDDEN = /(^|\/)(\.local|\.dune-evidence|\.claude|\.codex|__pycache__|ref|tmp|test)(\/|$)|settings(\.local)?\.json$|hooks\.json$|\.env$|\.pyc$/i;
 
-function listFiles(dir) {
-  const out = [];
-  (function walk(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); e.isDirectory() ? walk(f) : out.push(path.relative(dir, f).split(path.sep).join('/')); } })(dir);
-  return out.sort();
-}
 
-function verifyBundle(target, { source } = {}) {
-  let dir = target, temp = null;
-  if (fs.statSync(target).isFile()) {
-    temp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'dune-verify-'));
-    // Pass bytes and a native cwd so tar never decodes Windows paths through the active code page.
-    const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar';
-    const r = spawnSync(tar, ['-xzf', '-'], { cwd: temp, input: fs.readFileSync(target), encoding: 'utf8' });
-    if (r.status !== 0) {
-      fs.rmSync(temp, { recursive: true, force: true });
-      return { local: { ok: false, problems: ['cannot extract tarball: ' + (r.error || r.stderr)] }, provenance: null };
-    }
-    dir = path.join(temp, 'package');
+const templates = ['bin/dune.js', 'bin/dune-npm.js', 'lib/discover.js', 'lib/manifest.js', 'python/dune_entry.py'];
+const metadata = ['README.md', 'package.json', 'BUNDLE.json', 'MANIFEST.json'];
+const json = obj => Buffer.from(JSON.stringify(obj, null, 2) + '\n');
+
+// Only trusted repository objects supply expected bytes. Never load modules from the target.
+function expectedFiles({source, rev, templateRev = rev}) {
+  if (typeof source !== 'string' || !source.trim()) throw new Error('missing source checkout');
+  const git = (...args) => execFileSync('git', ['--no-replace-objects', '-C', source, ...args],
+    {maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']});
+  const text = (...args) => git(...args).toString().trim();
+  for (const id of [rev, templateRev]) {
+    if (typeof id !== 'string' || !/^[0-9a-f]{40}$/.test(id) || text('cat-file', '-t', id) !== 'commit')
+      throw new Error('expected a full trusted commit');
   }
-  try {
-    const problems = [];
-    const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'MANIFEST.json'), 'utf8'));
-    const bundle = fs.existsSync(path.join(dir, 'BUNDLE.json')) ? JSON.parse(fs.readFileSync(path.join(dir, 'BUNDLE.json'), 'utf8')) : null;
-    const files = listFiles(dir);
-    const unmanifested = new Set(['MANIFEST.json', 'package.json', 'README.md']);
-    // Coverage: every shipped file is either hashed in the manifest or one of three named metadata files.
-    for (const f of files) if (!(f in manifest.files) && !unmanifested.has(f)) problems.push(`not covered by manifest: ${f}`);
-    for (const [f, h] of Object.entries(manifest.files)) {
-      if (!fs.existsSync(path.join(dir, f))) problems.push(`missing: ${f}`);
-      else if (sha256(fs.readFileSync(path.join(dir, f))) !== h) problems.push(`changed: ${f}`);
-    }
-    for (const f of files) if (FORBIDDEN.test(f)) problems.push(`forbidden path shipped: ${f}`);
-    for (const f of files.filter((x) => /^(bin|lib)\//.test(x) || x === 'python/dune_entry.py')) if (fs.readFileSync(path.join(dir, f)).includes(13)) problems.push(`CR in launcher file (npm rewrites it on install): ${f}`);
-    if (bundle) {
-      for (const [f, rec] of Object.entries(bundle.sourceFiles)) {
-        if (!fs.existsSync(path.join(dir, f))) problems.push(`BUNDLE.json lists missing file: ${f}`);
-        else if (sha256(fs.readFileSync(path.join(dir, f))) !== rec.sha256) problems.push(`BUNDLE.json hash differs: ${f}`);
-      }
-      for (const f of files.filter((x) => x.startsWith('python/dune_hooks/'))) if (!(f in bundle.sourceFiles)) problems.push(`python file not recorded in BUNDLE.json: ${f}`);
-      if (manifest.baseline !== bundle.source.revision) problems.push('MANIFEST baseline differs from BUNDLE source revision');
-    }
-    const result = { local: { ok: !problems.length, files: files.length, problems }, provenance: null };
-    if (source && bundle) {
-      const pp = [];
-      const git = (...a) => spawnSync('git', ['-C', source, ...a]);
-      const rev = bundle.source.revision;
-      if (git('rev-parse', '--verify', `${rev}^{commit}`).stdout.toString().trim() !== rev) pp.push('revision not found in source repository');
-      else {
-        if (git('rev-parse', `${rev}^{tree}`).stdout.toString().trim() !== bundle.source.tree) pp.push('recorded tree differs from the revision');
-        for (const [f, rec] of Object.entries(bundle.sourceFiles)) {
-          const blob = git('cat-file', 'blob', `${rev}:src/dune_hooks/${f.split('/').pop()}`);
-          if (blob.status !== 0) pp.push(`not in revision: ${f}`);
-          else if (!fs.existsSync(path.join(dir, f))) pp.push(`missing from bundle: ${f}`);
-          else if (sha256(blob.stdout) !== sha256(fs.readFileSync(path.join(dir, f)))) pp.push(`bytes differ from revision: ${f}`);
-        }
-        const tree = git('ls-tree', '-r', '--name-only', rev, 'src/dune_hooks').stdout.toString().split('\n').filter(Boolean);
-        for (const t of tree) if (!(`python/dune_hooks/${t.split('/').pop()}` in bundle.sourceFiles)) pp.push(`revision file absent from bundle: ${t}`);
-      }
-      result.provenance = { ok: !pp.length, revision: rev, problems: pp };
-    }
-    return result;
-  } finally { if (temp) fs.rmSync(temp, { recursive: true, force: true }); }
+  const tree = text('rev-parse', rev + '^{tree}');
+  const project = text('show', rev + ':pyproject.toml');
+  const version = /^version\s*=\s*"([^"]+)"/m.exec(project)?.[1];
+  const requires = /^requires-python\s*=\s*"([^"]+)"/m.exec(project)?.[1];
+  if (!version || requires !== '>=3.11') throw new Error('unsupported project metadata');
+  const expected = new Map();
+  const sources = {};
+  for (const line of text('ls-tree', '-r', rev, 'src/dune_hooks/').split('\n')) {
+    const match = /^100644 blob ([a-f0-9]{40})\tsrc\/(dune_hooks\/[\w]+\.py)$/.exec(line);
+    if (!match) throw new Error('invalid source tree');
+    const key = 'python/' + match[2];
+    const bytes = git('cat-file', 'blob', match[1]);
+    expected.set(key, bytes);
+    sources[key] = {sha256: sha256(bytes), gitBlob: match[1]};
+  }
+  for (const name of ['core', 'cli', '__init__']) {
+    if (!expected.has('python/dune_hooks/' + name + '.py')) throw new Error('incomplete revision');
+  }
+  for (const f of templates) expected.set(f, git('cat-file', 'blob', templateRev + ':npm/' + f));
+  const lab = JSON.parse(git('cat-file', 'blob', templateRev + ':npm/package.json'));
+  const pkg = { ...lab, version, files: [...lab.files, 'BUNDLE.json'], scripts: undefined, description: `Dune Agent Hooks npm distribution (source ${rev.slice(0, 12)})` };
+  expected.set('package.json', json(pkg));
+  expected.set('README.md', Buffer.from(`# @gammahh/dune (bundle of Dune ${rev.slice(0, 12)})\n\nBuilt by scripts/bundle.js from a recorded source revision. Provisional, unpublished. See BUNDLE.json.\n`));
+  const bundle = {
+    schema: 1,
+    note: 'Local integrity record only. It is not signed and does not prove who built this package.',
+    source: { revision: rev, tree, pyproject: { version, requiresPython: requires }, directory: 'src/dune_hooks' },
+    sourceFiles: sources,
+    launcher: { origin: 'Dune-NPM-Lab scripts/bundle.js template', files: ['bin/dune.js', 'bin/dune-npm.js', 'lib/discover.js', 'lib/manifest.js', 'python/dune_entry.py'].reduce((o, f) => ({ ...o, [f]: sha256(expected.get(f)) }), {}) },
+    excluded: 'everything outside src/dune_hooks/*.py: tests, docs, .local, evidence, settings, hooks',
+  };
+
+  expected.set('BUNDLE.json', json(bundle));
+  const hashes = {};
+  for (const f of [...templates, ...Object.keys(sources)].sort()) hashes[f] = sha256(expected.get(f));
+  hashes['BUNDLE.json'] = sha256(expected.get('BUNDLE.json'));
+  expected.set('MANIFEST.json', json({baseline: rev, files: hashes}));
+  return expected;
 }
 
-module.exports = { verifyBundle };
+function verifyBundle(target, options = {}) {
+  const requested = Object.keys(options).length > 0;
+  const problems = [];
+  let data;
+  try {
+    data = readMembers(target);
+    const files = [...data.keys()];
+    const manifest = JSON.parse(data.get('MANIFEST.json'));
+    const bundle = JSON.parse(data.get('BUNDLE.json'));
+    const unmanifested = new Set(['MANIFEST.json', 'package.json', 'README.md']);
+    for (const f of files) {
+      if (!(f in manifest.files) && !unmanifested.has(f)) problems.push('not covered by manifest: ' + f);
+      if (FORBIDDEN.test(f)) problems.push('forbidden path shipped: ' + f);
+      if (!templates.includes(f) && !metadata.includes(f) && !/^python\/dune_hooks\/(?:__init__|__main__|cli|core|proposals|lifecycle)\.py$/.test(f)) problems.push('unexpected: ' + f);
+      if (templates.includes(f) && data.get(f).includes(13)) problems.push('CR in launcher file: ' + f);
+    }
+    for (const f of [...metadata, ...templates, ...['__init__', '__main__', 'cli', 'core'].map(n => 'python/dune_hooks/' + n + '.py'), ...Object.keys(manifest.files), ...Object.keys(bundle.sourceFiles)]) {
+      if (!data.has(f)) problems.push('missing: ' + f);
+    }
+    for (const f of files.filter(f => !unmanifested.has(f))) {
+      if (sha256(data.get(f)) !== manifest.files[f]) problems.push('changed: ' + f);
+      if (f.startsWith('python/dune_hooks/') && sha256(data.get(f)) !== bundle.sourceFiles[f]?.sha256)
+        problems.push('BUNDLE.json hash differs: ' + f);
+    }
+    if (bundle.schema !== 1 || !/^[a-f0-9]{40}$/.test(manifest.baseline) || bundle.source.revision !== manifest.baseline)
+      problems.push('invalid bundle revision');
+  } catch (e) { problems.push(e.message); }
+  const local = {ok: !problems.length, problems, files: data?.size || 0};
+  let provenance = null;
+  if (requested) {
+    const pp = [...problems];
+    try {
+      const expected = expectedFiles(options);
+      if (data?.size !== expected.size) pp.push('inventory differs');
+      for (const [name, bytes] of expected) {
+        if (!data?.get(name)?.equals(bytes)) pp.push('bytes differ from revision: ' + name);
+      }
+    } catch (e) { pp.push(e.message); }
+    provenance = { ok: !pp.length, revision: options.rev, templates: options.templateRev || options.rev, problems: pp };
+  }
+  const ok = local.ok && (!requested || provenance?.ok === true);
+  return {ok, status: !ok ? 'REJECTED' : requested ? 'SOURCE_VERIFIED' : 'LOCAL_INTEGRITY', local, provenance};
+}
+
+function parse(args) {
+  const options = {};
+  const flags = new Map([['--source','source'], ['--rev','rev'], ['--template-rev','templateRev']]);
+  for (let i = 0; i < args.length; i += 2) {
+    const key = flags.get(args[i]), value = args[i + 1];
+    if (!key || key in options || !value?.trim() || value.startsWith('--')) throw new Error('unknown, duplicate or incomplete option');
+    options[key] = value;
+  }
+  if (args.length && (!options.source || !options.rev)) throw new Error('--source and --rev required together');
+  return options;
+}
+module.exports = {verifyBundle, parse};
 if (require.main === module) {
-  const i = process.argv.indexOf('--source');
-  const r = verifyBundle(process.argv[2], { source: i > 0 ? process.argv[i + 1] : undefined });
-  console.log(JSON.stringify(r, null, 2));
-  process.exit(r.local.ok && (!r.provenance || r.provenance.ok) ? 0 : 1);
+  try {
+    if (!process.argv[2] || process.argv[2].startsWith('--')) throw new Error('target required');
+    const r = verifyBundle(process.argv[2], parse(process.argv.slice(3)));
+    console.log(JSON.stringify(r, null, 2));
+    process.exitCode = r.ok ? 0 : 1;
+  } catch (e) { console.error(e.message); process.exitCode = 1; }
 }

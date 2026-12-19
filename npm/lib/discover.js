@@ -2,6 +2,44 @@
 // Python 3.11+ discovery. Pure Node, no dependencies. Never installs anything.
 const { spawnSync } = require('node:child_process');
 
+const fs = require('node:fs');
+const path = require('node:path');
+
+function executable(file) {
+  if (!path.isAbsolute(file) || (process.platform === 'win32' && !/^[a-z]:[\\/].*\.exe$/i.test(file))) return false;
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return fs.statSync(file).isFile();
+  } catch { return false; }
+}
+
+// Trust comes from the caller's PATH, never implicit current-directory lookup.
+function projectRoot(cwd) {
+  for (let dir = cwd; ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, '.git')) || fs.existsSync(path.join(dir, '.dune-hook.json'))) return dir;
+    if (path.dirname(dir) === dir) return cwd;
+  }
+}
+function outside(file, root) {
+  const rel = path.relative(root, file);
+  return path.isAbsolute(rel) || rel === '..' || rel.startsWith('..' + path.sep);
+}
+function resolveAuto(name, env) {
+  const cwd = fs.realpathSync(process.cwd());
+  const root = projectRoot(cwd);
+  const key = Object.keys(env).find(k => process.platform === 'win32' ? k.toUpperCase() === 'PATH' : k === 'PATH');
+  for (const dir of (env[key] || '').split(path.delimiter)) {
+    if (!path.isAbsolute(dir)) continue;
+    const file = path.join(dir, process.platform === 'win32' ? name + '.exe' : name);
+    if (!executable(file) || !outside(file, root)) continue;
+    try {
+      const real = fs.realpathSync(file);
+      if (outside(real, root) && outside(fs.realpathSync(path.dirname(file)), root)) return file;
+    } catch { continue; }
+  }
+  return null;
+}
+
 const MIN = [3, 11];
 const PROBE = 'import sys;print("%d.%d.%d|%s" % (sys.version_info[0],sys.version_info[1],sys.version_info[2],sys.executable))';
 
@@ -26,7 +64,7 @@ function probeReal(candidate) {
 }
 
 function candidates(env, platform) {
-  if (env.DUNE_PYTHON) return { explicit: true, list: [{ label: 'DUNE_PYTHON', command: env.DUNE_PYTHON, args: [] }] };
+  if (Object.hasOwn(env, 'DUNE_PYTHON')) return { explicit: true, list: [{ label: 'DUNE_PYTHON', command: env.DUNE_PYTHON, args: [] }] };
   const list = [];
   if (platform === 'win32') {
     for (const v of ['-3.13', '-3.12', '-3.11', '-3']) list.push({ label: `py ${v}`, command: 'py', args: [v] });
@@ -43,9 +81,20 @@ function discover({ env = process.env, platform = process.platform, probe = prob
   const { explicit, list } = candidates(env, platform);
   const tried = [];
   for (const candidate of list) {
-    const result = probe(candidate);
+    const mock = probe !== probeReal;
+    const command = mock || explicit ? candidate.command : resolveAuto(candidate.command, env);
+    if (!mock && (!command || !executable(command))) {
+      tried.push({ label: candidate.label, rejected: 'expected an absolute executable path' });
+      continue;
+    }
+    const result = probe({ ...candidate, command });
     if (result.ok && supported(result.version, min)) {
-      return { python: { command: candidate.command, args: candidate.args, version: result.version.join('.'), executable: result.executable, label: candidate.label }, tried };
+      // Resolve py.exe selectors once. Direct executables retain their absolute invocation
+      // path (including venv symlinks), even if the probe reports another sys.executable.
+      const selected = candidate.args.length ? result.executable : command;
+      if (!mock && candidate.args.length && (!executable(selected) ||
+          !outside(fs.realpathSync(selected), projectRoot(fs.realpathSync(process.cwd()))))) continue;
+      return { python: { command: selected, args: [], version: result.version.join('.'), executable: result.executable, label: candidate.label }, tried };
     }
     tried.push({ label: candidate.label, rejected: result.ok ? `Python ${result.version.join('.')} is older than ${min.join('.')}` : `not usable (${result.reason})` });
   }
@@ -56,4 +105,4 @@ function discover({ env = process.env, platform = process.platform, probe = prob
   return { error: `dune: ${need} was not found.\n${lines}\n${fix}`, code: 127, tried };
 }
 
-module.exports = { discover, parse, supported, MIN, PROBE };
+module.exports = { discover, parse, supported, MIN, PROBE, executable, resolveAuto };

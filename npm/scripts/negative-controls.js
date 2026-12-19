@@ -24,8 +24,8 @@ const CONTROLS = [
   // forwarding and exit codes
   ['arguments dropped', 'launcher', edit('bin/dune.js', '...process.argv.slice(2)', '')],
   ['arguments mangled by a shell', 'launcher', edit('bin/dune.js', "{ stdio: 'inherit' }", "{ stdio: 'inherit', shell: true }")],
-  ['exit code always 0', 'launcher', edit('bin/dune.js', 'process.exit(result.status)', 'process.exit(0)')],
-  ['exit code collapsed to 1', 'launcher', edit('bin/dune.js', 'process.exit(result.status)', 'process.exit(result.status ? 1 : 0)')],
+  ['exit code always 0', 'launcher', edit('bin/dune.js', 'process.exit(status)', 'process.exit(0)')],
+  ['exit code collapsed to 1', 'launcher', edit('bin/dune.js', 'process.exit(status)', 'process.exit(status ? 1 : 0)')],
   ['stdin not forwarded', 'launcher', edit('bin/dune.js', "{ stdio: 'inherit' }", "{ stdio: ['ignore', 'inherit', 'inherit'] }")],
   ['stderr merged into stdout', 'launcher', edit('bin/dune.js', "{ stdio: 'inherit' }", "{ stdio: [0, 1, 1] }")],
   ['UTF-8 mode dropped', 'launcher', edit('bin/dune.js', "'-X', 'utf8', ", '')],
@@ -33,7 +33,7 @@ const CONTROLS = [
   ['Python 3.10 accepted', 'launcher', edit('lib/discover.js', 'const MIN = [3, 11]', 'const MIN = [3, 10]')],
   ['version never checked', 'launcher', edit('lib/discover.js', 'result.ok && supported(result.version, min)', 'result.ok')],
   ['missing Python exits 1 instead of 127', 'launcher', edit('lib/discover.js', 'code: 127', 'code: 1')],
-  ['DUNE_PYTHON silently falls back', 'launcher', edit('lib/discover.js', 'if (env.DUNE_PYTHON)', 'if (false)')],
+  ['DUNE_PYTHON silently falls back', 'launcher', edit('lib/discover.js', 'if (Object.hasOwn(env, \'DUNE_PYTHON\'))', 'if (false)')],
   ['non-Python accepted as interpreter', 'launcher', (d) => { edit('lib/discover.js', 'r.error || r.status !== 0', 'false')(d); edit('lib/discover.js', 'const info = parse(r.stdout);', 'const info = { version: [3, 12, 0], executable: "x" };')(d); }],
   // approval
   ['approval forced interactive (piped input approves)', 'launcher', edit('python/dune_entry.py', 'main(sys.argv[1:])', 'main(sys.argv[1:], interactive=True)')],
@@ -46,9 +46,15 @@ const CONTROLS = [
   ['bundled Core modified', 'package', edit('python/dune_hooks/core.py', 'VERSION =', '# x\nVERSION =')],
   ['integrity check always passes', 'package', edit('lib/manifest.js', 'return problems;', 'return [];')],
   ['stray file packed', 'package', (dir) => fs.writeFileSync(path.join(dir, 'python', 'leftover.py'), '')],
+  ['child loses custom exit', 'remediation', edit('bin/dune.js', 'process.exit(status)', 'process.exit(status === 42 ? 1 : status)')],
+  ['explicit relative executable', 'remediation', edit('lib/discover.js', 'if (!path.isAbsolute(file)', 'if (!path.isAbsolute(file)) return true; if (!path.isAbsolute(file)')],
 ];
+if (process.platform !== 'win32') CONTROLS.push(['parent drops cancellation', 'remediation',
+  edit('bin/dune.js', 'result.kill(signal)', 'void signal')]);
 
 const TOOL_CONTROLS = [
+  ['source omits package metadata', edit('scripts/verify-bundle.js', 'if (!data?.get(name)?.equals(bytes))', "if (name !== 'package.json' && !data?.get(name)?.equals(bytes))")],
+  ['archive accepts hardlink', edit('scripts/archive.js', 'header[156] === 48', '[48,49].includes(header[156])')],
   ['bundler accepts abbreviated or symbolic revisions', (d) => { edit('scripts/bundle.js', "if (!/^[0-9a-f]{40}$/.test(rev))", 'if (false)')(d); edit('scripts/bundle.js', "if (text('rev-parse', '--verify', `${rev}^{commit}`) !== rev)", 'if (false)')(d); }],
   ['bundler writes altered bytes', edit('scripts/bundle.js', "fs.writeFileSync(path.join(out, 'python', 'dune_hooks', e.name), bytes);", "fs.writeFileSync(path.join(out, 'python', 'dune_hooks', e.name), Buffer.concat([bytes, Buffer.from('\\n')]));")],
   ['bundler ships unreviewed file types', edit('scripts/bundle.js', "if (!e.name.endsWith('.py')) fail(`unreviewed file type in the Python package: ${e.name}`);", '')],
@@ -62,48 +68,53 @@ const TOOL_CONTROLS = [
 ];
 const { check } = require('./detection');
 const targets = {
-  "arguments dropped": "arguments are forwarded verbatim (spaces, Unicode, quotes, empty string)",
-  "arguments mangled by a shell": "arguments are forwarded verbatim (spaces, Unicode, quotes, empty string)",
-  "exit code always 0": "exit codes propagate: 0, 1 (runtime failure) and 2 (usage)",
-  "exit code collapsed to 1": "exit codes propagate: 0, 1 (runtime failure) and 2 (usage)",
-  "stdin not forwarded": "stdin payload reaches Python unchanged",
-  "stderr merged into stdout": "stdout and stderr stay separate streams",
-  "UTF-8 mode dropped": "launcher requests explicit UTF-8 even with a UTF-8 system locale",
-  "Python 3.10 accepted": "discovery: unsupported versions are rejected (3.10, 2.7) and 3.11/3.12/4.0 accepted",
-  "version never checked": "discovery: unsupported versions are rejected (3.10, 2.7) and 3.11/3.12/4.0 accepted",
-  "missing Python exits 1 instead of 127": "missing Python: exit 127 with an actionable message",
-  "DUNE_PYTHON silently falls back": "DUNE_PYTHON is exact: a bad value fails with 127 and never falls back",
-  "non-Python accepted as interpreter": "DUNE_PYTHON pointing at a non-Python program is rejected, not run",
-  "approval forced interactive (piped input approves)": "stdin is forwarded: non-interactive approval is refused and changes nothing",
-  "bytecode written into the installed package": "running dune writes nothing into the installed package (no bytecode)",
-  "launcher writes agent settings": "read-only commands leave the Dune home and agent homes untouched",
-  "launcher rewrites a deployed Core release": "Core deployment and project approval are explicit, separate steps",
-  "postinstall script added": "no lifecycle scripts and no dependencies of any kind",
-  "runtime dependency added": "no lifecycle scripts and no dependencies of any kind",
-  "bundled Core modified": "bundled Python is byte-identical to the recorded baseline (git blobs, else the reference archive)",
-  "integrity check always passes": "installed package verifies, and tampering is detected by dune-npm verify",
-  "stray file packed": "tarball contains exactly the allowed files and nothing else",
-  "bundler accepts abbreviated or symbolic revisions": "bundler refuses unsafe inputs (abbreviated or symbolic revision, unknown commit, non-empty output)",
-  "bundler writes altered bytes": "the Stage 2A bundle is byte-identical to the accepted PoC Python",
-  "bundler ships unreviewed file types": "fail closed: unreviewed file types, forbidden or nested names, incomplete package, version skew",
-  "bundler copies private evidence": "private files, evidence and settings in the source repository are never bundled",
-  "bundler skips the completeness check": "fail closed: unreviewed file types, forbidden or nested names, incomplete package, version skew",
-  "bundler ignores Core/pyproject version skew": "fail closed: unreviewed file types, forbidden or nested names, incomplete package, version skew",
-  "verify-bundle ignores files outside the manifest": "missing, modified and extra bundled files are detected",
-  "verify-bundle ignores forbidden paths": "missing, modified and extra bundled files are detected",
-  "verify-bundle ignores CR in launcher files": "launcher files in a bundle are LF even if the template checkout used CRLF",
-  "verify-bundle provenance always passes": "a self-consistent forgery passes local integrity but fails provenance (an unsigned manifest proves no authenticity)"
+  "arguments dropped": ["argument vector stays literal","argv"],
+  "arguments mangled by a shell": ["argument vector stays literal","argv"],
+  "exit code always 0": ["exit codes propagate: 0, 1 (runtime failure) and 2 (usage)","usage"],
+  "exit code collapsed to 1": ["exit codes propagate: 0, 1 (runtime failure) and 2 (usage)","usage"],
+  "stdin not forwarded": ["stdin payload reaches Python unchanged","stdin"],
+  "stderr merged into stdout": ["stdout and stderr stay separate streams","stderr"],
+  "UTF-8 mode dropped": ["launcher requests explicit UTF-8 even with a UTF-8 system locale","utf8"],
+  "Python 3.10 accepted": ["discovery: unsupported versions are rejected (3.10, 2.7) and 3.11/3.12/4.0 accepted","min-3.10.14"],
+  "version never checked": ["discovery: unsupported versions are rejected (3.10, 2.7) and 3.11/3.12/4.0 accepted","min-3.10.14"],
+  "missing Python exits 1 instead of 127": ["missing Python: exit 127 with an actionable message","missing"],
+  "DUNE_PYTHON silently falls back": ["DUNE_PYTHON is exact: a bad value fails with 127 and never falls back","fallback"],
+  "non-Python accepted as interpreter": ["DUNE_PYTHON pointing at a non-Python program is rejected, not run","notPython"],
+  "approval forced interactive (piped input approves)": ["stdin is forwarded: non-interactive approval is refused and changes nothing","pipe"],
+  "bytecode written into the installed package": ["running dune writes nothing into the installed package (no bytecode)","bytecode"],
+  "launcher writes agent settings": ["read-only commands leave the Dune home and agent homes untouched","settings"],
+  "launcher rewrites a deployed Core release": ["Core deployment and project approval are explicit, separate steps","deployed"],
+  "postinstall script added": ["no lifecycle scripts and no dependencies of any kind","script-postinstall"],
+  "runtime dependency added": ["no lifecycle scripts and no dependencies of any kind","dep-dependencies"],
+  "bundled Core modified": ["bundled Python is byte-identical to the recorded baseline (git blobs, else the reference archive)","hash-core.py"],
+  "integrity check always passes": ["installed package verifies, and tampering is detected by dune-npm verify","tamper"],
+  "stray file packed": ["tarball contains exactly the allowed files and nothing else","inventory"],
+  "bundler accepts abbreviated or symbolic revisions": ["bundler refuses unsafe inputs (abbreviated or symbolic revision, unknown commit, non-empty output)","revision-c0e48501eef6"],
+  "bundler writes altered bytes": ["the Stage 2A bundle is byte-identical to the accepted PoC Python","poc-__init__.py"],
+  "bundler ships unreviewed file types": ["fail closed: unreviewed file types, forbidden or nested names, incomplete package, version skew","reject-data file inside the package"],
+  "bundler copies private evidence": ["private files, evidence and settings in the source repository are never bundled","private"],
+  "bundler skips the completeness check": ["fail closed: unreviewed file types, forbidden or nested names, incomplete package, version skew","reject-package without cli.py"],
+  "bundler ignores Core/pyproject version skew": ["fail closed: unreviewed file types, forbidden or nested names, incomplete package, version skew","reject-core VERSION differs from pyproject"],
+  "verify-bundle ignores files outside the manifest": ["missing, modified and extra bundled files are detected","extra"],
+  "verify-bundle ignores forbidden paths": ["missing, modified and extra bundled files are detected","forbidden"],
+  "verify-bundle ignores CR in launcher files": ["launcher files in a bundle are LF even if the template checkout used CRLF","crlf"],
+  "verify-bundle provenance always passes": ["a self-consistent forgery passes local integrity but fails provenance (an unsigned manifest proves no authenticity)","provenance"],
+  "source omits package metadata": ["trusted revision required and no local downgrade","source-package.json"],
+  "archive accepts hardlink": ["archive rejects ambiguous names and unsupported structure before use","type-1"],
+  "child loses custom exit": ["direct child completion preserves normal and interrupted exit codes","child-code"],
+  "parent drops cancellation": ["direct child completion preserves normal and interrupted exit codes","forward-SIGTERM"],
+  "explicit relative executable": ["explicit interpreter and PATH trust boundaries","explicit-path"]
 };
 const baselines = new Set();
 function detect(name, suite, env) {
-  const target = targets[name];
+  const [target, id] = targets[name];
   if (!target) throw new Error('Unmapped mutation: ' + name);
-  if (!baselines.has(target)) {
-    if (check(suite, target, process.env, true) !== 'PASS') throw new Error('Baseline: ' + target);
-    baselines.add(target);
+  if (!baselines.has(id)) {
+    if (check(suite, target, process.env, true, id) !== 'PASS') throw new Error('Baseline: ' + target);
+    baselines.add(id);
   }
-  const detected = check(suite, target, env, false) === 'DETECTED';
-  results.push({name, detected, by: [target]});
+  const detected = check(suite, target, env, false, id) === 'DETECTED';
+  results.push({name, detected, by: [id, target]});
   console.log(detected ? 'confirmed' : 'ERROR', name);
 }
 const before = hashLive();
@@ -126,7 +137,7 @@ for (const [name, mutate] of TOOL_CONTROLS) {
   try {
     for (const f of ['bin', 'lib', 'scripts', 'package.json', 'python/dune_entry.py']) fs.cpSync(path.join(LAB, f), path.join(dir, f), { recursive: true, filter: (x) => !x.includes('__pycache__') });
     mutate(dir);
-    detect(name, 'bundle', { ...process.env, DUNE_TOOLS_ROOT: path.join(dir, 'scripts') });
+    detect(name, /^(source omits|archive accepts)/.test(name) ? 'remediation' : 'bundle', { ...process.env, DUNE_TOOLS_ROOT: path.join(dir, 'scripts') });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 const live = hashLive() === before;

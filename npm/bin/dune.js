@@ -4,7 +4,7 @@
 // arguments, stdio and the exit code. It holds no Dune logic and writes nothing.
 const path = require('node:path');
 const os = require('node:os');
-const { spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const { discover } = require('../lib/discover');
 
 const found = discover();
@@ -14,10 +14,23 @@ if (found.error) {
 }
 const entry = path.join(__dirname, '..', 'python', 'dune_entry.py');
 const { command, args } = found.python;
-const result = spawnSync(command, [...args, '-X', 'utf8', '-B', entry, ...process.argv.slice(2)], { stdio: 'inherit' });
-if (result.error) {
-  process.stderr.write(`dune: could not start ${command}: ${result.error.message}\n`);
-  process.exit(127);
+const result = spawn(command, [...args, '-X', 'utf8', '-B', entry, ...process.argv.slice(2)], { stdio: 'inherit' });
+// Only the direct child is managed. Windows Ctrl+C goes to the shared console.
+let interrupted;
+const signals = process.platform === 'win32' ? ['SIGINT'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+function cancel(signal) {
+  interrupted ||= signal;
+  if (process.platform !== 'win32') result.kill(signal);
 }
-if (result.signal) process.exit(128 + (os.constants.signals[result.signal] || 1));
-process.exit(result.status);
+for (const signal of signals) process.on(signal, cancel);
+result.once('error', error => {
+  process.stderr.write('dune: Python process error: ' + error.message + '\n');
+  process.exitCode = 127;
+});
+result.once('close', (status, signal) => {
+  for (const name of signals) process.off(name, cancel);
+  if (process.exitCode === 127) return;
+  const reason = interrupted || signal;
+  if (reason) process.exit(128 + (os.constants.signals[reason] || 1));
+  process.exit(status);
+});

@@ -1,15 +1,16 @@
-# Stage 4 integration checkpoint
+# Stage 4 delta review checkpoint
 
-- Recovery source GammaHH/Dune-NPM-Lab 77423bc2c118109287d1d86a8f9f8e163303895d.
-  Original import e472f432ea6e86213c2fdbfd24dfd52ef82d413b on Stage 5 main
-  1533db21281fa97ee6bdf9cf4f64d515dfad7d55. No Core or approval contract changes.
-- Draft [PR 22](https://github.com/GammaHH/Dune-Agent-Hooks/pull/22) on codex/stage4-npm-integration.
-  Windows official regression passed 375 tests and 136 controls on the unchanged Python tree.
-  Initial environment failure and rerun logs are retained under the integration worktree's .local directory.
-- Candidate 69573ed reproduced the accepted source and candidate tarballs independently.
-  Windows passed 49 npm tests with 8 platform/interpreter exclusions and detected 31 controls.
-  Hosted Windows failed to open a Unicode archive path. The next check covers stdin extraction.
-  Preserve the original failure [run](https://github.com/GammaHH/Dune-Agent-Hooks/actions/runs/50456204899).
-- Resume from the current PR head and verify its exact CI and package identities.
-  The owner must still perform [interactive Windows checks](../npm/acceptance/manual-windows.md).
-  Keep the PR in draft. No release, live deployment or merge authorized.
+Draft PR #22 on codex/stage4-npm-integration. Base 1533db21281fa97ee6bdf9cf4f64d515dfad7d55.
+Recovery 77423bc2c118109287d1d86a8f9f8e163303895d, additive import e472f432ea6e86213c2fdbfd24dfd52ef82d413b.
+Reviewed head 7633873aad5adc6091a4520bc0d63801c7c97b73. Core and approval contracts stay unchanged.
+
+The delta includes strict source and archive checks, direct-child cancellation, interpreter selection
+and per-assertion mutation evidence. See [contracts](npm.md). Preserve the old positive and negative
+fixtures and PR22-acceptance-7633873-20261219172558766. Check 3 on the old tarball was independently
+repeated in a fresh isolated fixture with immediate false diagnosis. No repeat of old checks 4–7.
+
+Use the PR's current head, CI logs and identity.json for final SHA and digest. Require two clean builds,
+all matrix jobs and finding-specific controls. For the new identity repeat Windows setup, piped rejection,
+interactive rejection/cancellation and immediate diagnoses. Reserve positive typed confirmation and
+subsequent diagnosis for HH in a separate fixture. Preserve all receipts. No merge or publication.
+Await CTO decision on automatic project-local PATH exclusion and dot's independent delta review.

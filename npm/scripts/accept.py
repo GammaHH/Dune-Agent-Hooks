@@ -80,7 +80,7 @@ def main():
         pkg = out / (label + '-pkg')
         run('node', 'npm/scripts/bundle.js', '--source', checkout, '--rev', rev, '--out', pkg, cwd=checkout)
         tgz, = pkg.with_name(pkg.name + '-tarball').glob('*.tgz')
-        run('node', 'npm/scripts/verify-bundle.js', tgz, '--source', checkout, cwd=checkout)
+        run('node', 'npm/scripts/verify-bundle.js', tgz, '--source', checkout, '--rev', rev, '--template-rev', head, cwd=checkout)
         result = audit(tgz, rev, head)
         result['node'] = node
         result['npm'] = json.loads((tgz.parent / 'bundle-report.json').read_bytes())['npm']
@@ -94,7 +94,7 @@ def main():
     if '--accepted' in sys.argv:
         run('node', '--test', 'npm/test/candidate.test.js', env=env)
         return
-    tests = ['bundle', 'candidate', 'interactive', 'launcher', 'lifecycle', 'package', 'shim', 'detection']
+    tests = ['bundle', 'candidate', 'interactive', 'launcher', 'lifecycle', 'package', 'shim', 'detection', 'remediation']
     run('node', '--test', '--test-concurrency=1', *['npm/test/' + f + '.test.js' for f in tests], env=env)
     run('node', 'npm/scripts/negative-controls.js', env=env)
 

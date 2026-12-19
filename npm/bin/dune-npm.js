@@ -20,7 +20,7 @@ if (cmd === 'info') {
   process.exit(found.error ? 1 : 0);
 } else if (cmd === 'verify') {
   const problems = verify(root);
-  console.log(JSON.stringify({ ok: !problems.length, files: Object.keys(manifest.files).length, problems }, null, 2));
+  console.log(JSON.stringify({ ok: !problems.length, status: problems.length ? 'REJECTED' : 'LOCAL_INTEGRITY', files: Object.keys(manifest.files).length, problems }, null, 2));
   process.exit(problems.length ? 1 : 0);
 } else {
   process.stderr.write('usage: dune-npm [info|verify]\n');

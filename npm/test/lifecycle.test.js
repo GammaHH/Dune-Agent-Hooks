@@ -77,8 +77,11 @@ test('Core deployment and project approval are explicit, separate steps', () => 
   let r = dune(['install', '--agent', 'claude', '--global']);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(releases().length, 1);
+  const deployed = path.join(sb.dune, 'releases', releases()[0], 'core.py');
+  const original = h.sha256(deployed);
   r = dune(['init', '--write'], { input: '' });
   assert.equal(r.status, 0, r.stderr);
+  require('./contract')('deployed', () => assert.equal(h.sha256(deployed), original));
   // Non-interactive approval is refused through the shim too.
   r = dune(['approve', '--agent', 'claude'], { input: 'approve\n' });
   assert.notEqual(r.status, 0);

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const h = require('./helpers');
+const contract = require('./contract');
 const { verify } = require(path.join(h.PKG, 'lib', 'manifest'));
 
 const OFFICIAL = [process.env.DUNE_SOURCE, 'D:\\Dune-Agent-Hooks', '/mnt/d/Dune-Agent-Hooks'].filter(Boolean).find((p) => fs.existsSync(path.join(p, '.git')));
@@ -17,15 +18,15 @@ const pkg = JSON.parse(fs.readFileSync(path.join(h.PKG, 'package.json'), 'utf8')
 test('tarball contains exactly the allowed files and nothing else', () => {
   const files = packed.files.map((f) => f.path).sort();
   const expected = ['MANIFEST.json', 'README.md', 'package.json', ...Object.keys(manifest.files)].sort();
-  assert.deepEqual(files, expected);
+  contract('inventory', () => assert.deepEqual(files, expected));
   assert.ok(!files.some((f) => /^(ref|tmp|out|test|docs|scripts|\.git)\//.test(f) || f.endsWith('.pyc')));
 });
 
 test('no lifecycle scripts and no dependencies of any kind', () => {
   const lifecycle = ['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare',
     'preuninstall', 'uninstall', 'postuninstall', 'prepack', 'postpack'];
-  for (const name of lifecycle) assert.equal(pkg.scripts && pkg.scripts[name], undefined, name);
-  for (const key of ['dependencies', 'optionalDependencies', 'peerDependencies', 'bundleDependencies', 'devDependencies']) assert.equal(pkg[key], undefined, key);
+  for (const name of lifecycle) contract('script-' + name, () => assert.equal(pkg.scripts && pkg.scripts[name], undefined, name));
+  for (const key of ['dependencies', 'optionalDependencies', 'peerDependencies', 'bundleDependencies', 'devDependencies']) contract('dep-' + key, () => assert.equal(pkg[key], undefined, key));
   assert.equal(pkg.gypfile, undefined);
   assert.deepEqual(Object.keys(pkg.bin).sort(), ['dune', 'dune-npm']);
 });
@@ -38,7 +39,7 @@ test('bundled Python is byte-identical to the recorded baseline (git blobs, else
     // A Windows checkout may rewrite line endings (autocrlf), so prefer the committed blob over a working file.
     const blob = OFFICIAL && require('node:child_process').spawnSync('git', ['-C', OFFICIAL, 'cat-file', 'blob', `${manifest.baseline}:src/dune_hooks/${f}`]);
     const expected = blob && blob.status === 0 ? crypto.createHash('sha256').update(blob.stdout).digest('hex') : h.sha256(path.join(ref, f));
-    assert.equal(h.sha256(path.join(h.PKG, 'python', 'dune_hooks', f)), expected, f);
+    contract('hash-' + f, () => assert.equal(h.sha256(path.join(h.PKG, 'python', 'dune_hooks', f)), expected, f));
   }
   assert.match(manifest.baseline, /^[0-9a-f]{40}$/);
 });
@@ -72,7 +73,7 @@ test('installed package verifies, and tampering is detected by dune-npm verify',
   assert.equal(JSON.parse(ok.stdout).ok, true);
   fs.appendFileSync(path.join(root, 'python', 'dune_hooks', 'core.py'), '\n# tampered\n');
   const bad = h.shim(sb, 'dune-npm', ['verify']);
-  assert.equal(bad.status, 1);
+  contract('tamper', () => assert.equal(bad.status, 1));
   assert.match(JSON.parse(bad.stdout).problems[0], /changed: python\/dune_hooks\/core\.py/);
   fs.writeFileSync(path.join(root, 'python', 'extra.py'), '');
   assert.ok(JSON.parse(h.shim(sb, 'dune-npm', ['verify']).stdout).problems.includes('unexpected: python/extra.py'));
