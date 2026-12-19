@@ -2,6 +2,7 @@
 
 ## Unreleased - Stage 8B Type-1 duplication evaluator (evaluator only, PROVISIONAL)
 
+- Stage 8B independent review remediation (delta from `3a6a7c7`): physical line endings (LF, CRLF, CR, mixed) no longer change items, fingerprints or ranges; the 1 MiB limit applies to actual bytes for text and bytes alike; `duplication_findings` now returns `status`/`complete` plus Base and Current per-file statuses and an `incomplete` list, and an incomplete result is never `ok`; lexically malformed input (including stray characters that 3.12 tokenizes as ordinary tokens) is `parse-error` on 3.11 and 3.12; an f-string is one literal token on both versions; region aggregates are named `maxCurrent`/`minBase` with every member's own counts.
 - Add the deterministic Python Type-1 duplication evaluator to `core.py` (formatting-insensitive exact token fingerprints over logical-line windows, occurrence counting against the approved base, limits). Not wired to any rule, hook or approval proof; rule integration and other languages are conditional. See [duplication](docs/duplication.md).
 
 ## Unreleased - Stage 8A complexity evaluator (evaluator only, PROVISIONAL)

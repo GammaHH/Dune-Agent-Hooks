@@ -45,9 +45,9 @@ class Golden(unittest.TestCase):
                 self.assertEqual([shape(item) for item in result['items']], case['items'])
 
     def test_the_golden_file_covers_the_normalization_rules(self):
-        self.assertEqual(len(GOLDEN), 5)
+        self.assertEqual(len(GOLDEN), 16)
         text = ' '.join(case['source'] for case in GOLDEN)
-        for construct in ('#', '\n\n', '(\n', '0x10', '1_0', '; '):
+        for construct in ('#', '\n\n', '(\n', '0x10', '1_0', '; ', '"""', 'f"', "rf'", '\\\n', '{{', '{a:>{w}}'):
             self.assertIn(construct, text)
 
 
@@ -195,6 +195,294 @@ class Limits(unittest.TestCase):
             result = judge({'a.py': BLOCK, 'b.py': BLOCK}, {'a.py': BLOCK})
             self.assertEqual(result['status'], 'limit')
 
+
+# ----------------------------------------------------------------------------------------------------------------
+# Stage 8B independent review remediation (H-1, H-2, H-3, M-1, L-1) and independently designed fingerprint vectors.
+# ----------------------------------------------------------------------------------------------------------------
+import hashlib
+
+CAP = core.DUPLICATION_LIMITS['bytes']
+ENDINGS = {'LF': '\n', 'CRLF': '\r\n', 'CR': '\r'}
+
+
+def with_ending(source, ending):
+    return source.replace('\n', ENDINGS[ending])
+
+
+def sized(size):
+    """A valid source of exactly `size` UTF-8 bytes whose filler comment holds multi-byte characters."""
+    tail = 'x = 1\n'
+    filler = size - len(tail)
+    multi = (filler - 3) // 2
+    comment = '# ' + '\u00e9' * multi + 'a' * (filler - 3 - 2 * multi) + '\n'
+    text = comment + tail
+    assert len(text.encode('utf-8')) == size and len(text) < size, (len(text.encode('utf-8')), size)
+    return text
+
+
+def first_status(files, window=1, tokens=1):
+    return core.duplication_index(files, window, tokens)['files']
+
+
+class LineEndings(unittest.TestCase):
+    """H-1: the kind of physical line ending never changes items, fingerprints or line ranges."""
+
+    def test_every_golden_case_is_identical_under_lf_crlf_and_cr(self):
+        for case in GOLDEN:
+            for ending in ENDINGS:
+                with self.subTest(case=case['name'], ending=ending):
+                    result = core.duplication_items(with_ending(case['source'], ending))
+                    self.assertEqual(result['status'], 'ok')
+                    self.assertEqual([shape(item) for item in result['items']], case['items'])
+
+    def test_fingerprints_and_physical_ranges_agree_for_every_window_size(self):
+        source = 'a = 1\nb = """x\ny"""\nc = f(a,\n      b)\n'
+        for window, tokens in ((1, 1), (2, 3), (3, 1)):
+            reference = core.duplication_index({'f.py': source}, window, tokens)['groups']
+            self.assertTrue(reference)
+            for ending in ('CRLF', 'CR'):
+                with self.subTest(window=window, ending=ending):
+                    got = core.duplication_index({'f.py': with_ending(source, ending)}, window, tokens)['groups']
+                    self.assertEqual(got, reference)
+        ranges = sorted(place[1:3] for places in core.duplication_index({'f.py': with_ending(source, 'CR')}, 1, 1)['groups'].values() for place in places)
+        self.assertEqual(ranges, [(1, 1), (2, 3), (4, 5)])
+
+    def test_mixed_endings_in_one_file_equal_the_uniform_file(self):
+        mixed = 'a = 1\r\nb = 2\nc = """x\ry"""\r\nd = 4\n'
+        uniform = 'a = 1\nb = 2\nc = """x\ny"""\nd = 4\n'
+        self.assertEqual(core.duplication_items(mixed)['items'], core.duplication_items(uniform)['items'])
+
+    def test_literal_spelling_quotes_and_escapes_are_still_distinct(self):
+        base = fingerprints('x = "a\\nb"\n', 1, 1)
+        for name, source in {'single quotes': "x = 'a\\nb'\n", 'real newline': 'x = """a\nb"""\n', 'other escape': 'x = "a\\tb"\n',
+                             'escape text of CR': 'x = "a\\rb"\n', 'raw prefix': 'x = r"a\\nb"\n'}.items():
+            with self.subTest(source=name):
+                self.assertNotEqual(fingerprints(source, 1, 1), base)
+        self.assertNotEqual(fingerprints('x = "a\\r\\nb"\n', 1, 1), fingerprints('x = """a\nb"""\n', 1, 1))
+
+    def test_a_byte_order_mark_and_an_encoding_cookie_do_not_change_the_items(self):
+        plain = 'name = "caf\u00e9"\n'
+        self.assertEqual(core.duplication_items(b'\xef\xbb\xbf' + plain.encode('utf-8'))['items'], core.duplication_items(plain)['items'])
+        latin = b'# -*- coding: latin-1 -*-\nname = "caf\xe9"\n'
+        self.assertEqual(core.duplication_items(latin)['items'][0]['tokens'], ('name', '=', '"caf\u00e9"'))
+
+
+class Completeness(unittest.TestCase):
+    """H-2: one byte count decides the size limit, and every outcome states what was and was not evaluated."""
+
+    def test_the_limit_applies_to_the_actual_bytes_of_text_and_bytes_alike(self):
+        for size, expected in ((CAP - 1, 'ok'), (CAP, 'ok'), (CAP + 1, 'limit'), (CAP + 2, 'limit')):
+            text = sized(size)
+            with self.subTest(size=size - CAP):
+                self.assertEqual(first_status({'f.py': text}), {'f.py': expected})
+                self.assertEqual(first_status({'f.py': text.encode('utf-8')}), {'f.py': expected})
+        self.assertLessEqual(len(sized(CAP + 2)), CAP, 'the text has fewer characters than the limit but more bytes')
+
+    def test_an_oversized_file_on_either_side_is_visible_and_never_a_pass(self):
+        big, small = sized(CAP + 1), 'x = 1\n'
+        on_base = {'side': 'base', 'file': 'b.py', 'status': 'limit'}
+        on_current = {'side': 'current', 'file': 'c.py', 'status': 'limit'}
+        for side, current, base, expected in (('base', {'c.py': small}, {'b.py': big}, [on_base]),
+                                              ('current', {'c.py': big}, {'b.py': small}, [on_current]),
+                                              ('both', {'c.py': big}, {'b.py': big}, [on_current, on_base])):
+            with self.subTest(side=side):
+                result = judge(base, current)
+                self.assertEqual((result['status'], result['complete'], result['findings']), ('incomplete', False, []))
+                self.assertEqual(result['incomplete'], expected)
+                self.assertEqual((result['files'], result['baseFiles']),
+                                 ({'c.py': 'limit' if side != 'base' else 'ok'}, {'b.py': 'limit' if side != 'current' else 'ok'}))
+
+    def test_both_sides_keep_their_own_statuses(self):
+        result = judge({'a.py': BLOCK, 'oversize.py': sized(CAP + 1), 'bad.py': 'x = (\n'}, {'a.py': BLOCK, 'b.py': BLOCK, 'worse.py': "x = 'open\n"})
+        self.assertEqual(result['files'], {'a.py': 'ok', 'b.py': 'ok', 'worse.py': 'parse-error'})
+        self.assertEqual(result['baseFiles'], {'a.py': 'ok', 'bad.py': 'parse-error', 'oversize.py': 'limit'})
+        self.assertEqual([(i['side'], i['file'], i['status']) for i in result['incomplete']],
+                         [('current', 'worse.py', 'parse-error'), ('base', 'bad.py', 'parse-error'), ('base', 'oversize.py', 'limit')])
+        self.assertEqual((result['status'], result['complete']), ('incomplete', False))
+        self.assertEqual(places(result), [('b.py', 1, 5, 2, 1)], 'evaluated files still produce their findings')
+
+    def test_ok_means_complete_and_nothing_else_does(self):
+        clean = judge({'a.py': BLOCK}, {'a.py': BLOCK, 'b.py': BLOCK})
+        self.assertEqual((clean['status'], clean['complete'], clean['incomplete']), ('ok', True, []))
+        for current, base in (({'a.py': 'x = (\n'}, {}), ({}, {'a.py': 'x = (\n'}), ({'a.py': sized(CAP + 1)}, {})):
+            result = judge(base, current)
+            self.assertFalse(result['complete'])
+            self.assertNotEqual(result['status'], 'ok')
+        with mock.patch.dict(core.DUPLICATION_LIMITS, {'files': 1}):
+            result = judge({}, {'a.py': BLOCK, 'b.py': BLOCK})
+            self.assertEqual((result['status'], result['complete'], result['findings'], result['regions']), ('limit', False, [], []))
+
+    def test_text_that_is_not_encodable_is_a_parse_error_not_a_crash(self):
+        self.assertEqual(first_status({'f.py': 'x = "\ud800"\n'}), {'f.py': 'parse-error'})
+        self.assertEqual(core.duplication_items('x = "\ud800"\n')['status'], 'parse-error')
+
+    def test_a_change_that_only_differs_in_text_or_bytes_is_not_a_change(self):
+        both = {'a.py': BLOCK, 'b.py': BLOCK}
+        self.assertEqual(judge({k: v.encode() for k, v in both.items()}, both)['findings'], [])
+
+
+class LexicalErrors(unittest.TestCase):
+    """H-3: malformed lexical input is never clean on any supported Python; grammar validity is not claimed."""
+
+    MALFORMED = {
+        'unterminated single-quote string': "x = 'unterminated\n",
+        'unterminated double-quote string': 'x = "unterminated\n',
+        'unterminated triple-quote string': 'x = """open\n',
+        'unterminated bracket': 'x = (1,\n',
+        'dangling continuation': 'x = 1 \\\n',
+        'inconsistent dedent': 'if x:\n    a\n  b\n',
+        'stray dollar sign': 'x = $\n',
+        'stray question mark': 'x = 1 ? 2\n',
+        'character that is not an operator or letter': 'x = 1 \u00a3 2\n',
+        'NUL byte': 'x = "a\0b"\n',
+        'invalid UTF-8': b'x = "\xff"\n',
+        'unknown encoding cookie': b'# coding: no-such-encoding\nx = 1\n',
+    }
+    GRAMMAR_ONLY = {'missing right-hand side': 'x =\n', 'else without if': 'else:\n    pass\n', 'return outside a function': 'return 1\n'}
+
+    def test_every_malformed_source_is_a_parse_error_with_no_items(self):
+        for name, source in self.MALFORMED.items():
+            with self.subTest(source=name):
+                result = core.duplication_items(source)
+                self.assertEqual((result['status'], result['items']), ('parse-error', []))
+                self.assertTrue(result['message'])
+                self.assertEqual(first_status({'f.py': source}), {'f.py': 'parse-error'})
+
+    def test_a_malformed_base_gives_no_tolerance_and_a_malformed_current_stays_visibly_incomplete(self):
+        for name, source in self.MALFORMED.items():
+            if isinstance(source, bytes):
+                continue
+            with self.subTest(source=name):
+                as_base = judge({'a.py': BLOCK + source}, {'a.py': BLOCK, 'b.py': BLOCK})
+                self.assertEqual(places(as_base), [('a.py', 1, 5, 2, 0), ('b.py', 1, 5, 2, 0)])
+                self.assertEqual(as_base['baseFiles'], {'a.py': 'parse-error'})
+                self.assertEqual((as_base['status'], as_base['complete']), ('incomplete', False))
+                as_current = judge({'a.py': BLOCK}, {'a.py': BLOCK, 'b.py': BLOCK, 'bad.py': source})
+                self.assertEqual(as_current['files']['bad.py'], 'parse-error')
+                self.assertEqual((as_current['status'], as_current['complete']), ('incomplete', False))
+
+    def test_the_contract_is_lexical_not_grammatical(self):
+        for name, source in self.GRAMMAR_ONLY.items():
+            with self.subTest(source=name):
+                self.assertEqual(core.duplication_items(source)['status'], 'ok')
+        with self.assertRaises(SyntaxError):
+            compile(self.GRAMMAR_ONLY['missing right-hand side'], 'f.py', 'exec')
+
+    def test_valid_source_next_to_the_malformed_cases_stays_clean(self):
+        for source in ("x = 'closed'\n", 'x = f"{a}"\n', 'x = 1 \\\n    + 2\n', 'if x:\n    a\nelse:\n    b\n', 'x = "\\0"\n', '\ufeffx = 1\n'):
+            with self.subTest(source=source):
+                self.assertEqual(core.duplication_items(source)['status'], 'ok')
+
+
+class FormattedStrings(unittest.TestCase):
+    """M-1: a formatted string is one literal token with its source text, identically on Python 3.11 and 3.12."""
+
+    def test_the_fingerprint_of_a_formatted_assignment_is_a_hand_written_vector(self):
+        canonical = '[["x","=","f\\"{n+1}\\""]]'
+        self.assertEqual(fingerprints('x = f"{n+1}"\n', 1, 1), [hashlib.sha256(canonical.encode('utf-8')).hexdigest()])
+        self.assertEqual(fingerprints('x=f"{n+1}"\n', 1, 1), fingerprints('x = f"{n+1}"\n', 1, 1))
+
+    def test_expression_spacing_is_a_literal_distinction_on_every_version(self):
+        self.assertNotEqual(fingerprints('x=f"{n+1}"\n', 1, 1), fingerprints('x=f"{n + 1}"\n', 1, 1))
+        self.assertNotEqual(fingerprints('x = f"{a}"\n', 1, 1), fingerprints("x = f'{a}'\n", 1, 1))
+        self.assertNotEqual(fingerprints('x = f"{a}"\n', 1, 1), fingerprints('x = f"{b}"\n', 1, 1))
+        self.assertNotEqual(fingerprints('x = f"{a}"\n', 1, 1), fingerprints('x = F"{a}"\n', 1, 1))
+        self.assertNotEqual(fingerprints('x = f"{a}"\n', 1, 1), fingerprints('x = "{a}"\n', 1, 1))
+
+    def test_an_assignment_of_a_formatted_string_has_three_tokens_whatever_the_version(self):
+        for source in ('x = f"{n+1}"\n', 'x = f"{n + 1}"\n', 'x = f"{a:>{w}}"\n', 'x = f"""a\n{n}\n"""\n'):
+            with self.subTest(source=source):
+                self.assertEqual(len(core.duplication_index({'f.py': source}, 1, 3)['groups']), 1)
+                self.assertEqual(core.duplication_index({'f.py': source}, 1, 4)['groups'], {})
+
+    def test_formatted_strings_inside_other_syntax_keep_their_place_and_count(self):
+        source = "print(f\"{a}\" \"b\", f'{c}')\n"
+        self.assertEqual(len(core.duplication_index({'f.py': source}, 1, 7)['groups']), 1)
+        self.assertEqual(core.duplication_index({'f.py': source}, 1, 8)['groups'], {})
+
+    def test_a_formatted_string_is_never_silently_excluded(self):
+        with_literal, without = 'x = f"{a}"\ny = 1\n', 'x = f"{a}"\ny = 2\n'
+        self.assertNotEqual(fingerprints(with_literal, 2, 1), fingerprints(without, 2, 1))
+        self.assertEqual(core.duplication_items('x = f"{a}"\n')['items'][0]['tokens'][2], 'f"{a}"')
+
+    def test_the_same_formatted_block_in_two_files_is_a_duplicate(self):
+        block = 'name = f"{first} {last}"\nprint(f"{name:>10}")\n'
+        result = judge({'a.py': block}, {'a.py': block, 'b.py': block}, window=2, tokens=1)
+        self.assertEqual(places(result), [('b.py', 1, 2, 2, 1)])
+
+
+class HandWrittenFingerprints(unittest.TestCase):
+    """E2: the fingerprint is the SHA-256 of a canonical JSON text written out by hand here, not computed by the code."""
+
+    def single(self, source, window=1, tokens=1):
+        groups = core.duplication_index({'f.py': source}, window, tokens)['groups']
+        self.assertEqual(len(groups), 1)
+        return next(iter(groups))
+
+    def digest(self, canonical):
+        return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+
+    def test_canonical_json_has_no_spaces(self):
+        self.assertEqual(self.single('x = 1\n'), self.digest('[["x","=","1"]]'))
+        self.assertEqual(self.single('x = 1\ny = 2\n', 2), self.digest('[["x","=","1"],["y","=","2"]]'))
+
+    def test_non_ascii_text_is_kept_and_not_escaped(self):
+        self.assertEqual(self.single('s = "\u00e9"\n'), self.digest('[["s","=","\\"\u00e9\\""]]'))
+        self.assertNotEqual(self.single('s = "\u00e9"\n'), self.digest('[["s","=","\\"\\u00e9\\""]]'))
+
+    def test_quotes_and_backslashes_are_json_escaped(self):
+        self.assertEqual(self.single('s = "\\t"\n'), self.digest('[["s","=","\\"\\\\t\\""]]'))
+
+    def test_block_structure_is_part_of_the_vector(self):
+        self.assertEqual(self.single('if x:\n    pass\n', 2), self.digest('[["if","x",":"],["\\u0000INDENT"],["pass"]]'))
+        self.assertEqual(self.single('if x:\n    a\n    b\nc\n', 4),
+                         self.digest('[["if","x",":"],["\\u0000INDENT"],["a"],["b"],["\\u0000DEDENT"],["c"]]'))
+
+    def test_markers_around_a_window_are_not_part_of_it(self):
+        groups = core.duplication_index({'f.py': 'if x:\n    a\nb\n'}, 1, 1)['groups']
+        self.assertIn(self.digest('[["a"]]'), groups)
+        self.assertIn(self.digest('[["b"]]'), groups)
+
+
+class OverlapsAndRegions(unittest.TestCase):
+    """L-1 and the window arithmetic: findings keep their own counts; a region only groups overlapping ranges."""
+
+    def test_adjacent_ranges_are_separate_regions(self):
+        two = 'x = 1\ny = 2\n'
+        result = judge({}, {'a.py': two, 'b.py': two}, window=1, tokens=1)
+        self.assertEqual([(r['file'], r['line'], r['end']) for r in result['regions']],
+                         [('a.py', 1, 1), ('a.py', 2, 2), ('b.py', 1, 1), ('b.py', 2, 2)])
+        self.assertEqual(len(result['findings']), 4)
+
+    def test_ranges_that_share_a_line_are_one_region(self):
+        three = 'a = 1\nb = 2\nc = 3\n'
+        result = judge({}, {'a.py': three, 'b.py': three}, window=2, tokens=1)
+        self.assertEqual([(r['file'], r['line'], r['end'], r['windows']) for r in result['regions']], [('a.py', 1, 3, 2), ('b.py', 1, 3, 2)])
+
+    def test_the_first_window_of_a_file_is_always_indexed(self):
+        groups = core.duplication_index({'f.py': 'a = 1\nb = 2\nc = 3\n'}, 2, 1)['groups']
+        self.assertEqual(sorted(place[1:3] for places_ in groups.values() for place in places_), [(1, 2), (2, 3)])
+        self.assertEqual(sum(len(p) for p in core.duplication_index({'f.py': 'a = 1\nb = 2\n'}, 2, 1)['groups'].values()), 1)
+
+    def test_structure_markers_are_never_counted_as_source_tokens(self):
+        source = 'if x:\n    a\n'
+        self.assertEqual(sum(len(p) for p in core.duplication_index({'f.py': source}, 2, 4)['groups'].values()), 1)
+        self.assertEqual(core.duplication_index({'f.py': source}, 2, 5)['groups'], {})
+
+    def test_a_region_names_its_aggregate_values_and_keeps_every_window_count(self):
+        base = {f'o{n}.py': 'a = 1\nb = 2\n' for n in (1, 2, 3)}
+        current = {**base, 'n.py': 'a = 1\nb = 2\nc = 3\n', 'p.py': 'b = 2\nc = 3\n'}
+        result = judge(base, current, window=2, tokens=1)
+        mine = [r for r in result['regions'] if r['file'] == 'n.py']
+        self.assertEqual(len(mine), 1)
+        region = mine[0]
+        self.assertEqual(sorted((m['current'], m['base']) for m in region['members']), [(2, 0), (4, 3)])
+        self.assertEqual((region['windows'], region['maxCurrent'], region['minBase']), (2, 4, 0))
+        self.assertNotIn((region['maxCurrent'], region['minBase']), [(m['current'], m['base']) for m in region['members']],
+                         'the aggregate pair is not any one fingerprint\'s counts')
+        self.assertFalse({'current', 'base'} & set(region))
+        self.assertEqual(sorted((h['file'], h['current'], h['base']) for h in result['findings'] if h['file'] == 'n.py'), [('n.py', 2, 0), ('n.py', 4, 3)])
+        self.assertEqual(len(result['findings']), 3)
 
 if __name__ == '__main__':
     unittest.main()

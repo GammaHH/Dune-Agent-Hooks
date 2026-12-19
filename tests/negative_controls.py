@@ -573,6 +573,59 @@ MUTATIONS += [
     ('duplication-region-merge', "if regions and regions[-1]['file'] == hit['file'] and hit['line'] <= regions[-1]['end']:", 'if False:',
      DP + 'NewDuplication.test_overlapping_windows_merge_into_one_region'),
 ]
+# Stage 8B independent review remediation. The first six were designed by the reviewer; the first three survived the
+# original suite on the reviewed head. Controls that only change behavior on one Python version are registered for that
+# version only: the tokenizers of 3.11 and 3.12 differ, which is what the cross-version tests exist for.
+MUTATIONS += [
+    ('duplication-canonical-json-whitespace', "separators=(',', ':'))", "separators=(', ', ': '))",
+     DP + 'HandWrittenFingerprints.test_canonical_json_has_no_spaces'),
+    ('duplication-canonical-json-escaping', "for item in block], ensure_ascii=False,", "for item in block], ensure_ascii=True,",
+     DP + 'HandWrittenFingerprints.test_non_ascii_text_is_kept_and_not_escaped'),
+    ('duplication-adjacency-not-overlap', "hit['line'] <= regions[-1]['end']:", "hit['line'] <= regions[-1]['end'] + 1:",
+     DP + 'OverlapsAndRegions.test_adjacent_ranges_are_separate_regions'),
+    ('duplication-overlap-end-exclusive', "hit['line'] <= regions[-1]['end']:", "hit['line'] < regions[-1]['end']:",
+     DP + 'OverlapsAndRegions.test_ranges_that_share_a_line_are_one_region'),
+    ('duplication-window-misses-first', 'for position in range(len(lines) - window + 1):', 'for position in range(1, len(lines) - window + 1):',
+     DP + 'OverlapsAndRegions.test_the_first_window_of_a_file_is_always_indexed'),
+    ('duplication-structure-counted-as-source-token', "if sum(len(item['tokens']) for item in real) < tokens:",
+     "if sum(len(item['tokens']) for item in block) < tokens:", DP + 'OverlapsAndRegions.test_structure_markers_are_never_counted_as_source_tokens'),
+    ('duplication-crlf-not-normalized', ".replace('\\r\\n', '\\n').replace('\\r', '\\n')", ".replace('\\r', '\\n')",
+     DP + 'LineEndings.test_every_golden_case_is_identical_under_lf_crlf_and_cr'),
+    ('duplication-cr-not-normalized', ".replace('\\r\\n', '\\n').replace('\\r', '\\n')", ".replace('\\r\\n', '\\n')",
+     DP + 'LineEndings.test_fingerprints_and_physical_ranges_agree_for_every_window_size'),
+    ('duplication-limit-counts-characters', "if len(data) > DUPLICATION_LIMITS['bytes']:", "if len(files[name]) > DUPLICATION_LIMITS['bytes']:",
+     DP + 'Completeness.test_the_limit_applies_to_the_actual_bytes_of_text_and_bytes_alike'),
+    ('duplication-base-statuses-lost', "'baseFiles': before['files']", "'baseFiles': {}",
+     DP + 'Completeness.test_both_sides_keep_their_own_statuses'),
+    ('duplication-incomplete-reported-ok', "'status': 'incomplete' if unevaluated else 'ok'", "'status': 'ok'",
+     DP + 'Completeness.test_ok_means_complete_and_nothing_else_does'),
+    ('duplication-complete-flag', "'complete': not unevaluated,", "'complete': True,",
+     DP + 'Completeness.test_both_sides_keep_their_own_statuses'),
+    ('duplication-unencodable-text', "        except UnicodeEncodeError:\n            return None", "        except UnicodeEncodeError:\n            return b'x = 1\\n'",
+     DP + 'Completeness.test_text_that_is_not_encodable_is_a_parse_error_not_a_crash'),
+    ('duplication-region-members', "region['members'].append(hit)", 'pass',
+     DP + 'OverlapsAndRegions.test_a_region_names_its_aggregate_values_and_keeps_every_window_count'),
+    ('duplication-region-aggregate-max', "region['maxCurrent'], region['minBase'] = max(region['maxCurrent'], hit['current']), min(region['minBase'], hit['base'])",
+     "region['maxCurrent'], region['minBase'] = hit['current'], hit['base']",
+     DP + 'OverlapsAndRegions.test_a_region_names_its_aggregate_values_and_keeps_every_window_count'),
+]
+if sys.version_info < (3, 12):
+    MUTATIONS += [
+        ('duplication-nul-byte', "if b'\\0' in data:\n        return {'status': 'parse-error'", "if False:\n        return {'status': 'parse-error'",
+         DP + 'LexicalErrors.test_every_malformed_source_is_a_parse_error_with_no_items'),
+        ('duplication-error-token', "    if token.type == tokenize.ERRORTOKEN:\n        return True\n", '',
+         DP + 'LexicalErrors.test_every_malformed_source_is_a_parse_error_with_no_items'),
+    ]
+else:
+    MUTATIONS += [
+        ('duplication-operator-and-name-check', "    return (token.type == tokenize.OP and (token.string not in tokenize.EXACT_TOKEN_TYPES or token.string == '!')\n"
+         "            or token.type == tokenize.NAME and not token.string.isidentifier())", '    return False',
+         DP + 'LexicalErrors.test_every_malformed_source_is_a_parse_error_with_no_items'),
+        ('duplication-fstring-reassembly', 'line.append(source_between(lines, opened, token.end))', 'pass',
+         DP + 'FormattedStrings.test_the_fingerprint_of_a_formatted_assignment_is_a_hand_written_vector'),
+        ('duplication-fstring-start', 'opened = token.start if depth == 0 else opened', 'opened = token.start',
+         DP + 'Golden.test_every_golden_case_matches_its_hand_derived_items'),
+    ]
 CX = 'test_complexity.'
 MUTATIONS += [
     ('complexity-bool-operands', 'return len(node.values) - 1', 'return 1', CX + 'Metrics.test_cyclomatic_counts_each_decision_and_nothing_else'),

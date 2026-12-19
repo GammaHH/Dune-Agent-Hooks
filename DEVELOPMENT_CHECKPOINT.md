@@ -1091,3 +1091,16 @@ Evaluator only: `duplication_items`, `duplication_parameters`, `duplication_inde
 `tests/golden/duplication.json` (5 cases); 15 controls `duplication-*` (all detected in an isolated run).
 CONDITIONAL: rule integration, adapter schema, approval contract, JavaScript and cross-language duplication.
 Full regression (`.local/regression-20261218T1924594699678Z`): **657 tests OK, 329/329 controls detected, sourceRestored=true, liveSettingsUnchanged=true**, Core SHA-256 `ce980586460cdb72a89a5975e02ba28310973ba5b0f0a6b392f443a9b7455cb2`. CI pending until the PR runs; not accepted.
+
+### Stage 8B independent review remediation (2026-12-19)
+
+Reviewed head `3a6a7c7` (REQUEST_CHANGES by dot, report `Dune-Stage-8B-Independent-Review-3a6a7c7.md`). Remediation on the
+same branch, no rebase. H-1 line endings, H-2 byte limit and result completeness (`status`/`complete`, `baseFiles`,
+`incomplete`), H-3 lexical errors (including 3.12 OP/NAME tokens for stray characters), M-1 f-string as one literal token,
+L-1 region aggregates (`maxCurrent`/`minBase`, `members`): IMPLEMENTED and VERIFIED on Python 3.12 locally.
+Before evidence: `.local/stage8b-remediation/` (probe log, new suite on the reviewed head: 63 failures + 14 errors,
+the three original survivors reproduced on the reviewed head). Python 3.11 locally: NOT RUN (not installed); verified
+by CI only. Full regression (`.local/regression-20261219T0341470382568Z`, Python 3.12.10, Windows): **688 tests OK,
+347/347 controls detected, sourceRestored=true, liveSettingsUnchanged=true**, Core SHA-256
+`971e847f2a82894517a40be67dca85c49fe63b90ac5325ec7e08fb4f7a660246`. CI and the new head SHA are recorded in PR #20.
+Awaiting Delta Review; not accepted.

@@ -1,5 +1,5 @@
 {
- "description": "Golden items for core.duplication_items. Sources are hand-written; expected items were derived by hand from the rules in docs/duplication.md, not copied from program output. Structure items are the strings INDENT and DEDENT.",
+ "description": "Golden items for core.duplication_items. Sources are hand-written; expected items were derived by hand from the rules in docs/duplication.md, not copied from program output. Structure items are the strings INDENT and DEDENT. Every case is also run with CRLF and CR line endings and must give the same items.",
  "cases": [
   {
    "name": "comments-blank-lines-and-dedent",
@@ -137,6 +137,235 @@
    "why": "Nothing to compare.",
    "source": "# only a comment\n\n",
    "items": []
+  },
+  {
+   "name": "triple-quoted-string-spans-physical-lines",
+   "why": "A literal newline inside a string is one newline whatever the file's line ending; the logical line spans both physical lines.",
+   "source": "x = \"\"\"a\nb\"\"\"\ny = 1\n",
+   "items": [
+    {
+     "tokens": [
+      "x",
+      "=",
+      "\"\"\"a\nb\"\"\""
+     ],
+     "start": 1,
+     "end": 2
+    },
+    {
+     "tokens": [
+      "y",
+      "=",
+      "1"
+     ],
+     "start": 3,
+     "end": 3
+    }
+   ]
+  },
+  {
+   "name": "backslash-escape-text-is-not-a-newline",
+   "why": "The two characters backslash and r in a string are kept as written; they are not a line ending.",
+   "source": "x = \"a\\r\\nb\"\n",
+   "items": [
+    {
+     "tokens": [
+      "x",
+      "=",
+      "\"a\\r\\nb\""
+     ],
+     "start": 1,
+     "end": 1
+    }
+   ]
+  },
+  {
+   "name": "backslash-continuation-is-one-logical-line",
+   "why": "A backslash continuation joins two physical lines into one logical line.",
+   "source": "x = 1 + \\\n    2\ny = 3\n",
+   "items": [
+    {
+     "tokens": [
+      "x",
+      "=",
+      "1",
+      "+",
+      "2"
+     ],
+     "start": 1,
+     "end": 2
+    },
+    {
+     "tokens": [
+      "y",
+      "=",
+      "3"
+     ],
+     "start": 3,
+     "end": 3
+    }
+   ]
+  },
+  {
+   "name": "fstring-is-one-literal-token",
+   "why": "A formatted string is one literal token holding its source text, on every Python version.",
+   "source": "x = f\"{n+1}\"\n",
+   "items": [
+    {
+     "tokens": [
+      "x",
+      "=",
+      "f\"{n+1}\""
+     ],
+     "start": 1,
+     "end": 1
+    }
+   ]
+  },
+  {
+   "name": "fstring-expression-spacing-is-kept",
+   "why": "Spacing inside a replacement field is part of the literal as written; it is a different token from the unspaced one.",
+   "source": "x = f\"{n + 1}\"\n",
+   "items": [
+    {
+     "tokens": [
+      "x",
+      "=",
+      "f\"{n + 1}\""
+     ],
+     "start": 1,
+     "end": 1
+    }
+   ]
+  },
+  {
+   "name": "fstring-nesting-format-spec-and-prefixes",
+   "why": "A nested replacement field in a format spec, a conversion and a raw prefix stay inside their literal.",
+   "source": "y = f\"{a:>{w}}\" + rf'{b!r}'\n",
+   "items": [
+    {
+     "tokens": [
+      "y",
+      "=",
+      "f\"{a:>{w}}\"",
+      "+",
+      "rf'{b!r}'"
+     ],
+     "start": 1,
+     "end": 1
+    }
+   ]
+  },
+  {
+   "name": "fstring-triple-quoted-spans-lines",
+   "why": "A triple-quoted formatted string with a field on its own line is one token and one range of physical lines.",
+   "source": "z = f\"\"\"a\n{n}\n\"\"\"\nw = 2\n",
+   "items": [
+    {
+     "tokens": [
+      "z",
+      "=",
+      "f\"\"\"a\n{n}\n\"\"\""
+     ],
+     "start": 1,
+     "end": 3
+    },
+    {
+     "tokens": [
+      "w",
+      "=",
+      "2"
+     ],
+     "start": 4,
+     "end": 4
+    }
+   ]
+  },
+  {
+   "name": "fstring-non-ascii-and-escaped-braces",
+   "why": "Non-ASCII text and doubled braces are kept exactly.",
+   "source": "s = f\"é{{{n}}}\"\nt = 1\n",
+   "items": [
+    {
+     "tokens": [
+      "s",
+      "=",
+      "f\"é{{{n}}}\""
+     ],
+     "start": 1,
+     "end": 1
+    },
+    {
+     "tokens": [
+      "t",
+      "=",
+      "1"
+     ],
+     "start": 2,
+     "end": 2
+    }
+   ]
+  },
+  {
+   "name": "fstring-in-call-with-implicit-concatenation",
+   "why": "Adjacent string literals stay separate tokens; a formatted one is still one token.",
+   "source": "print(f\"{a}\" \"b\", f'{c}')\n",
+   "items": [
+    {
+     "tokens": [
+      "print",
+      "(",
+      "f\"{a}\"",
+      "\"b\"",
+      ",",
+      "f'{c}'",
+      ")"
+     ],
+     "start": 1,
+     "end": 1
+    }
+   ]
+  },
+  {
+   "name": "fstring-with-an-indexed-field",
+   "why": "Quotes of the other kind inside a field belong to the literal.",
+   "source": "v = f\"{d['k']}\"\n",
+   "items": [
+    {
+     "tokens": [
+      "v",
+      "=",
+      "f\"{d['k']}\""
+     ],
+     "start": 1,
+     "end": 1
+    }
+   ]
+  },
+  {
+   "name": "fstring-nested-in-a-field",
+   "why": "A formatted string inside a replacement field of another one (different quote kind, valid on 3.11 too) stays inside the outer literal.",
+   "source": "x = f\"{f'{a}'}\"\ny = 1\n",
+   "items": [
+    {
+     "tokens": [
+      "x",
+      "=",
+      "f\"{f'{a}'}\""
+     ],
+     "start": 1,
+     "end": 1
+    },
+    {
+     "tokens": [
+      "y",
+      "=",
+      "1"
+     ],
+     "start": 2,
+     "end": 2
+    }
+   ]
   }
  ]
 }
