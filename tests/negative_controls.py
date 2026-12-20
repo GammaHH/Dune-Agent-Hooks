@@ -578,6 +578,26 @@ MUTATIONS += [
     ('complexity-ratchet-opt-in', "if ratchet and base is not None and base['status'] == 'ok':", "if base is not None and base['status'] == 'ok':",
      CX + 'Ratchet.test_without_the_ratchet_every_function_over_the_limit_is_reported'),
 ]
+CC = 'test_complexity_closure.'
+MUTATIONS += [
+    ('complexity-limit-bytes-boundary', "if len(data) > COMPLEXITY_LIMITS['bytes']:", "if len(data) >= COMPLEXITY_LIMITS['bytes']:",
+     CC + 'RealLimits.test_a_source_of_exactly_the_byte_limit_is_measured_and_one_byte_more_is_a_limit'),
+    ('complexity-limit-bytes-characters', "if len(data) > COMPLEXITY_LIMITS['bytes']:",
+     "if len(data.decode('utf-8', 'replace') if isinstance(data, bytes) else data) > COMPLEXITY_LIMITS['bytes']:",
+     CC + 'RealLimits.test_the_byte_limit_counts_utf8_bytes_of_bytes_input_not_characters'),
+    ('complexity-limit-functions-boundary', "if len(records) >= COMPLEXITY_LIMITS['functions']:", "if len(records) > COMPLEXITY_LIMITS['functions']:",
+     CC + 'RealLimits.test_exactly_the_function_limit_is_measured_and_one_more_is_a_limit'),
+    ('complexity-findings-unordered', "return sorted(found, key=lambda hit: (hit['line'], COMPLEXITY_METRICS.index(hit['metric'])))", 'return found',
+     CC + 'Determinism.test_findings_are_ordered_by_line_then_metric_whatever_the_function_order'),
+    ('complexity-threshold-boolean', 'type(limit) is not int or limit < 1', 'not isinstance(limit, int) or limit < 1',
+     CC + 'Isolation.test_invalid_thresholds_are_refused_before_anything_is_compared'),
+    ('complexity-rule-registered', "RULES = {'exceptionHandlers': {'contract': 1, 'modes': MODES},",
+     "RULES = {'complexity': {'contract': 1, 'modes': MODES}, 'exceptionHandlers': {'contract': 1, 'modes': MODES},",
+     CC + 'EvaluatorOnly.test_it_is_not_in_the_rule_catalog_the_analyzers_or_the_adapter_validation'),
+    ('complexity-called-from-rule-validation', "    if BOUNDARIES in rules:\n        validate_boundaries(rules[BOUNDARIES])",
+     "    if BOUNDARIES in rules:\n        validate_boundaries(rules[BOUNDARIES])\n    function_metrics(b'')",
+     CC + 'EvaluatorOnly.test_no_hook_check_or_approval_path_calls_the_evaluator'),
+]
 RS = 'test_stage7_remediation.'
 MUTATIONS += [
     ('boundary-occurrence-count', "tolerated[(boundary, target)] -= 1", 'pass',
