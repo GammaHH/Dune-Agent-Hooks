@@ -1437,3 +1437,48 @@ covered by CI only):
 
 Residual risks: G1-G7 above are open decisions; FINDING-8A-1 is the only defect found and is fixed; deeper adversarial shapes beyond
 those probed may exist. CI for the pushed head is recorded in PR #19. The work stops here for the independent targeted review.
+
+## Stage 8A final integration closure (2026-12-20)
+
+Authority: "Dune V2 - Stage 8A Final Integration Closure" (Integration Only). CTO disposition: Duet independent review of PR #21
+APPROVE and of PR #19 (head e51e807ab240bf9c0455ce4bfb54e44280d8acc2) APPROVE, evaluator-only, no blocking findings; review ZIP
+SHA-256 84c870376b8646b737d19af34357ab0b93aa0b9ab0d76847adaa1abbb2647f8a (not available in this session; its findings are cited
+here only by the identifiers the CTO disposition names). PR #21 was verified MERGED (merge commit
+1862c91bc84c42d30c7e36353d6fdfaec7540f1b) before any step. No feature was added and the Complexity rule is not enabled.
+
+Integration. `git merge --no-ff origin/main` into claude/stage8a-complexity: merge commit
+5685a1402623d8aa6888f51e6ff44aa88194504f, tree 5bbe2b8f5d66f597531ad1d676c258082aa3ab61, parents e51e807 (the reviewed head) and
+1862c91 (main). No rebase, no force-push; the reviewed head is a parent.
+
+Reviewed source identity. `src/` of the merge commit is byte-identical to the reviewed head: core.py blob
+5f0cc46fca7ebe066ca98783bacc0453cdfe7d7d in both; `git diff e51e807 HEAD -- src` is empty. The Stage 8A tests
+(tests/test_complexity.py, tests/test_complexity_closure.py), tests/golden/complexity.json and docs/complexity.md are also
+byte-identical to the reviewed head. Main's Core (blob 8f113791...) lacks the evaluator; the merge adds nothing to Core beyond the reviewed
+evaluator, and Track C added only tests and documentation. Governance, the Approval Contract and Hook behavior are unchanged.
+
+Conflict resolution matrix (the three textual conflicts Duet predicted; both sides kept whole, nothing dropped):
+| File | Side from main (PR #21 Track C) | Side from PR #19 (Stage 8A) | Resolution |
+|---|---|---|---|
+| CHANGELOG.md | "Unreleased - Track C cross-rule invariant tests" section | "Unreleased - Stage 8A complexity evaluator" section | Track C section first, then Stage 8A |
+| DEVELOPMENT_CHECKPOINT.md | Track C final integration section | Stage 8A final integration section and the earlier Stage 8A section | main's sections first, then Stage 8A's |
+| tests/negative_controls.py | `IV` list: 8 invariant controls (`inv-*`, `cli-inv-*`) | `CX` list (16) and `CC` list (9) complexity controls | complexity lists, closing bracket, then the invariant list; 377 controls, 0 bad anchors |
+
+Targeted results (Windows 11, Python 3.12.10; no full local regression by instruction, the exact-head CI is the gate):
+- tests/test_complexity.py + tests/test_complexity_closure.py + tests/test_invariants.py: 60 tests OK (18 + 20 + 22).
+- Controls run in isolation (`.local/controls-merge-targeted-windows-py312.log`): 33/33 detected (25 complexity including the docs
+  control, 8 invariant). Anchor check: 377 controls, 0 bad anchors (369 on the reviewed head plus the 8 Track C controls).
+- Expected totals the full CI run must show: 774 permanent tests (752 + 22) and 377 Windows controls (Linux two fewer); the PR
+  comment records the CI run IDs and the observed counts.
+
+Non-blocking debt register (carried unchanged; nothing is fixed or extended in this closure):
+- TC-01 (Track C) and 8A-T1 (Stage 8A): non-blocking findings of the independent review; details are in Duet's review package.
+- G1-G9: integration conditions for any future Complexity Hook Rule. Known from this checkpoint (gaps recorded in "Stage 8A final
+  integration (2026-12-20)"): G1 rule/adapter/proposal schema; G2 approval contract number; G3 scope, snapshot, base and rename
+  handling; G4 failure mapping (`complexity_findings` yields nothing for an unmeasurable source, so the caller must read the status);
+  G5 byte limit exact for bytes, character count for `str`; G6 JavaScript-family; G7 no time budget. G8 and G9 were added by the
+  review and are not reproduced in this session.
+- Core bytes of this PR differ from main's, so an installed approval needs the normal re-approval after the merge.
+- Track C residual risks (INV-07, INV-09, INV-10 have no dedicated control) are unchanged.
+
+Status: READY_FOR_TARGETED_DELTA_REVIEW. PR #19 stays a Draft; nothing is merged, published or deployed; Stage 8B is not
+integrated; Stage 9 stays frozen.
