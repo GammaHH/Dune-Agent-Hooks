@@ -6,17 +6,24 @@
 - Stage 8B independent review remediation (delta from `3a6a7c7`): physical line endings (LF, CRLF, CR, mixed) no longer change items, fingerprints or ranges; the 1 MiB limit applies to actual bytes for text and bytes alike; `duplication_findings` now returns `status`/`complete` plus Base and Current per-file statuses and an `incomplete` list, and an incomplete result is never `ok`; lexically malformed input (including stray characters that 3.12 tokenizes as ordinary tokens) is `parse-error` on 3.11 and 3.12; an f-string is one literal token on both versions; region aggregates are named `maxCurrent`/`minBase` with every member's own counts.
 - Add the deterministic Python Type-1 duplication evaluator to `core.py` (formatting-insensitive exact token fingerprints over logical-line windows, occurrence counting against the approved base, limits). Not wired to any rule, hook or approval proof; rule integration and other languages are conditional. See [duplication](docs/duplication.md).
 
+## Unreleased - Track C cross-rule invariant tests (PROVISIONAL)
+
+- Add `tests/test_invariants.py` (22 tests) and eight mutation controls covering invariants INV-01..INV-10 with `comments` and `dependencyBoundaries` selected together; see [invariants](docs/invariants.md). No source change: no new defect was found.
+
 ## Unreleased - Stage 8A complexity evaluator (evaluator only, PROVISIONAL)
 
 - Add the deterministic Python complexity evaluator to `core.py` (cyclomatic, nesting, length, parameters, lexical function identity, explicit thresholds, opt-in base-relative ratchet, resource limits). It is not wired to any rule, hook or approval proof yet; rule integration and JavaScript are conditional. See [complexity](docs/complexity.md).
 
 ## Unreleased - Stage 7 dependency boundaries (stacked on Stage 6)
 
+- DAH-B-05: the file-name prefilter of the asset recheck is removed. Adding a forbidden asset or removing a non-source file re-judges every JavaScript-family importer in scope, so an escape sequence in a specifier or an alias that names the file itself can no longer hide a new forbidden edge (HEAD, Index and Working Tree each judged on their own; failures, limits and an exhausted budget still block). Provisional until the final integration with the accepted main.
+- Acceptance remediation wave 2 (Track B, provisional on Track A ec9ca6d merged as 010f760, analyzer contract 3): HEAD is re-judged as its own snapshot (an uncommitted deletion cannot hide an edge committed in HEAD), the recheck eligibility follows what the resolver can reach (assets by written name), an unchanged file with a NUL byte at the base is not blocked by an unrelated move while changed, unreadable and analyzer failures always are, and a Python absolute import of a project file outside the declared roots is unresolved instead of external. Residual risks of the static resolver are documented.
+
 - Add the `dependencyBoundaries` rule (contract 1): directional import boundaries between project areas with
   an explicit `allow` interface, rule-local scope, an approved `base` and baseline tolerance for edges that already
   existed, Python source `roots`, JavaScript `aliases`, and `onUnresolved` (`report` by default). Python imports use
   the standard library parser; JavaScript-family imports use the new `imports` capability of the opt-in `js-family`
-  analyzer (pack version 1.1.0, analyzer contract 2). Failure semantics match Stage 6: a selected, authorized analyzer
+  analyzer (pack version 1.1.0, analyzer contract 3 after the Track A merge). Failure semantics match Stage 6: a selected, authorized analyzer
   that cannot run blocks; an unauthorized one leaves files unchecked. See [boundaries](docs/boundaries.md).
 - Core bytes change again. Adapter schema 1, existing rule contracts and proposal schemas are unchanged; an older Core
   rejects an adapter that selects the new rule. Acceptance is conditional on Stage 6 (PR #16).
@@ -41,6 +48,13 @@
   each of the eight extensions has an explicit module format and `.mts`/`.cts` TypeScript rules; comment scans and
   syntax comparison share one input limit; requests are limited by serialized size; stdout and stderr are read with
   bounds; timeout and cancellation are defined for Windows and Linux.
+- Acceptance remediation wave 2, Track A (analyzer contract 3, protocol 1): the Node executable is found by a trusted
+  `PATH` walk that never searches the working directory, ignores empty and relative entries and refuses any executable
+  inside the project (links and junctions followed), `node.exe` only on Windows (DAH-A-01); `.cts` top-level
+  `await using` is `cannot parse` (DAH-A-02); the generated analyzer script is `analyzer.cjs`, independent of any
+  surrounding `package.json` `type` (DAH-A-03). The contract bump deliberately makes approvals recorded under contract 1
+  or 2 stale (re-approval needed); adapters without analyzers keep their exact proofs and nothing clears `approvals.json`.
+  Node trust remains an external deployment assumption; the bare-name Git lookup is recorded as separate technical debt.
 - Round 2 remediation (analyzer contract 2, protocol 1): files that need no analysis (rename exemption, unchanged,
   out of scope) are no longer sent to the analyzer, and an analyzer failure is never masked by a rename or the
   baseline; `dune approve` uses one validated approval snapshot and stores only the proof the human confirmed (a change

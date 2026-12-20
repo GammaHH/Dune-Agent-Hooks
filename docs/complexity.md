@@ -46,7 +46,8 @@ The ratchet never changes a measured value.
 ## Failure and limits
 
 An unparsable source returns status `parse-error`; a source over 1 MiB, with more than 5,000 functions, or too deep to
-parse returns `limit`. Both return no functions and are never a pass: an integration must report them as blocking
+parse or to measure (an `elif` chain of about a thousand branches exceeds the recursion limit of the nesting walk)
+returns `limit`. Both return no functions and are never a pass: an integration must report them as blocking
 findings for a governed file, as the other rules do.
 
 ## Not claimed

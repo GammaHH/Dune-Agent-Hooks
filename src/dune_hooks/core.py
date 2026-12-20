@@ -36,7 +36,7 @@ UNCHECKED = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx', '.ps1
              '.cpp', '.hpp', '.cs', '.rs', '.rb', '.sh', '.kt', '.swift', '.php', '.lua', '.sql', '.bat', '.cmd')
 JS_FAMILY = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx')
 ANALYZER_PROTOCOL = 1
-ANALYZERS = {'js-family': {'contract': 2, 'version': '1.1.0', 'suffixes': JS_FAMILY,
+ANALYZERS = {'js-family': {'contract': 3, 'version': '1.1.0', 'suffixes': JS_FAMILY,
                            'capabilities': ('comments', 'syntax', 'imports'), 'parsers': ('@babel/parser',)}}
 ANALYZER_LIMITS = {'files': 100, 'bytes': 8 * 1024 * 1024, 'file': 2 * 1024 * 1024, 'seconds': 20,
                    'budget': 30, 'output': 16 * 1024 * 1024, 'parser': 16 * 1024 * 1024,
@@ -868,7 +868,8 @@ function analyze(parser, file, capability) {
             return 'CommonJS-only TypeScript syntax is not valid in a .mts file';
         if (extension === '.cts' && node.type === 'MetaProperty' && node.meta && node.meta.name === 'import')
             return 'import.meta is not valid in a .cts file';
-        if (extension === '.cts' && !insideFunction && (node.type === 'AwaitExpression' || (node.type === 'ForOfStatement' && node.await)))
+        if (extension === '.cts' && !insideFunction && (node.type === 'AwaitExpression' || (node.type === 'ForOfStatement' && node.await)
+            || (node.type === 'VariableDeclaration' && node.kind === 'await using')))
             return 'top-level await is not valid in a .cts file';
         return null;
     };
@@ -1027,17 +1028,69 @@ def parser_report(root):
     return report
 
 
+NODE_NAMES = ('node.exe',) if os.name == 'nt' else ('node',)
+
+
+def path_inside(path, folder):
+    """True when `path` is `folder` or lies below it (case-insensitive where the file system is)."""
+    path, folder = os.path.normcase(path), os.path.normcase(folder)
+    try:
+        return os.path.commonpath([path, folder]) == folder
+    except ValueError:  # another drive
+        return False
+
+
+def absolute_entry(entry):
+    """A PATH entry that names one fixed place: absolute, and on Windows carrying a drive or UNC share."""
+    return os.path.isabs(entry) and (os.name != 'nt' or bool(os.path.splitdrive(entry)[0]))
+
+
+def trusted_node(root, search=None):
+    """(path, None) of the first Node executable on PATH that does not live in the project, else (None, reason).
+
+    PATH is walked here instead of calling shutil.which, which on Windows looks in the current directory first (unless
+    the host exports NoDefaultCurrentDirectoryInExePath) and treats empty and relative entries as the current directory.
+    Empty and relative entries are ignored and the working directory is never searched. An entry, or an executable,
+    whose location is the project root or below, as written or once symbolic links, junctions and other reparse points
+    are followed, is refused: a link outside the project that points into it does not help, and neither does an entry
+    inside the project that links elsewhere (the user, not the project, decides what PATH contains). On Windows only `node.exe`
+    qualifies (a `.cmd` or `.bat` would run through cmd.exe). A candidate is looked up as a file and never started.
+
+    Node itself is not pinned: that the directories on PATH hold a genuine Node is an external deployment assumption.
+    The resolved real path is what runs, so a link swapped after this check changes nothing the check already saw."""
+    roots = {os.path.realpath(root), os.path.abspath(root)}
+    walked = os.environ.get('PATH', '') if search is None else search
+    refused = []
+    for entry in walked.split(os.pathsep):
+        entry = entry.strip('"') if os.name == 'nt' else entry
+        if not entry or not absolute_entry(entry):
+            continue
+        written = os.path.abspath(entry)
+        folder = os.path.realpath(entry)
+        for node_name in NODE_NAMES:
+            found = os.path.realpath(os.path.join(folder, node_name))
+            if not os.path.isfile(found) or (os.name != 'nt' and not os.access(found, os.X_OK)):
+                continue
+            if any(path_inside(place, inside) for place in (written, folder, found) for inside in roots):
+                refused.append(found)
+            else:
+                return found, None
+    where = f'; the only candidate is inside the project ({refused[0]})' if refused else ''
+    return None, ('no trusted node executable was found on PATH (empty, relative and project-local entries are not '
+                  'searched, and the working directory is not either)' + where)
+
+
 def analyzer_command(root, name, pins, workdir):
     """(argv, parser identity) after the pinned parser file has been located and its SHA-256 compared."""
     pin = pins[name]
-    node = shutil.which('node')
+    node, reason = trusted_node(root)
     if node is None:
-        raise AnalyzerProblem('unavailable', 'the node executable was not found on PATH')
+        raise AnalyzerProblem('unavailable', reason)
     file, version = locate_parser(root, pin['parser'])
     actual = digest(file.read_bytes())
     if actual != pin['sha256']:
         raise AnalyzerProblem('unavailable', f'the parser file changed: pinned {pin["sha256"][:12]}, found {actual[:12]}')
-    script = Path(workdir) / 'analyzer.js'
+    script = Path(workdir) / 'analyzer.cjs'
     script.write_text(JS_FAMILY_SCRIPT, encoding='utf-8')
     return [node, '--no-warnings', str(script)], {'name': pin['parser'], 'version': version, 'sha256': actual,
                                                     'file': str(file)}
@@ -1474,7 +1527,10 @@ def function_metrics(data):
             seen[qualified] += 1
             if len(records) >= COMPLEXITY_LIMITS['functions']:
                 return {'status': 'limit', 'message': f"more than {COMPLEXITY_LIMITS['functions']} functions", 'functions': []}
-            record = function_record(node, qualified)
+            try:
+                record = function_record(node, qualified)
+            except RecursionError:  # nesting_depth recurses once per nested block, e.g. an `elif` chain of about a thousand
+                return {'status': 'limit', 'message': 'too deeply nested to measure', 'functions': []}
             record['identity'] = qualified if seen[qualified] == 1 else f'{qualified}#{seen[qualified]}'
             records.append(record)
         pending.extend((child, scope + inner + '.') for child in reversed(list(ast.iter_child_nodes(node))))
@@ -1760,6 +1816,10 @@ def python_target(name, edge, roots, universe):
         target = resolve_dotted([] if root == '.' else root.split('/'), edge, universe)
         if target:
             return 'internal', target
+    if '.' not in roots and resolve_dotted([], edge, universe):
+        # The name leads to a project file, just not through a declared root. Calling it a third-party package would
+        # hide a local dependency, and resolving it would widen what the rule governs: it is reported as unresolved.
+        return 'outside-roots', None
     return 'external', None
 
 
@@ -1803,7 +1863,9 @@ def import_edges(name, data, suffix, run, rule, universe):
         aliases = rule.get('aliases', {})
         resolved = [(edge, *javascript_target(name, edge, aliases, universe)) for edge in result['imports']]
     return {'status': 'ok', 'edges': [{'line': edge['line'], 'kind': edge['kind'], 'specifier': edge['specifier'],
-                                       'status': status, 'target': target} for edge, status, target in resolved]}
+                                       'status': 'unresolved' if status == 'outside-roots' else status, 'target': target,
+                                       'why': 'outside-roots' if status == 'outside-roots' else None}
+                                      for edge, status, target in resolved]}
 
 
 def boundary_hits(name, edges, boundaries):
@@ -1907,18 +1969,35 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
         current_universes = {'': frozenset(name for name in names if working_file(name)),
                              ' (committed in HEAD)': frozenset(head)}
     resolvable = ('.py',) + JS_RESOLVE
+    changes = {}
 
-    def universe_changed(universe):
-        """True when an unchanged importer's edges could differ because project files were added, deleted or moved.
+    def importable(name):
+        return Path(name).suffix.lower() in resolvable
 
-        A removed file can shift an import to a lower-priority candidate or leave it unresolved, so any removal counts.
-        An added file can only create a new boundary hit when it matches a forbidden pattern, so only those count.
+    def changes_for(where):
+        """(sources, assets): what differs between the approved base and the snapshot `where` and could change the edges
+        of an importer whose own bytes did not.
+
+        A removed file can shift an import to a lower-priority candidate or leave it unresolved, so any removal counts. An
+        added file can only create a new boundary hit when it matches a forbidden pattern, so only those count. A file with
+        a .py or JavaScript-family suffix can be reached by an extension-less specifier or an index file, so it concerns
+        every importer. Any other file (css, svg, a data file, a name without extension) is reachable only by the
+        JavaScript resolver, through a specifier written verbatim, so it concerns every JavaScript-family importer in
+        scope. It is deliberately not narrowed by looking for the file's name in the importer's bytes: the resolver works
+        on the decoded specifier and on aliases, so a name in the bytes is neither necessary (an escape sequence, an alias
+        that names the file itself) nor reliable.
         """
-        def importable(name):
-            return Path(name).suffix.lower() in resolvable
-        return (any(importable(name) for name in base_universe - universe)
-                or any(importable(name) and any(matches(name, item['forbid']) for item in scoped)
-                       for name in universe - base_universe))
+        if where not in changes:
+            universe = current_universes[where]
+            gone = base_universe - universe
+            new = {name for name in universe - base_universe if any(matches(name, item['forbid']) for item in scoped)}
+            changes[where] = (any(importable(name) for name in gone | new),
+                              any(not importable(name) for name in gone | new))
+        return changes[where]
+
+    def universe_affects(where, suffix):
+        sources, assets = changes_for(where)
+        return sources or (suffix in JS_FAMILY and assets)
 
     run = None
     if rule_name in ('comments', BOUNDARIES) and rule.get('analyzers'):
@@ -1954,20 +2033,24 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
                     selected.append(('', project_file(root, name).read_bytes()))
                 except (OSError, ValueError) as error:
                     problems.append((f'cannot read ({error})', None))
-            if mode == 'normal' and name in head and head[name] != original.get(name):
-                selected.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
+            if mode == 'normal' and name in head:
+                if head[name] != original.get(name):
+                    selected.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
+                elif bounded and universe_affects(' (committed in HEAD)', suffix):
+                    # HEAD is a snapshot of its own: its bytes equal the base's, but the files its imports resolve to may not.
+                    selected.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
         versions = []
         for where, data in selected:
             unchanged = mode != 'inventory' and blob_id(data, base) == original.get(name)
-            if unchanged and not (bounded and universe_changed(current_universes[where])):
+            if unchanged and not (bounded and universe_affects(where, suffix)):
                 continue
             # An unchanged importer is judged again when the files its imports resolve to were added, deleted or moved:
             # its bytes are the same but its edges may not be.
             decision = 'recheck' if unchanged else 'check'
-            if suffix in COMMENTED and b'\0' in data:
-                decision = 'nul'
-            elif run is not None and run.active and run.selects(suffix) and b'\0' in data:
-                decision = 'nul'
+            if b'\0' in data and (suffix in COMMENTED or (run is not None and run.active and run.selects(suffix))):
+                # Identical bytes to the approved base already failed there and tolerate nothing; a file whose bytes
+                # changed is a new parse failure. A read failure or an analyzer failure never takes this path.
+                decision = 'baseline' if decision == 'recheck' else 'nul'
             elif mode != 'inventory' and name not in original:
                 pool = committed if where else available
                 key = suffix, normalized_id(data, base)
@@ -1999,6 +2082,8 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
         reported_unchecked = False
         for where, data, decision in versions:
             lines = None
+            if decision == 'baseline':
+                continue
             if decision == 'nul':
                 note(name, f'cannot parse{where} (NUL byte)', fix='fix the file')
                 continue
@@ -2053,8 +2138,12 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
                         continue
                     reported.add(key)
                     message = (f"cannot resolve {edge['kind']} {edge['specifier']!r} to a project file" if edge['specifier'] is not None
-                               else f"cannot resolve a {edge['kind']} with a non-literal specifier") + where
+                               else f"cannot resolve a {edge['kind']} with a non-literal specifier")
                     fix = 'use a static specifier that resolves to a project file (see roots and aliases)'
+                    if edge.get('why') == 'outside-roots':
+                        message += ' (it names a project file outside the configured roots)'
+                        fix = 'import it through a configured root, or declare the source directory in roots (which widens what is governed)'
+                    message += where
                     if rule.get('onUnresolved') == 'block':
                         note(name, message, edge['line'], fix)
                     elif advisories is not None:

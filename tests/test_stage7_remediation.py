@@ -284,7 +284,7 @@ class AnalyzerOwnership(Boundaries):
         CORE.save(self.repo / '.dune-hook.json', {'schemaVersion': 1, 'rules': {RULE: self.rule([WEB_DATA], pins=PIN)}})
         from dune_hooks import cli
         text = cli.describe(self.repo, 'claude', self.home)[0]
-        self.assertIn("analyzer contracts: {'js-family': 2}", text)
+        self.assertIn("analyzer contracts: {'js-family': 3}", text)
         self.assertIn('EXECUTES PROJECT CODE: analyzer js-family', text)
 
     def test_a_proposal_cannot_introduce_a_conflicting_pin(self):

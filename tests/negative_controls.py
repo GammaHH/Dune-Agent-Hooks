@@ -124,7 +124,8 @@ MUTATIONS += [
     ('cross-language', 'if pool[key] > 0:', 'if pool[key] > 0 or suffix == ".py":', HARDENING + 'language'),
     ('case-dispatch', "if suffix != '.py':", "if not name.endswith('.py'):", HARDENING + 'case'),
     ('case-directive', "suffix == '.go' and", "name.endswith('.go') and", HARDENING + 'case'),
-    ('binary-source', "if suffix in COMMENTED and b'\\0' in data:", 'if False:', HARDENING + 'binary'),
+    ('binary-source', "if b'\\0' in data and (suffix in COMMENTED or (run is not None and run.active and run.selects(suffix))):",
+     "if b'\\0' in data and (False or (run is not None and run.active and run.selects(suffix))):", HARDENING + 'binary'),
     ('collapse-occurrences', "(mode == 'inventory' or first not in reported)", 'first not in reported', HARDENING + 'occurrences'),
     ('index-hunks', "selected.append(('', git_output(root, 'cat-file', 'blob', oid)))",
      "selected.append(('', project_file(root, name).read_bytes()))",
@@ -247,8 +248,11 @@ MUTATIONS += [
 LIFE = 'test_lifecycle.'
 AZ = 'test_analyzers.'
 RM = 'test_remediation.'
-DOCUMENTS = {'docs-analyzer-entries': 'docs/analyzers.md', 'docs-lifecycle-analyzers': 'docs/lifecycle.md',
-             'docs-analyzer-contract-two': 'docs/analyzers.md', 'docs-approval-snapshot': 'docs/contracts.md',
+DOCUMENTS = {'docs-boundary-resolver-limits': 'docs/boundaries.md', 'docs-npm-core-identity': 'docs/npm.md',
+             'docs-complexity-measure-limit': 'docs/complexity.md',
+             'docs-analyzer-entries': 'docs/analyzers.md', 'docs-lifecycle-analyzers': 'docs/lifecycle.md',
+             'docs-analyzer-contract-three': 'docs/analyzers.md', 'docs-node-trust-assumption': 'docs/analyzers.md',
+             'docs-approval-compatibility-evidence': 'docs/analyzers.md', 'docs-approval-snapshot': 'docs/contracts.md',
              'docs-inventory-exit': 'docs/analyzers.md', 'docs-inventory-incomplete': 'docs/analyzers.md', 'docs-rename-plan': 'docs/analyzers.md'}
 HISTORY = LIFE + 'Proposals.test_history_commit_must_be_a_full_existing_ancestor_commit'
 RESTORE = LIFE + 'Proposals.test_restore_must_equal_history_and_target_an_unselected_rule'
@@ -367,7 +371,8 @@ MUTATIONS += [
      AZ + 'Scans.test_an_unauthorized_scan_checks_nothing_and_says_so'),
     ('analyzer-base-skip', "unchanged = mode != 'inventory' and blob_id(data, base) == original.get(name)", 'unchanged = False',
      AZ + 'Scans.test_files_identical_to_the_base_are_never_analyzed'),
-    ('analyzer-nul-bytes', "if run is not None and run.active and run.selects(suffix) and b'\\0' in data:", 'if False:',
+    ('analyzer-nul-bytes', "if b'\\0' in data and (suffix in COMMENTED or (run is not None and run.active and run.selects(suffix))):",
+     "if b'\\0' in data and (suffix in COMMENTED):",
      AZ + 'Scans.test_parse_errors_unreadable_text_and_nul_bytes_are_findings'),
     ('analyzer-hook-authorized', 'check_rules(root, rules, home, agent, advisories, True, snapshot_guard(root, snapshot))',
      'check_rules(root, rules, home, agent, advisories, False, snapshot_guard(root, snapshot))',
@@ -494,8 +499,8 @@ MUTATIONS += [
      RM + 'ApprovalSnapshot.test_the_hash_arguments_are_checked_against_the_one_verified_read'),
     ('record-evidence-guard', '        guard()\n        code = subprocess.run(resolve_command', '        code = subprocess.run(resolve_command',
      RM + 'ApprovalSnapshot.test_recording_evidence_starts_no_command_when_the_approved_adapter_changed'),
-    ('analyzer-contract-two', "ANALYZERS = {'js-family': {'contract': 2,", "ANALYZERS = {'js-family': {'contract': 1,",
-     RM + 'ContractVersion.test_the_contract_is_two_and_the_protocol_is_still_one'),
+    ('analyzer-contract-three', "ANALYZERS = {'js-family': {'contract': 3,", "ANALYZERS = {'js-family': {'contract': 2,",
+     RM + 'ContractVersion.test_the_contract_is_three_and_the_protocol_is_still_one'),
     ('analyzer-exchange-interrupt-cleanup', '    except BaseException:\n', '    except ZeroDivisionError:\n',
      RM + 'Interruption.test_a_keyboard_interrupt_stops_reaps_and_propagates_unchanged'),
     ('analyzer-exchange-swallows-interrupt', '            pass\n        raise\n    if overflow.is_set():', '            pass\n    if overflow.is_set():',
@@ -527,8 +532,8 @@ MUTATIONS += [
      RM + 'InventoryExit.test_a_file_over_the_analyzer_limit_makes_the_inventory_incomplete'),
     ('docs-inventory-incomplete', 'and `analysisIncomplete`), writes', 'and nothing more), writes',
      RM + 'Documentation.test_the_inventory_exit_and_the_loader_boundary_are_stated_precisely'),
-    ('docs-analyzer-contract-two', 'is at analyzer contract 2 (see', 'is at contract two (see',
-     RM + 'Documentation.test_the_analyzer_contract_is_two_everywhere_it_is_described'),
+    ('docs-analyzer-contract-three', 'is at analyzer contract 3 (see', 'is at contract three (see',
+     RM + 'Documentation.test_the_analyzer_contract_is_three_everywhere_it_is_described'),
     ('docs-approval-snapshot', 'takes one validated snapshot', 'takes a snapshot',
      RM + 'Documentation.test_the_approval_snapshot_lifecycle_is_documented'),
     ('docs-inventory-exit', 'never gates because of findings: when', 'never gates: when',
@@ -678,6 +683,51 @@ MUTATIONS += [
     ('complexity-ratchet-opt-in', "if ratchet and base is not None and base['status'] == 'ok':", "if base is not None and base['status'] == 'ok':",
      CX + 'Ratchet.test_without_the_ratchet_every_function_over_the_limit_is_reported'),
 ]
+CC = 'test_complexity_closure.'
+MUTATIONS += [
+    ('complexity-limit-bytes-boundary', "if len(data) > COMPLEXITY_LIMITS['bytes']:", "if len(data) >= COMPLEXITY_LIMITS['bytes']:",
+     CC + 'RealLimits.test_a_source_of_exactly_the_byte_limit_is_measured_and_one_byte_more_is_a_limit'),
+    ('complexity-limit-bytes-characters', "if len(data) > COMPLEXITY_LIMITS['bytes']:",
+     "if len(data.decode('utf-8', 'replace') if isinstance(data, bytes) else data) > COMPLEXITY_LIMITS['bytes']:",
+     CC + 'RealLimits.test_the_byte_limit_counts_utf8_bytes_of_bytes_input_not_characters'),
+    ('complexity-limit-functions-boundary', "if len(records) >= COMPLEXITY_LIMITS['functions']:", "if len(records) > COMPLEXITY_LIMITS['functions']:",
+     CC + 'RealLimits.test_exactly_the_function_limit_is_measured_and_one_more_is_a_limit'),
+    ('complexity-findings-unordered', "return sorted(found, key=lambda hit: (hit['line'], COMPLEXITY_METRICS.index(hit['metric'])))", 'return found',
+     CC + 'Determinism.test_findings_are_ordered_by_line_then_metric_whatever_the_function_order'),
+    ('complexity-recursion-uncaught', 'except RecursionError:  # nesting_depth recurses', 'except KeyError:  # nesting_depth recurses',
+     CC + 'DeepSources.test_an_elif_chain_too_deep_to_walk_is_a_limit_not_an_exception'),
+    ('docs-complexity-measure-limit', 'parse or to measure', 'parse',
+     CC + 'DeepSources.test_the_documentation_names_the_measurement_limit'),
+    ('complexity-threshold-boolean', 'type(limit) is not int or limit < 1', 'not isinstance(limit, int) or limit < 1',
+     CC + 'Isolation.test_invalid_thresholds_are_refused_before_anything_is_compared'),
+    ('complexity-rule-registered', "RULES = {'exceptionHandlers': {'contract': 1, 'modes': MODES},",
+     "RULES = {'complexity': {'contract': 1, 'modes': MODES}, 'exceptionHandlers': {'contract': 1, 'modes': MODES},",
+     CC + 'EvaluatorOnly.test_it_is_not_in_the_rule_catalog_the_analyzers_or_the_adapter_validation'),
+    ('complexity-called-from-rule-validation', "    if BOUNDARIES in rules:\n        validate_boundaries(rules[BOUNDARIES])",
+     "    if BOUNDARIES in rules:\n        validate_boundaries(rules[BOUNDARIES])\n    function_metrics(b'')",
+     CC + 'EvaluatorOnly.test_no_hook_check_or_approval_path_calls_the_evaluator'),
+]
+
+IV = 'test_invariants.'
+MUTATIONS += [
+    ('cli-inv-incomplete-boundary-rule', 'for rule in ("comments", core.BOUNDARIES)', 'for rule in ("comments",)',
+     IV + 'Verdicts.test_inv03_check_exits_nonzero_for_a_failed_selected_analyzer_even_without_findings'),
+    ('inv-boundary-capability', "'imports' if bounded else 'comments',", "'comments',",
+     IV + 'Authority.test_inv01_after_approval_one_pin_serves_both_rules_and_nothing_else_runs'),
+    ('inv-boundary-unchecked', "if found_edges['status'] == 'not-run':", 'if False:',
+     IV + 'Verdicts.test_inv08_unauthorized_javascript_is_unchecked_for_both_rules_and_never_a_clean_pass'),
+    ('inv-boundary-failure-blocks', "                    note(name, found_edges['message'] + where, fix=found_edges['fix'])",
+     '                    pass', IV + 'Verdicts.test_inv06_neither_an_analyzer_failure_nor_a_python_finding_hides_the_other'),
+    ('inv-boundary-moves-judged', 'pooled = () if bounded else suffixes', 'pooled = suffixes',
+     IV + 'Verdicts.test_inv06_a_moved_file_is_exempt_for_comments_but_still_judged_by_its_new_location'),
+    ('inv-boundary-baseline-count', 'and tolerated[(boundary, target)] > 0:', 'and True:',
+     IV + 'Snapshots.test_inv05_baseline_content_is_tolerated_by_each_rule_and_only_new_content_is_reported'),
+    ('inv-boundary-inventory-base', "tolerated, quiet = Counter(), Counter()\n                if mode != 'inventory' and name in original:",
+     "tolerated, quiet = Counter(), Counter()\n                if name in original:",
+     IV + 'Snapshots.test_inv05_inventory_ignores_every_base_for_both_rules'),
+    ('inv-pin-conflict-shared', 'if comment_pins[name] != boundary_pins[name]:', 'if False:',
+     IV + 'Authority.test_inv02_two_pins_for_one_analyzer_are_refused_before_any_analyzer_starts'),
+]
 RS = 'test_stage7_remediation.'
 MUTATIONS += [
     ('boundary-occurrence-count', "tolerated[(boundary, target)] -= 1", 'pass',
@@ -690,13 +740,15 @@ MUTATIONS += [
     ('boundary-current-universe', "found_edges = import_edges(name, data, suffix, run, rule, current_universes[where])",
      "found_edges = import_edges(name, data, suffix, run, rule, base_universe)",
      RS + 'ResolverUniverses.test_a_target_that_exists_only_in_the_base_does_not_resolve_for_the_current_tree'),
-    ('boundary-recheck-unchanged', "if unchanged and not (bounded and universe_changed(current_universes[where])):", 'if unchanged:',
+    ('boundary-recheck-unchanged', "if unchanged and not (bounded and universe_affects(where, suffix)):", 'if unchanged:',
      RS + 'ResolverUniverses.test_an_unchanged_importer_is_judged_again_when_a_forbidden_target_appears'),
-    ('boundary-recheck-removal', "any(importable(name) for name in base_universe - universe)", 'False',
+    ('boundary-recheck-removal', "changes[where] = (any(importable(name) for name in gone | new),",
+     "changes[where] = (any(importable(name) for name in new),",
      RS + 'ResolverUniverses.test_removing_a_file_can_shift_an_unchanged_import_onto_a_forbidden_target'),
-    ('boundary-recheck-addition', "for name in universe - base_universe))", 'for name in ()))',
+    ('boundary-recheck-addition', "new = {name for name in universe - base_universe if any(", "new = {name for name in () if any(",
      RS + 'ResolverUniverses.test_an_unchanged_importer_is_judged_again_when_a_forbidden_target_appears'),
-    ('boundary-recheck-noise', "or any(importable(name) and any(matches(name, item['forbid']) for item in scoped)", 'or any(importable(name)',
+    ('boundary-recheck-noise', "new = {name for name in universe - base_universe if any(matches(name, item['forbid']) for item in scoped)}",
+     "new = {name for name in universe - base_universe}",
      RS + 'ResolverUniverses.test_unrelated_additions_and_unimportable_removals_never_send_unchanged_importers'),
     ('boundary-scope-before-read', "        if bounded and not any(matches(name, item['from']) for item in scoped):\n            continue\n        selected = []",
      '        if False:\n            continue\n        selected = []',
@@ -826,6 +878,139 @@ MUTATIONS += [
      BD + 'Authorization.test_discovery_and_review_never_execute_the_analyzer'),
 ]
 
+# Acceptance remediation wave 2, Track A. Controls whose behavior exists on one operating system only are registered there only.
+ET = 'test_executable_trust.'
+MUTATIONS += [
+    ('node-trust-relative-entries', 'if not entry or not absolute_entry(entry):', 'if not entry:',
+     ET + 'TrustedNode.test_a_relative_or_empty_entry_is_ignored_even_when_the_working_directory_is_a_trusted_place'),
+    ('node-trust-empty-entries', 'if not entry or not absolute_entry(entry):', 'if False:',
+     ET + 'TrustedNode.test_a_relative_or_empty_entry_is_ignored_even_when_the_working_directory_is_a_trusted_place'),
+    ('node-trust-project-entries', 'if any(path_inside(place, inside) for place in (written, folder, found) for inside in roots):', 'if False:',
+     ET + 'TrustedNode.test_an_absolute_entry_inside_the_project_is_refused_and_a_later_one_is_used'),
+    ('node-trust-written-location', 'for place in (written, folder, found) for inside in roots', 'for place in (folder, found) for inside in roots',
+     ET + 'TrustedNode.test_an_entry_written_inside_the_project_is_refused_even_when_it_links_elsewhere'),
+    ('node-trust-link-resolution', '        folder = os.path.realpath(entry)\n        for node_name in NODE_NAMES:\n            found = os.path.realpath(os.path.join(folder, node_name))\n',
+     '        folder = os.path.abspath(entry)\n        for node_name in NODE_NAMES:\n            found = os.path.join(folder, node_name)\n',
+     ET + 'TrustedNode.test_a_link_from_outside_into_the_project_is_refused'),
+    ('node-trust-resolved-path-not-returned', '                return found, None', '                return os.path.join(entry, node_name), None',
+     ET + 'TrustedNode.test_a_link_to_another_trusted_place_is_accepted_and_the_resolved_path_is_used'),
+    ('node-trust-which-fallback', "    return None, ('no trusted node executable was found on PATH",
+     "    if shutil.which('node'):\n        return shutil.which('node'), None\n    return None, ('no trusted node executable was found on PATH",
+     ET + 'FailClosed.test_a_project_local_node_that_is_the_only_one_is_never_started'),
+    ('node-trust-fail-open', "    if node is None:\n        raise AnalyzerProblem('unavailable', reason)", "    if node is None:\n        node = 'node'",
+     ET + 'FailClosed.test_a_project_local_node_that_is_the_only_one_is_never_started'),
+    ('cli-node-trust-discovery', "    node, node_message = core.trusted_node(root)", "    node, node_message = shutil.which('node'), None",
+     ET + 'TrustedNode.test_the_discovery_report_says_why_a_project_local_node_is_not_available'),
+    ('analyzer-cts-await-using', "\n            || (node.type === 'VariableDeclaration' && node.kind === 'await using')", '',
+     ET + 'AwaitUsing.test_top_level_await_using_is_rejected_in_cts_with_the_named_reason'),
+    ('analyzer-cts-await-using-function-scope', 'insideFunction = insideFunction || FUNCTIONS.has(node.type);', 'insideFunction = insideFunction;',
+     ET + 'AwaitUsing.test_await_using_inside_any_function_is_accepted_in_cts'),
+    ('analyzer-cts-await-using-mts', "extension === '.cts' && !insideFunction && (node.type === 'AwaitExpression'",
+     "extension !== '.mjs' && !insideFunction && (node.type === 'AwaitExpression'",
+     ET + 'AwaitUsing.test_the_other_extensions_keep_top_level_await_using'),
+    ('analyzer-script-module-format', "script = Path(workdir) / 'analyzer.cjs'", "script = Path(workdir) / 'analyzer.js'",
+     ET + 'ModuleFormat.test_a_module_package_above_the_temporary_directory_does_not_break_the_analysis'),
+    ('analyzer-contract-not-bumped-for-wave-2', "ANALYZERS = {'js-family': {'contract': 3,", "ANALYZERS = {'js-family': {'contract': 2,",
+     ET + 'ContractThree.test_an_adapter_with_the_pack_changes_only_its_contract_digest'),
+    ('analyzer-contract-proof-ignored', "    advanced.update({'analyzer:' + name: ANALYZERS[name]['contract']",
+     "    advanced.update({'analyzer:' + name: 2",
+     ET + 'ContractThree.test_a_contract_two_approval_is_stale_and_every_read_leaves_the_store_untouched'),
+    ('docs-node-trust-assumption', 'is an **external deployment assumption** that Dune does not verify or sandbox', 'is verified by Dune',
+     ET + 'Documentation.test_node_trust_is_documented_as_an_external_assumption_with_its_limits_and_debt'),
+    ('docs-approval-compatibility-evidence', 'from `1c4038fb…` (contract 2)', 'from an earlier digest (contract 2)',
+     ET + 'Documentation.test_the_approval_compatibility_decision_and_its_evidence_are_documented'),
+]
+# Acceptance remediation wave 2, Track B (DAH-B-01 .. DAH-B-04).
+W2 = 'test_wave2_boundaries.'
+B5 = 'test_dah_b05.'
+MUTATIONS += [
+    ('boundary-head-snapshot-ignored', "elif bounded and universe_affects(' (committed in HEAD)', suffix):", 'elif False:',
+     W2 + 'HeadSnapshot.test_an_uncommitted_deletion_does_not_hide_a_forbidden_edge_committed_in_head'),
+    ('boundary-head-judged-by-working-tree-changes', "elif bounded and universe_affects(' (committed in HEAD)', suffix):",
+     "elif bounded and universe_affects('', suffix):",
+     W2 + 'HeadSnapshot.test_an_uncommitted_deletion_does_not_hide_a_forbidden_edge_committed_in_head'),
+    ('boundary-asset-never-rechecks', "return sources or (suffix in JS_FAMILY and assets)", 'return sources',
+     W2 + 'ResolvableAssets.test_a_new_forbidden_asset_re_judges_an_unchanged_importer_that_names_it'),
+    ('boundary-asset-recheck-python-importers', "return sources or (suffix in JS_FAMILY and assets)", 'return sources or bool(assets)',
+     B5 + 'Recheck.test_python_importers_are_never_sent_for_an_asset_change'),
+    ('boundary-asset-removal-ignored', "any(not importable(name) for name in gone | new))", "any(not importable(name) for name in new))",
+     W2 + 'ResolvableAssets.test_the_disappearance_of_an_asset_re_judges_the_importer_that_named_it'),
+    ('boundary-asset-only-some-extensions', "any(not importable(name) for name in gone | new))",
+     "any(name.endswith('.css') for name in gone | new))",
+     W2 + 'ResolvableAssets.test_a_new_forbidden_asset_re_judges_an_unchanged_importer_that_names_it'),
+    ('boundary-outside-roots-external', "if '.' not in roots and resolve_dotted([], edge, universe):",
+     "if False and resolve_dotted([], edge, universe):",
+     W2 + 'PythonRoots.test_an_import_of_a_project_file_outside_the_roots_is_reported_as_unresolved'),
+    ('boundary-outside-roots-widened', "return 'outside-roots', None", "return 'internal', resolve_dotted([], edge, universe)",
+     W2 + 'PythonRoots.test_the_declared_roots_keep_their_meaning_and_are_not_widened'),
+    ('boundary-outside-roots-silent', "'status': 'unresolved' if status == 'outside-roots' else status,",
+     "'status': 'external' if status == 'outside-roots' else status,",
+     W2 + 'PythonRoots.test_blocking_mode_blocks_it'),
+    ('boundary-outside-roots-message', "if edge.get('why') == 'outside-roots':\n                        message +=",
+     "if False:\n                        message +=",
+     W2 + 'PythonRoots.test_blocking_mode_blocks_it'),
+    ('boundary-outside-roots-hides-third-party', "if '.' not in roots and resolve_dotted([], edge, universe):",
+     "if '.' not in roots:",
+     W2 + 'PythonRoots.test_third_party_and_standard_library_imports_stay_external_and_silent'),
+    ('boundary-baseline-nul-blocks', "decision = 'baseline' if decision == 'recheck' else 'nul'", "decision = 'nul'",
+     W2 + 'BaselineParseFailure.test_an_unchanged_file_with_a_nul_byte_is_not_blocked_by_an_unrelated_deletion'),
+    ('boundary-baseline-nul-tolerates-changes', "decision = 'baseline' if decision == 'recheck' else 'nul'", "decision = 'baseline'",
+     W2 + 'BaselineParseFailure.test_a_changed_file_that_already_had_a_nul_byte_still_blocks'),
+    ('boundary-read-failure-dropped', "problems.append((f'cannot read ({error})', None))", 'pass',
+     W2 + 'BaselineParseFailure.test_an_unreadable_file_is_a_read_failure_whether_or_not_it_changed'),
+    ('docs-boundary-resolver-limits', 'Resolution is case-sensitive and static.', 'Resolution is static.',
+     W2 + 'ResidualRisks.test_the_resolver_limits_are_documented'),
+]
+
+# Stage 4 npm acceptance: the Core identity guard of a candidate (CTO decision, Track A/B final integration closure).
+NG = 'test_npm_acceptance_guard.'
+MUTATIONS += [
+    ('npm-guard-candidate-core-unchecked',
+     "require(core == git('show', rev + ':src/dune_hooks/core.py', cwd=cwd), 'Core differs from the candidate revision')", 'pass',
+     NG + 'CandidateCore.test_the_bundle_must_carry_the_exact_core_of_the_candidate_revision'),
+    ('npm-guard-compares-the-fixed-base',
+     "require(core == git('show', rev + ':src/dune_hooks/core.py', cwd=cwd), 'Core differs from the candidate revision')",
+     "require(core == git('show', base + ':src/dune_hooks/core.py', cwd=cwd), 'Core differs from the candidate revision')",
+     NG + 'CandidateCore.test_a_candidate_that_changes_core_is_verified_against_its_own_revision'),
+    ('npm-guard-historical-baseline-dropped', "    if rev == base:\n", "    if False:\n",
+     NG + 'HistoricalBaseline.test_the_baseline_is_also_held_to_its_pinned_digest'),
+    ('npm-guard-baseline-pin-dropped', "require(digest(core) == base_sha256 and core == git(", "require(True and core == git(",
+     NG + 'HistoricalBaseline.test_the_baseline_is_also_held_to_its_pinned_digest'),
+    ('npm-guard-abbreviated-revision', "len(rev) == 40 and all(", "all(",
+     NG + 'CandidateCore.test_the_revision_must_be_a_full_lowercase_commit_id'),
+    ('npm-guard-uppercase-revision', "all(c in '0123456789abcdef' for c in rev)", 'True',
+     NG + 'CandidateCore.test_the_revision_must_be_a_full_lowercase_commit_id'),
+    ('npm-guard-not-applied', "    check_core(files['python/dune_hooks/core.py'], rev)", '    pass',
+     NG + 'Wiring.test_audit_applies_the_guard_to_the_payload_revision_and_not_to_the_fixed_base'),
+    ('npm-guard-applied-to-the-fixed-base', "check_core(files['python/dune_hooks/core.py'], rev)",
+     "check_core(files['python/dune_hooks/core.py'], BASE)",
+     NG + 'Wiring.test_audit_applies_the_guard_to_the_payload_revision_and_not_to_the_fixed_base'),
+    ('npm-manifest-check-dropped', "require(manifest['files'] == {f: digest(files[f]) for f in expected}, 'manifest')", 'pass',
+     NG + 'Wiring.test_the_other_integrity_checks_of_audit_are_still_in_place'),
+    ('npm-tree-check-dropped', "require(bundle['source']['tree'] == git('rev-parse', rev + '^{tree}').decode().strip(), 'tree')", 'pass',
+     NG + 'Wiring.test_the_other_integrity_checks_of_audit_are_still_in_place'),
+    ('npm-blob-check-dropped', "require(files[name] == git('cat-file', 'blob', blob), path)", 'pass',
+     NG + 'Wiring.test_the_other_integrity_checks_of_audit_are_still_in_place'),
+    ('docs-npm-core-identity', 'Core identity of a candidate', 'Core check',
+     NG + 'Wiring.test_the_rule_is_documented'),
+]
+
+if os.name == 'nt':
+    MUTATIONS += [
+        ('node-trust-windows-extensions', "NODE_NAMES = ('node.exe',) if os.name == 'nt' else ('node',)",
+         "NODE_NAMES = ('node.exe', 'node.cmd') if os.name == 'nt' else ('node',)",
+         ET + 'TrustedNode.test_only_a_real_node_executable_qualifies'),
+        ('node-trust-windows-rooted-entry', "return os.path.isabs(entry) and (os.name != 'nt' or bool(os.path.splitdrive(entry)[0]))",
+         'return os.path.isabs(entry)',
+         ET + 'TrustedNode.test_a_windows_rooted_entry_without_a_drive_is_not_a_fixed_place'),
+    ]
+else:
+    MUTATIONS += [
+        ('node-trust-executable-bit', "if not os.path.isfile(found) or (os.name != 'nt' and not os.access(found, os.X_OK)):",
+         'if not os.path.isfile(found):',
+         ET + 'TrustedNode.test_only_a_real_node_executable_qualifies'),
+    ]
+
 if os.name == 'nt':
     MUTATIONS.append(('evidence-command-resolution',
                       "    return [find_program(root, command[0]) or (str(root / command[0]) if pathlike else command[0]), *command[1:]]",
@@ -850,7 +1035,7 @@ def main():
         profile = isolated / 'profile'
         sandbox = {**os.environ, 'HOME': str(profile), 'USERPROFILE': str(profile),
                    'CODEX_HOME': str(profile / '.codex'), 'CLAUDE_CONFIG_DIR': str(profile / '.claude')}
-        for directory in ['src', 'tests', 'tools', 'skills', 'docs']:
+        for directory in ['src', 'tests', 'tools', 'skills', 'docs', 'npm']:
             shutil.copytree(ROOT / directory, isolated / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         for name, old, new, test in MUTATIONS:
@@ -859,6 +1044,7 @@ def main():
                                  else 'tools/build_dune_skill.py' if name.startswith('skill-')
                                  else 'tools/native_acceptance_lab.py' if name.startswith('lab-')
                                  else 'src/dune_hooks/lifecycle.py' if name.startswith('lifecycle-')
+                                 else 'npm/scripts/accept.py' if name.startswith('npm-')
                                  else 'src/dune_hooks/cli.py' if name.startswith('cli-') else 'src/dune_hooks/core.py')
             original = source.read_bytes()
             text = original.decode('utf-8-sig')

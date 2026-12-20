@@ -55,7 +55,7 @@ scope metadata.
 | `rollback` | configuration exactly equal to the rule at `history.commit`, or null when that commit did not select it; must change something | `rollback` + changed fields (+ `remove` when removing) |
 
 Compatibility prediction judges an installed Core by its own analyzer table: a Core whose `ANALYZERS` lists
-`js-family` at contract 1 predicts `stale` for a proof made under analyzer contract 2, and the reverse, while a Core
+`js-family` at contract 2 predicts `stale` for a proof made under analyzer contract 3 (and the reverse), while a Core
 without the table predicts `incompatible` for an adapter that selects analyzers.
 
 The fields compared are `base`, `include`, `exclude`, `apis`, `onUnchecked` and `analyzers` for source rules
