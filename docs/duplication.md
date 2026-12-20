@@ -32,6 +32,12 @@ or CR line endings, or with mixed endings, give the same items, fingerprints and
 escape sequence (the characters backslash and `r`) is literal text and is not a line ending. A UTF-8 byte-order mark is
 ignored and a PEP 263 encoding cookie is honored; text given as `str` is treated as its UTF-8 bytes.
 
+The encoding cookie is looked for on the first two physical lines **as universal newlines read them**: a file with CR-only
+or mixed endings and a Latin-1 or cp1252 cookie is read exactly like the same file with LF endings (the cookie is detected on
+a copy whose endings are normalized, and the original bytes are decoded). The size limit still counts the original bytes. A
+cookie on the third line is not a cookie, an unknown or contradictory cookie (including one that contradicts a BOM) and bytes
+that are not valid in the declared encoding stay `parse-error` for every line ending.
+
 ### Formatted strings (f-strings)
 
 A formatted string is **one literal token holding its exact source text** on every supported Python version, so
@@ -56,6 +62,17 @@ inconsistent dedent, a NUL byte, invalid UTF-8, an unknown encoding cookie, and 
 lone `!` are `parse-error` on both 3.11 (which reports error tokens) and 3.12 (which reports ordinary OP/NAME tokens
 for them and is therefore checked against Python's operator set and identifier rules). A file that is not `ok` yields no
 items and no windows.
+
+**Unicode identifiers.** A valid identifier is one token on every supported version, spelled exactly as written (it is never
+normalized: NFKC-equal spellings and composed versus decomposed accents stay different tokens and different fingerprints).
+Python 3.11's tokenizer cuts an identifier at every character that is not alphanumeric, so a combining mark or the middle dot
+(`cafe\u0301`, `a\u00b7b`) arrives as a NAME plus ERRORTOKEN pieces; directly adjacent NAME and ERRORTOKEN pieces whose
+characters can begin or continue an identifier are joined, and the joined text must itself be a valid identifier. Every other
+error token, a gap between pieces, and a joined text that is not an identifier (a combining mark first, `a\u00d7b`, `a$b`, an
+emoji, a no-break space) remain `parse-error`. This is lexical only: it reads the characters, runs no code and judges no
+validity beyond "tokenizes cleanly". Python's own parser is the oracle in the tests, and the 3.11 token shape is also rebuilt on
+3.12 so that both shapes are checked on every interpreter. The one place the decision differs from the parser is not an
+identifier rule: a `str` that starts with U+FEFF is judged as its UTF-8 bytes, where U+FEFF is a byte-order mark.
 
 ## Fingerprints and windows
 
@@ -137,6 +154,10 @@ each remediated finding and each boundary. Three controls (`duplication-operator
 (`duplication-nul-byte`, `duplication-error-token`) only on 3.11, because the two tokenizers differ; each is registered for
 the version where it is meaningful, never skipped. Which control counts belong to which operating system is in the CI
 summary: the Stage 8B controls are identical on Windows and Linux.
+
+`tests/test_duplication_final.py` (23 tests, final targeted remediation): the encoding cookie under LF, CRLF, CR and mixed
+endings, Unicode identifiers on both the real tokenizer and a rebuilt 3.11 token shape, and the documentation pins. Nine
+more `duplication-*` controls (51 `duplication-*` in total on 3.12) and two `docs-duplication-*` controls cover them.
 
 ### Purity
 

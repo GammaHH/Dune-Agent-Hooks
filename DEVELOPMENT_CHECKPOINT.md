@@ -1633,3 +1633,72 @@ the evaluator, the merge or any reviewed code. Fix in a new commit (no rebase, n
 and docs/complexity.md 8A-R2 now states the category difference and that the default filters ignore it on 3.11; the documentation
 test pins that sentence. The R2 behavior itself is unchanged and was already correct on 3.11 (warnings-as-errors still gives
 `parse-error`; that test passed on both 3.11 jobs). The final head and its CI run IDs are recorded in PR #20.
+
+## Stage 8B final targeted remediation: H-1 encoding with universal newlines, H-3 Unicode identifiers (2026-12-21)
+
+Request: independent reviewer dot, REQUEST_CHANGES (Evaluator-only) on `9efa10f8ab6707086301cbc9e8a83f0f750668fc`; CTO scope is exactly two
+confirmed evaluator correctness defects. No new Stage, no refactor of the Governance Core, no Complexity or Duplication Hook Rule enabled, no
+Approval Contract change, Stage 9 stays frozen. Accepted scope is untouched: M-1 (one exact-source literal token per f-string), E3 (corpus-wide
+net-count baseline), H-2, L-1 and D-01 closed; the historical Unicode vector `39907252...0edf` stays NOT REPRODUCIBLE FROM ORIGINAL EVIDENCE.
+
+Evidence gap, stated plainly: dot's original reproduction inputs were not available in this session (not in the repository, the checkpoint
+or the Downloads folder). The reproductions below are built from the two defect classes as reported and judged by Python's own parser; they
+are not dot's bytes and are not claimed to be. Python 3.11 is not installed locally (3.12.10 only), so H-3 cannot show on the real 3.11
+tokenizer here: the 3.11 token shape is rebuilt from the real stream in the tests (`legacy_tokens`) and applied on every interpreter, and the
+real 3.11 behavior is confirmed only by the exact-head CI jobs.
+
+### H-1 root cause and fix
+`source_lines()` called `tokenize.detect_encoding(io.BytesIO(data).readline)`. `BytesIO.readline` ends a line at LF only, so with CR-only or
+mixed endings the "first two lines" were the whole file (or a line that began long after the declaration), and any non-ASCII byte in them
+made the declaration invalid. Fix (core.py, `source_lines`): detection reads a copy whose endings are universal newlines
+(`data.replace(b'\r\n', b'\n').replace(b'\r', b'\n')`); the ORIGINAL bytes are still what is decoded, the byte limit still counts the original
+bytes, the UTF-8 BOM and a PEP 263 cookie behave as before, string contents and explicit escape sequences are untouched, and an unknown or
+contradictory cookie or bytes invalid for the declared encoding are still `parse-error`.
+Before (`9efa10f`, probe `.local/dot-final/before-fix-probe-9efa10f.log`): parser accepts, evaluator `parse-error` for Latin-1 cookie on line 1
+with CR-only, cookie on line 2 with CR-only, cp1252 cookie with CR-only. After (`.local/dot-final/after-fix-probe.log`): zero rows where the
+parser accepts and the evaluator does not; zero rows where the parser rejects and the evaluator accepts.
+
+### H-3 root cause and fix
+The 3.11 tokenizer matches a name with `\w+` and reports every other character, including valid identifier characters such as a combining
+mark (Mn/Mc) or U+00B7, as its own ERRORTOKEN, so a legal identifier arrived as NAME + ERRORTOKEN pieces and `malformed_token` rejected it.
+Fix: new `identifier_character()` and `lexical_tokens()` in core.py. Directly adjacent NAME and ERRORTOKEN pieces whose characters can begin or
+continue an identifier are joined into one NAME holding the exact source spelling (no NFKC; fingerprint contract unchanged); the joined text
+must itself pass `str.isidentifier()` in `malformed_token`, unchanged. Every other ERRORTOKEN, any gap between pieces, a mark that begins an
+identifier, and a joined text that is not an identifier remain `parse-error`. `malformed_token` itself is NOT modified, so the original
+illegal-character checks are not loosened. Lexical only and pure (no execution, import, compile, `ast` or `unicodedata` in the new code).
+Exhaustive check (`.local/dot-final/exhaustive-codepoints-after-fix.log`): every code point U+0080..U+10FFFF (surrogates excluded) in the
+middle and at the start of an identifier, on the real tokenizer and on the rebuilt 3.11 shape: 4,447,744 decisions, 551,340 accepted by the
+parser, 2 mismatches, both U+FEFF at the start of a `str` (a BOM once the `str` is treated as its UTF-8 bytes, documented, not an identifier
+rule, not changed). Defense in depth: the character filter in `lexical_tokens` is redundant with the final `isidentifier()` check for the
+verdict (a non-identifier error token would be rejected either way); it is pinned directly by a unit test on the token types so it is not
+dead, and it keeps a stray error token an error token.
+
+### New permanent tests and mutation controls
+`tests/test_duplication_final.py`: 23 tests (CookieWithUniversalNewlines 9, UnicodeIdentifiers 8, Contract 5, Documentation 1).
+Against the reviewed source (`9efa10f` src + the new file, `.local/dot-final/before-fix-new-suite-9efa10f.log`): 13 of the 23 tests fail (62 assertion
+failures, plus 6 AttributeError because lexical_tokens and identifier_character do not exist there); the other 10 pass on both sides because they pin what
+must not change (illegal sources stay parse-error, string contents, byte limit, fingerprints). After the fix: 23/23 OK. Existing `test_duplication.py` (68 tests) is byte-identical and passes; with the complexity-limits
+tests 105 targeted tests pass. Controls: 11 new, all detected on Windows 3.12 (`.local/dot-final/controls-h1-h3-windows-py312.log`):
+`duplication-cookie-read-from-raw-bytes`, `-cookie-cr-not-a-line-end`, `-cookie-crlf-not-a-line-end`, `-identifier-pieces-not-joined`,
+`-identifier-join-across-a-gap`, `-identifier-any-error-token`, `-identifier-spelling-altered`, `-joined-name-must-be-identifier`,
+`-identifier-character-always`, `docs-duplication-cookie-newlines`, `docs-duplication-identifier-join`. All 51 `duplication-*` controls
+(the original 42 plus 9) detected, none weakened (`controls-all-duplication-windows-py312.log`). Anchor check: 434 controls, 0 bad anchors.
+First run of the new controls had three NOT DETECTED (two pointed at a test that could not see the redundancy above, one needed an
+upper-case joined identifier); fixed by adding the direct `lexical_tokens` test and the identifier `A\u0301B\u00b7C`, not by weakening anything.
+
+### Finding disposition
+| Finding | Disposition |
+|---|---|
+| H-1 encoding / universal newlines | fixed, tests + controls, docs |
+| H-3 Unicode identifiers (3.11 ERRORTOKEN) | fixed, tests + controls, docs; real-3.11 confirmation by CI only |
+| M-1 f-string token model | accepted scope, unchanged |
+| E3 net-count baseline | accepted scope, unchanged |
+| H-2, L-1, D-01 | closed, unchanged |
+| Historical Unicode vector | NOT REPRODUCIBLE FROM ORIGINAL EVIDENCE, not guessed |
+| Windows 3.11 ResourceWarning flake (`test_remediation` CLI subprocess stderr) | technical debt, not in this round |
+
+Changed files: `src/dune_hooks/core.py`, `docs/duplication.md`, `tests/test_duplication_final.py` (new), `tests/negative_controls.py`,
+`DEVELOPMENT_CHECKPOINT.md`. Full regression was deliberately not run locally; the exact-head CI is the gate and is recorded in PR #20.
+Core bytes changed again, so an installed approval needs the normal re-approval after the merge (unchanged consequence of this PR).
+
+Status: READY_FOR_TARGETED_FINAL_REVIEW once the exact-head CI is 10/10. PR #20 stays a Draft. The work stops here.

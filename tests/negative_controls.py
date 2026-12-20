@@ -251,6 +251,7 @@ RM = 'test_remediation.'
 DOCUMENTS = {'docs-boundary-resolver-limits': 'docs/boundaries.md', 'docs-npm-core-identity': 'docs/npm.md',
              'docs-complexity-measure-limit': 'docs/complexity.md', 'docs-complexity-limits-g4': 'docs/complexity.md',
              'docs-complexity-limits-warnings': 'docs/complexity.md',
+             'docs-duplication-cookie-newlines': 'docs/duplication.md', 'docs-duplication-identifier-join': 'docs/duplication.md',
              'docs-analyzer-entries': 'docs/analyzers.md', 'docs-lifecycle-analyzers': 'docs/lifecycle.md',
              'docs-analyzer-contract-three': 'docs/analyzers.md', 'docs-node-trust-assumption': 'docs/analyzers.md',
              'docs-approval-compatibility-evidence': 'docs/analyzers.md', 'docs-approval-snapshot': 'docs/contracts.md',
@@ -744,6 +745,37 @@ MUTATIONS += [
      CL + 'Documentation.test_the_blocking_item_is_not_downgraded'),
     ('docs-complexity-limits-warnings', 'treats warnings as errors', 'is configured',
      CL + 'Documentation.test_the_documentation_states_each_measured_behavior'),
+]
+# Stage 8B final targeted remediation (dot): the encoding cookie under universal newlines (H-1) and Unicode identifiers (H-3).
+DF = 'test_duplication_final.'
+MUTATIONS += [
+    ('duplication-cookie-read-from-raw-bytes', 'io.BytesIO(lines_for_detection).readline', 'io.BytesIO(data).readline',
+     DF + 'CookieWithUniversalNewlines.test_every_line_ending_gives_the_same_items_and_the_parser_agrees'),
+    ('duplication-cookie-cr-not-a-line-end', "lines_for_detection = data.replace(b'\\r\\n', b'\\n').replace(b'\\r', b'\\n')",
+     "lines_for_detection = data.replace(b'\\r\\n', b'\\n')",
+     DF + 'CookieWithUniversalNewlines.test_the_cookie_may_be_on_the_second_line_after_a_shebang_or_comment'),
+    ('duplication-cookie-crlf-not-a-line-end', "lines_for_detection = data.replace(b'\\r\\n', b'\\n').replace(b'\\r', b'\\n')",
+     "lines_for_detection = data.replace(b'\\r', b'\\n')",
+     DF + 'CookieWithUniversalNewlines.test_the_cookie_may_be_on_the_second_line_after_a_shebang_or_comment'),
+    ('duplication-identifier-pieces-not-joined', 'if piece and pending is not None and token.start == pending.end:', 'if False:',
+     DF + 'UnicodeIdentifiers.test_every_valid_identifier_is_accepted_and_spelled_exactly_by_both_tokenizer_shapes'),
+    ('duplication-identifier-join-across-a-gap', 'if piece and pending is not None and token.start == pending.end:',
+     'if piece and pending is not None and token.start[0] == pending.end[0]:',
+     DF + 'Contract.test_pieces_with_a_gap_between_them_are_never_joined'),
+    ('duplication-identifier-any-error-token', 'token.type == tokenize.ERRORTOKEN and identifier_character(token.string, pending is None))',
+     'token.type == tokenize.ERRORTOKEN)',
+     DF + 'Contract.test_lexical_tokens_passes_every_non_identifier_error_token_through_unchanged'),
+    ('duplication-identifier-spelling-altered', 'string=pending.string + token.string,', 'string=(pending.string + token.string).lower(),',
+     DF + 'UnicodeIdentifiers.test_every_valid_identifier_is_accepted_and_spelled_exactly_by_both_tokenizer_shapes'),
+    ('duplication-joined-name-must-be-identifier', 'and not token.string.isidentifier())', 'and False)',
+     DF + 'UnicodeIdentifiers.test_every_invalid_identifier_is_still_a_parse_error_on_both_shapes'),
+    ('duplication-identifier-character-always', 'return len(text) == 1 and (text.isidentifier() if first else (\'a\' + text).isidentifier())',
+     'return len(text) == 1',
+     DF + 'Contract.test_lexical_tokens_passes_every_non_identifier_error_token_through_unchanged'),
+    ('docs-duplication-cookie-newlines', 'The size limit still counts the original bytes', 'The size limit counts something else',
+     DF + 'Documentation.test_the_encoding_and_identifier_contracts_are_documented'),
+    ('docs-duplication-identifier-join', 'must itself be a valid identifier', 'is accepted as it is',
+     DF + 'Documentation.test_the_encoding_and_identifier_contracts_are_documented'),
 ]
 RS = 'test_stage7_remediation.'
 MUTATIONS += [

@@ -1587,7 +1587,12 @@ def source_bytes(data):
 def source_lines(data):
     """Decoded source lines with Python's universal newlines: CRLF, CR and LF all end a physical line (a literal
     newline inside a string is one `\\n`, as the compiler reads it). Explicit `\\r` escape sequences are unchanged."""
-    encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+    # The encoding declaration sits on the first or second physical line, and BytesIO.readline ends a line at LF only: with CR-only
+    # or mixed endings the "first line" would be the whole file and a non-UTF-8 byte anywhere in it would be an invalid
+    # declaration. Detection therefore reads a copy whose endings are universal newlines (a CR byte is never part of a character
+    # in an ASCII-compatible source encoding); the original bytes are what is decoded.
+    lines_for_detection = data.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
+    encoding, _ = tokenize.detect_encoding(io.BytesIO(lines_for_detection).readline)
     text = data.decode(encoding).replace('\r\n', '\n').replace('\r', '\n')
     *whole, last = text.split('\n')
     return [line + '\n' for line in whole] + ([last] if last else [])
@@ -1612,6 +1617,37 @@ def malformed_token(token, inside_fstring):
             or token.type == tokenize.NAME and not token.string.isidentifier())
 
 
+def identifier_character(text, first):
+    """True for one character that can begin (`first`) or continue a Python identifier (XID_Start / XID_Continue, as `str.isidentifier`
+    reads them). Lexical only: no normalization, the character is judged as written."""
+    return len(text) == 1 and (text.isidentifier() if first else ('a' + text).isidentifier())
+
+
+def lexical_tokens(tokens):
+    """`tokenize` tokens with every identifier whole, so one source has one token stream on every Python version.
+
+    The 3.11 tokenizer matches a name with `\\w+` and reports each other character, even a valid identifier character such as a
+    combining mark or the middle dot, as its own ERRORTOKEN; 3.12 returns the identifier as one NAME. Directly adjacent NAME and
+    ERRORTOKEN pieces that are identifier characters are joined into one NAME holding the exact source spelling (no NFKC), and
+    the joined text must itself be a valid identifier. Every other ERRORTOKEN is passed on unchanged and is still rejected by
+    `malformed_token`; pieces with any gap between them are never joined."""
+    pending = None
+    for token in tokens:
+        piece = token.type == tokenize.NAME or (token.type == tokenize.ERRORTOKEN and identifier_character(token.string, pending is None))
+        if piece and pending is not None and token.start == pending.end:
+            pending = pending._replace(string=pending.string + token.string, end=token.end, type=tokenize.NAME)
+            continue
+        if pending is not None:
+            yield pending
+            pending = None
+        if piece:
+            pending = token if token.type == tokenize.NAME else token._replace(type=tokenize.NAME)
+        else:
+            yield token
+    if pending is not None:
+        yield pending
+
+
 def duplication_items(data):
     """The ordered logical lines of one Python source, as comparable items, for Type-1 (exact) duplication.
 
@@ -1630,7 +1666,7 @@ def duplication_items(data):
     items, line, first, depth, opened = [], [], None, 0, None
     try:
         lines = source_lines(data)
-        for token in tokenize.generate_tokens(iter(lines).__next__):
+        for token in lexical_tokens(tokenize.generate_tokens(iter(lines).__next__)):
             if malformed_token(token, depth > 0):
                 raise tokenize.TokenError(f'malformed token {token.string!r} on line {token.start[0]}', token.start)
             if FSTRING_START is not None and token.type == FSTRING_START:
