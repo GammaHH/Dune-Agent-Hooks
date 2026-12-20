@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased - Track C cross-rule invariant tests (PROVISIONAL)
+
+- Add `tests/test_invariants.py` (22 tests) and eight mutation controls covering invariants INV-01..INV-10 with `comments` and `dependencyBoundaries` selected together; see [invariants](docs/invariants.md). No source change: no new defect was found.
+
 ## Unreleased - Stage 8A complexity evaluator (evaluator only, PROVISIONAL)
 
 - Add the deterministic Python complexity evaluator to `core.py` (cyclomatic, nesting, length, parameters, lexical function identity, explicit thresholds, opt-in base-relative ratchet, resource limits). It is not wired to any rule, hook or approval proof yet; rule integration and JavaScript are conditional. See [complexity](docs/complexity.md).
