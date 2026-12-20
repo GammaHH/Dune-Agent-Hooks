@@ -1702,3 +1702,40 @@ Changed files: `src/dune_hooks/core.py`, `docs/duplication.md`, `tests/test_dupl
 Core bytes changed again, so an installed approval needs the normal re-approval after the merge (unchanged consequence of this PR).
 
 Status: READY_FOR_TARGETED_FINAL_REVIEW once the exact-head CI is 10/10. PR #20 stays a Draft. The work stops here.
+
+## Stage 8B final targeted remediation: CI correction on 26dbbc0 (2026-12-21)
+
+The exact-head CI of `26dbbc0096e1be86b3c9e7bed8633187ab6f4c8c` is preserved as failed evidence: `npm distribution` run 50659214208 passed 6/6;
+`Portable regression` run 50659214080 failed on both Python 3.11 jobs (ubuntu and windows; 879 tests, 2 failures each, nothing else) and the
+3.12 jobs passed (`.local/ci-evidence/portable-50659214080-failed.log`). The failing test was my own new
+`UnicodeIdentifiers.test_every_valid_identifier_is_accepted_and_spelled_exactly_by_both_tokenizer_shapes`, subtests `Other_ID_Start` and
+`Other_ID_Start alone` (`\u2118x`, `\u2118`) on the REAL 3.11 tokenizer: status `parse-error`.
+
+Root cause (a defect of the H-3 fix, not of the reviewed code, and the exact risk stated above that the 3.11 shape was rebuilt, not observed):
+CPython 3.11's tokenizer matches `Whitespace + group(..., Name)`. When the regex fails at a character that is not `\w`, the one character it
+reports as ERRORTOKEN is the first WHITESPACE character before it, so `x = \u2118y` gives an ERRORTOKEN `' '` (one per whitespace character),
+then an ERRORTOKEN `\u2118`, then NAME `y`. My `lexical_tokens` joined only the identifier pieces, so the whitespace error token still
+reached `malformed_token` and the legal identifier was rejected. It only affects an identifier whose FIRST character is not `\w` (Other_ID_Start
+such as U+2118, U+212E, U+309B) after whitespace; identifiers that start with a `\w` character and combining marks inside a name were
+correct. I read the 3.11 `Lib/tokenize.py` source (text only) to confirm this; I did not run a 3.11 interpreter (one was fetched to the
+scratchpad and its run was denied by the permission classifier; it was not retried, and nothing from it is evidence here).
+
+Fix (new commit, no rebase): `lexical_tokens` drops a whitespace-only ERRORTOKEN (` `, tab, form feed) only when the token directly after
+it is an adjacent ERRORTOKEN (the character that failed, judged on its own, so a stray `$` or `\u00d7` still rejects the source); a whitespace
+error token anywhere else is passed on and rejected. A "first character" is now "not adjacent to a pending piece". The test shape
+`legacy_tokens` now reproduces the whitespace tokens. Reproduced before the fix, locally on 3.12: the same 2 failures as CI
+(`.local/ci-evidence/local-legacy-shape-with-whitespace-before-fix-26dbbc0.log`); after: 27/27.
+New tests (4): whitespace before a non-`\w` identifier start (space, tab, form feed, runs; parser-checked and identical on both shapes), the
+same whitespace before a character that is NOT an identifier stays `parse-error`, two names in a row stay lexically fine, and a unit test of
+the drop rule with its negatives (non-adjacent, not followed by an error token, alone). New controls (4, all detected):
+`duplication-whitespace-error-token-kept`, `-dropped-anywhere`, `-drop-needs-adjacency`, `-kinds`. Three earlier controls were re-anchored
+to the new code (`-identifier-pieces-not-joined`, `-join-across-a-gap`, `-any-error-token`); their detection was re-run, not assumed. One
+candidate control ("treat every error token as whitespace") was removed because it is an equivalent mutant (the stray character is rejected
+either way); an unkillable mutation is not claimed as a control.
+Exhaustive re-check, now also with `x = <ch>b` and `x =<TAB><ch>` forms, on the real tokenizer and the rebuilt 3.11 shape: 8,895,488
+decisions, 1,096,420 accepted by the parser, 2 mismatches, the same two U+FEFF at the start of a `str` (documented, unchanged)
+(`.local/dot-final/exhaustive-codepoints-after-fix.log`). Totals now: `tests/test_duplication_final.py` 27 tests; 55 `duplication-*` controls
+(42 + 13 new) and 2 `docs-duplication-*` on Windows 3.12, all 57 detected (`.local/dot-final/controls-all-duplication-windows-py312.log`); anchor
+check 438 controls, 0 bad anchors. The counts in the previous section (23 tests, 11 controls) describe `26dbbc0` and are superseded here.
+Lesson recorded: a shape reproduced from reading a tokenizer is a hypothesis; only the real 3.11 CI job is the oracle, and it caught what the
+reconstruction missed. The final head and its CI run IDs are recorded in PR #20.

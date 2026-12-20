@@ -1630,11 +1630,33 @@ def lexical_tokens(tokens):
     combining mark or the middle dot, as its own ERRORTOKEN; 3.12 returns the identifier as one NAME. Directly adjacent NAME and
     ERRORTOKEN pieces that are identifier characters are joined into one NAME holding the exact source spelling (no NFKC), and
     the joined text must itself be a valid identifier. Every other ERRORTOKEN is passed on unchanged and is still rejected by
-    `malformed_token`; pieces with any gap between them are never joined."""
-    pending = None
+    `malformed_token`; pieces with any gap between them are never joined.
+
+    3.11 matches `Whitespace + group(..., Name)`, so when the regex fails at a character that is not `\\w` the one character it
+    reports is the first whitespace character before it: `x = \u2118y` gives an ERRORTOKEN for each space, then one for the
+    character. Such a whitespace-only ERRORTOKEN is dropped only when the token directly after it is also an ERRORTOKEN (the
+    character that failed, which is judged on its own); anywhere else it is passed on and rejected."""
+    pending, blanks = None, []
     for token in tokens:
-        piece = token.type == tokenize.NAME or (token.type == tokenize.ERRORTOKEN and identifier_character(token.string, pending is None))
-        if piece and pending is not None and token.start == pending.end:
+        blank = token.type == tokenize.ERRORTOKEN and token.string in (' ', '\t', '\f')
+        if blanks:
+            if token.type == tokenize.ERRORTOKEN and token.start == blanks[-1].end:
+                if blank:
+                    blanks.append(token)
+                    continue
+                blanks = []
+            else:
+                yield from blanks
+                blanks = []
+        if blank:
+            if pending is not None:
+                yield pending
+                pending = None
+            blanks.append(token)
+            continue
+        joins = pending is not None and token.start == pending.end
+        piece = token.type == tokenize.NAME or (token.type == tokenize.ERRORTOKEN and identifier_character(token.string, not joins))
+        if piece and joins:
             pending = pending._replace(string=pending.string + token.string, end=token.end, type=tokenize.NAME)
             continue
         if pending is not None:
@@ -1646,6 +1668,7 @@ def lexical_tokens(tokens):
             yield token
     if pending is not None:
         yield pending
+    yield from blanks
 
 
 def duplication_items(data):

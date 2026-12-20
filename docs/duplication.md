@@ -67,7 +67,10 @@ items and no windows.
 normalized: NFKC-equal spellings and composed versus decomposed accents stay different tokens and different fingerprints).
 Python 3.11's tokenizer cuts an identifier at every character that is not alphanumeric, so a combining mark or the middle dot
 (`cafe\u0301`, `a\u00b7b`) arrives as a NAME plus ERRORTOKEN pieces; directly adjacent NAME and ERRORTOKEN pieces whose
-characters can begin or continue an identifier are joined, and the joined text must itself be a valid identifier. Every other
+characters can begin or continue an identifier are joined, and the joined text must itself be a valid identifier. When the
+character that fails is the first of the identifier (`x = \u2118y`) 3.11 also reports the whitespace before it as an ERRORTOKEN of its own;
+that whitespace-only error token is dropped only when the token directly after it is an adjacent ERRORTOKEN, and is otherwise
+kept and rejected. Every other
 error token, a gap between pieces, and a joined text that is not an identifier (a combining mark first, `a\u00d7b`, `a$b`, an
 emoji, a no-break space) remain `parse-error`. This is lexical only: it reads the characters, runs no code and judges no
 validity beyond "tokenizes cleanly". Python's own parser is the oracle in the tests, and the 3.11 token shape is also rebuilt on
@@ -155,9 +158,9 @@ each remediated finding and each boundary. Three controls (`duplication-operator
 the version where it is meaningful, never skipped. Which control counts belong to which operating system is in the CI
 summary: the Stage 8B controls are identical on Windows and Linux.
 
-`tests/test_duplication_final.py` (23 tests, final targeted remediation): the encoding cookie under LF, CRLF, CR and mixed
-endings, Unicode identifiers on both the real tokenizer and a rebuilt 3.11 token shape, and the documentation pins. Nine
-more `duplication-*` controls (51 `duplication-*` in total on 3.12) and two `docs-duplication-*` controls cover them.
+`tests/test_duplication_final.py` (27 tests, final targeted remediation): the encoding cookie under LF, CRLF, CR and mixed
+endings, Unicode identifiers on both the real tokenizer and a rebuilt 3.11 token shape, and the documentation pins. Thirteen
+more `duplication-*` controls (55 `duplication-*` in total on 3.12) and two `docs-duplication-*` controls cover them.
 
 ### Purity
 

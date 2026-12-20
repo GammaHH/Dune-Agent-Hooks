@@ -33,16 +33,27 @@ REAL_GENERATE_TOKENS = tokenize.generate_tokens
 
 
 def legacy_tokens(readline):
-    """The token stream of the Python 3.11 tokenizer for identifiers: NAME for each run of `\\w`, one ERRORTOKEN per other character."""
+    """The token stream of the Python 3.11 tokenizer for identifiers.
+
+    3.11 matches `Whitespace + group(..., Name)` with `Name = \\w+`: a run of `\\w` is a NAME, and when the regex fails at a character
+    that is not `\\w` it reports ONE character of ERRORTOKEN starting at the current position, which is the first whitespace
+    character if there is whitespace before it (so `x = \u2118y` gives an ERRORTOKEN ' ' for each space, then ERRORTOKEN for the
+    character, then NAME). The CI jobs that run the real 3.11 found this: it is part of the shape reproduced here."""
+    previous_end = (0, 0)
     for token in REAL_GENERATE_TOKENS(readline):
         if token.type != tokenize.NAME or re.fullmatch(r'\w+', token.string):
             yield token
+            previous_end = token.end
             continue
         row, column = token.start
-        for piece in re.finditer(r'\w+|.', token.string, re.DOTALL):
+        pieces = list(re.finditer(r'\w+|.', token.string, re.DOTALL))
+        if not re.fullmatch(r'\w+', pieces[0].group()) and previous_end[0] == row:
+            for offset, character in enumerate(token.line[previous_end[1]:column]):
+                yield tokenize.TokenInfo(tokenize.ERRORTOKEN, character, (row, previous_end[1] + offset), (row, previous_end[1] + offset + 1), token.line)
+        for piece in pieces:
             kind = tokenize.NAME if re.fullmatch(r'\w+', piece.group()) else tokenize.ERRORTOKEN
             yield tokenize.TokenInfo(kind, piece.group(), (row, column + piece.start()), (row, column + piece.end()), token.line)
-
+        previous_end = token.end
 
 def under_legacy_tokenizer():
     return mock.patch.object(core.tokenize, 'generate_tokens', legacy_tokens)
@@ -187,9 +198,45 @@ class UnicodeIdentifiers(unittest.TestCase):
                 text = f'{name} = 1\nresult = {name} + 2\n'
                 self.assertTrue(parser_accepts(text) and name.isidentifier())
                 real, legacy = self.run_both(text)
-                self.assertEqual(real[0], 'ok')
+                reason = core.duplication_items(text.encode('utf-8')).get('message')
+                self.assertEqual(real[0], 'ok', f'{name.encode("unicode_escape").decode()}: {reason}')
                 self.assertEqual(real, legacy)
                 self.assertEqual(real[1], [(name, '=', '1'), ('result', '=', name, '+', '2')])
+
+    def test_whitespace_before_an_identifier_that_starts_with_a_non_word_character(self):
+        # The real 3.11 tokenizer reports the whitespace before such a character as ERRORTOKEN first (found by the 3.11 CI jobs).
+        for gap in (' ', '  ', '\t', ' \t ', '\f'):
+            for name in ('\u2118x', '\u2118', '\u2118\u0301', '\u212ea', '\u309bx'):
+                text = f'x ={gap}{name}\n'
+                with self.subTest(gap=gap.encode('unicode_escape').decode(), name=name.encode('unicode_escape').decode()):
+                    expected = parser_accepts(text)
+                    real, legacy = self.run_both(text)
+                    self.assertEqual((real[0] == 'ok', legacy[0] == 'ok'), (expected, expected))
+                    if expected:
+                        self.assertEqual(real, legacy)
+                        self.assertEqual(real[1], [('x', '=', name)])
+        for text in ('a, \u2118b = 1, 2\n', 'a  ,  \u2118 = 1, 2\n', 'if a:\n    \u2118b = 1\n', '(\u2118b, \u2118c) = 1, 2\n'):
+            with self.subTest(text=text.encode('unicode_escape').decode()):
+                self.assertTrue(parser_accepts(text))
+                real, legacy = self.run_both(text)
+                self.assertEqual(real[0], 'ok')
+                self.assertEqual(real, legacy)
+
+    def test_two_names_in_a_row_are_lexically_fine_exactly_like_the_ascii_case(self):
+        # The evaluator is lexical only: `a b` is not Python but it tokenizes cleanly, with ASCII and with the 3.11 whitespace artefact.
+        for text, tokens in (('a b\n', ('a', 'b')), ('a \u2118b\n', ('a', '\u2118b')), ('a\t\u2118\n', ('a', '\u2118'))):
+            with self.subTest(text=text.encode('unicode_escape').decode()):
+                real, legacy = self.run_both(text)
+                self.assertEqual((real[0], legacy[0]), ('ok', 'ok'))
+                self.assertEqual(real[1], [tokens])
+                self.assertEqual(real, legacy)
+
+    def test_whitespace_before_a_character_that_is_not_an_identifier_is_still_an_error(self):
+        for text in ('x = $\n', 'x =  $\n', 'x =\t?\n', 'x = \u00d7y\n', 'x = \u0301y\n', 'x = a  \u0301\n', 'x = \u00b7\n', 'x = 1 \u2118\u00d7\n'):
+            with self.subTest(text=text.encode('unicode_escape').decode()):
+                self.assertFalse(parser_accepts(text))
+                real, legacy = self.run_both(text)
+                self.assertEqual((real[0], legacy[0]), ('parse-error', 'parse-error'))
 
     def test_the_spelling_is_the_exact_source_and_never_normalized(self):
         for fullwidth, normalized in (('\uff21\uff22', 'AB'), ('a\ufb01b', 'afib'), ('\u212a', 'K'), ('a\u0344b', 'a\u0308\u0301b')):
@@ -298,6 +345,30 @@ class Contract(unittest.TestCase):
         self.assertFalse(core.identifier_character('$', False))
         self.assertFalse(core.identifier_character('ab', False))
 
+    def test_a_whitespace_error_token_is_dropped_only_before_an_adjacent_error_token(self):
+        def piece(kind, text, start, end):
+            return tokenize.TokenInfo(kind, text, (1, start), (1, end), '')
+        name, space, tab, mark = (piece(tokenize.NAME, 'a', 0, 1), piece(tokenize.ERRORTOKEN, ' ', 1, 2),
+                                  piece(tokenize.ERRORTOKEN, '\t', 2, 3), piece(tokenize.ERRORTOKEN, '\u2118', 3, 4))
+        # the failed character follows the whitespace directly: the whitespace is the tokenizer's artefact and goes, the name is whole
+        self.assertEqual([(token.type, token.string) for token in core.lexical_tokens([name, space, tab, mark])],
+                         [(tokenize.NAME, 'a'), (tokenize.NAME, '\u2118')])
+        # a whitespace error token that is not followed by an error token is kept (and the source is then rejected)
+        after_name = [name, space, piece(tokenize.NAME, 'b', 2, 3)]
+        self.assertEqual(list(core.lexical_tokens(after_name)), after_name)
+        alone = [name, space]
+        self.assertEqual(list(core.lexical_tokens(alone)), alone)
+        # a gap between the whitespace and the error token that follows keeps the whitespace too
+        far = piece(tokenize.ERRORTOKEN, '\u2118', 6, 7)
+        self.assertEqual([token.string for token in core.lexical_tokens([name, space, far])], ['a', ' ', '\u2118'])
+        for kept in (after_name, alone, [name, space, far]):
+            def tokens(readline, kept=kept):
+                yield from kept
+                yield tokenize.TokenInfo(tokenize.NEWLINE, '\n', (1, 20), (1, 21), '')
+                yield tokenize.TokenInfo(tokenize.ENDMARKER, '', (2, 0), (2, 0), '')
+            with mock.patch.object(core.tokenize, 'generate_tokens', tokens):
+                self.assertEqual(core.duplication_items('a b\n')['status'], 'parse-error')
+
     def test_pieces_with_a_gap_between_them_are_never_joined(self):
         def tokens(readline):
             line = 'a \u0301b\n'
@@ -333,7 +404,7 @@ class Documentation(unittest.TestCase):
         for phrase in ('as universal newlines read them', 'The size limit still counts the original bytes',
                        'A cookie on the third line is not a cookie', '**Unicode identifiers.**', 'spelled exactly as written',
                        'never normalized', 'directly adjacent NAME and ERRORTOKEN pieces', 'must itself be a valid identifier',
-                       'a gap between pieces', "Python's own parser is the oracle", 'U+FEFF is a byte-order mark'):
+                       'a gap between pieces', 'whitespace-only error token is dropped only when the token directly after it is an adjacent ERRORTOKEN', "Python's own parser is the oracle", 'U+FEFF is a byte-order mark'):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, self.TEXT)
 
