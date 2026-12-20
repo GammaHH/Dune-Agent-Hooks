@@ -1321,3 +1321,42 @@ and docs/boundaries.md. Known residual risks are unchanged and documented (case-
 the decoded static specifier only).
 
 CI for the pushed head is recorded in PR #18. The work stops here until the independent review.
+
+## Track C cross-rule invariant tests (PROVISIONAL, 2026-12-19)
+
+Branch `claude/trackc-invariants` (worktree `D:\Dune-TrackC`), cut from `claude/stage7-integration` @ `f6e521f`.
+`tests/test_invariants.py` (22 tests, INV-01..INV-10 with `comments` and `dependencyBoundaries` selected together) and
+eight controls (`inv-*`, `cli-inv-*`, all detected in an isolated run); `docs/invariants.md` maps each invariant to its
+tests and states which have no dedicated control (INV-07, INV-09, INV-10). No source change: no new defect found.
+Full regression (`.local/regression-20261218T1944418655760Z`): **638 tests OK, 306/306 controls detected, sourceRestored=true, liveSettingsUnchanged=true**, Core SHA-256 `b790affd8f59df9103323edad4293635d2c278608caf0a55de796b37c22ef3d9` (identical to `f6e521f`: no source change). CI pending until the PR runs; not accepted.
+
+## Track C final integration (2026-12-20)
+
+Authority: "Dune V2 - Track C / Stage 8A / Stage 8B Final Closure", Phase A. Starting identities were verified before any work:
+origin/main ef0f9a04e89ef8f4980bcf4619d01cc0c05ad784 (Stages 4-7 accepted and merged), PR #21 head
+55cdaa54a15160c2f37adaa0f61f392c2889ebe4, worktree D:\Dune-TrackC clean. Track C stays test-only. Nothing is merged by this
+work, no acceptance is claimed, no Governance Core file is touched.
+
+Integration. `git merge --no-ff origin/main` (merge commit f9b33167a2608209147eae101bfa2bcdcdb000c1, tree
+069b7cf67976af439ffc3d4058315167eeda9381; parents 55cdaa5 and ef0f9a0). No rebase, no force-push. One textual conflict,
+DEVELOPMENT_CHECKPOINT.md, resolved by keeping both histories (main's sections, then Track C's); tests/negative_controls.py and
+CHANGELOG.md merged without conflict. Against main the tree differs only by the five Track C files (CHANGELOG.md,
+DEVELOPMENT_CHECKPOINT.md, docs/invariants.md, tests/negative_controls.py, tests/test_invariants.py); `git diff origin/main
+HEAD -- src npm .github` is empty. The invariants therefore run against the final accepted Stage 6/7 Core (analyzer js-family
+contract 3, pack 1.1.0 with `imports`, `dependencyBoundaries` including the DAH-B-05 recheck) and the accepted Stage 4 npm tree.
+
+Finding disposition. No product defect found: all 22 invariant tests (INV-01..INV-10, comments and dependencyBoundaries selected
+together) pass unchanged on the final Core; no test or control was edited, skipped or weakened for the integration. Nothing to
+report to the CTO.
+
+Results (Windows 11, Python 3.12.10, Node v24.19.0; Python 3.11, Linux and macOS are covered by CI only):
+- Targeted: `test_invariants` 22 tests OK; the 8 invariant controls (`inv-*`, `cli-inv-*`) all detected in an isolated run
+  (`.local/controls-inv-windows-py312.log`); anchor check 352 controls, 0 bad anchors.
+- Final-candidate full regression `.local/regression-20261220T0906385128492Z`: 736 permanent tests OK (714 on main plus 22),
+  352/352 mutation controls detected (344 plus 8), sourceRestored=true, liveSettingsUnchanged=true, Core SHA-256
+  879e517eac63ca13c7ed9705c89bccea193dd9786f705407bebcf588efd6ff81 (identical to main's).
+- Stage 4 npm compatibility: the npm tree and the acceptance guard are byte-identical to main and the Core is unchanged, so the
+  npm distribution workflow is the gate (recorded in PR #21).
+
+Residual risks (unchanged, from docs/invariants.md): INV-07, INV-09 and INV-10 have no dedicated mutation control; the
+invariants are tests of the shipped behavior, not proofs. The work stops here for the independent review.
