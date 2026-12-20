@@ -1,0 +1,47 @@
+name: npm distribution
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  npm:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ['3.11', '3.12']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          set-safe-directory: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Verify candidate, reproduce twice, exercise installed CLI and mutation controls
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_HEAD) { throw 'Unexpected checkout' }
+          if ($IsWindows) {
+            $env:TEMP = $env:RUNNER_TEMP
+            $env:TMP = $env:RUNNER_TEMP
+          }
+          node --version
+          Write-Host "npm version is recorded in identity.json"
+          python -X utf8 npm/scripts/accept.py "$env:RUNNER_TEMP/distribution"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: identity-${{ matrix.os }}-${{ matrix.python }}
+          path: ${{ runner.temp }}/distribution/identity.json
+          if-no-files-found: error

@@ -1,0 +1,30 @@
+{
+  "name": "@gammahh/dune",
+  "version": "0.1.0",
+  "description": "npm distribution PoC for Dune Agent Hooks: launches the bundled Python CLI (provisional, not published)",
+  "license": "UNLICENSED",
+  "private": false,
+  "bin": {
+    "dune": "bin/dune.js",
+    "dune-npm": "bin/dune-npm.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "python/",
+    "MANIFEST.json",
+    "README.md"
+  ],
+  "engines": {
+    "node": "24.x"
+  },
+  "os": [
+    "win32",
+    "linux",
+    "darwin"
+  ],
+  "scripts": {
+    "bundle": "node scripts/bundle.js",
+    "test": "node --test test/"
+  }
+}

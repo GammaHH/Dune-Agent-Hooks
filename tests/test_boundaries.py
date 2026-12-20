@@ -236,11 +236,11 @@ class Validation(Boundaries):
         self.assertNotIn('dune:rule-contracts', plain)
         CORE.save(self.repo / '.dune-hook.json', {'schemaVersion': 1, 'rules': {RULE: self.rule(pins=PIN)}})
         selected = core.adapter(self.repo)[3]
-        self.assertEqual(selected.get('dune:rule-contracts'), core.digest(core.encode({'analyzer:js-family': 2})))
+        self.assertEqual(selected.get('dune:rule-contracts'), core.digest(core.encode({'analyzer:js-family': 3})))
         CORE.save(self.repo / '.dune-hook.json', {'schemaVersion': 1, 'rules': {
             RULE: self.rule(pins=PIN), 'comments': {'base': self.base, 'analyzers': PIN}}})
         both = core.adapter(self.repo)[3]
-        self.assertEqual(both.get('dune:rule-contracts'), core.digest(core.encode({'comments': 2, 'analyzer:js-family': 2})))
+        self.assertEqual(both.get('dune:rule-contracts'), core.digest(core.encode({'comments': 2, 'analyzer:js-family': 3})))
         self.assertEqual(CORE.adapter(self.repo)[3], both)
 
 
