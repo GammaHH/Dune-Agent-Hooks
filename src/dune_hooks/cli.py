@@ -735,13 +735,13 @@ def analyzer_report(root, home):
     snapshot = core.adapter_snapshot(root) if core.adapter_present(root) else None
     selected = selected_analyzers(snapshot.rules) if snapshot else {}
     parsers = core.parser_report(root)
-    node = shutil.which('node')
+    node, node_message = core.trusted_node(root)
     proof = snapshot.proof if snapshot else None
     return {'project': str(root), 'protocol': core.ANALYZER_PROTOCOL,
             'analyzers': {name: {'contract': item['contract'], 'version': item['version'], 'suffixes': list(item['suffixes']),
                                  'capabilities': list(item['capabilities']), 'parsers': list(item['parsers']),
                                  'executesProjectCode': True, 'optIn': True} for name, item in core.ANALYZERS.items()},
-            'node': {'available': node is not None, 'path': node},
+            'node': {'available': node is not None, 'path': node, 'message': node_message},
             'parsers': parsers,
             'selected': {name: {**pin, 'pinMatchesInstalledFile': (parsers.get(f'{name}:{pin["parser"]}') or {}).get('sha256') == pin['sha256']}
                          for name, pin in selected.items()},

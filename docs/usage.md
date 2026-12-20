@@ -188,8 +188,8 @@ naming them. JavaScript and TypeScript comments can be checked with a real parse
 [`js-family` analyzer](analyzers.md) (`rules.comments.analyzers`): it runs only for an approved adapter that pins the
 exact CommonJS `@babel/parser` file, and a missing, changed or failing parser blocks instead of passing. It starts only
 from the Stop hook, `dune check --analyzers` and `dune policy syntax`, each on one approved adapter snapshot, and the
-loader restriction it applies is not an operating-system sandbox. The pack is at analyzer contract 2: an approval
-made for the unreleased contract 1 is stale and the adapter must be approved again. Other languages still need a
+loader restriction it applies is not an operating-system sandbox. The pack is at analyzer contract 3: an approval
+made for the unreleased contract 1 or 2 is stale and the adapter must be approved again. Other languages still need a
 project `checker`.
 
 `comments.onUnchecked` chooses what a changed file of such a language means: `"report"` (the default and the

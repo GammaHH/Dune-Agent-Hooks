@@ -249,7 +249,7 @@ class ApprovalSnapshot(base.Analyzers):
         proof = core.adapter(self.repo)[3]
         self.assertEqual(CORE.read_json(self.store), {'claude:' + str(self.repo): proof})
         self.assertIn('sha256 ' + proof['.dune-hook.json'], out)
-        self.assertIn('analyzer contracts: {\'js-family\': 2}', out)
+        self.assertIn('analyzer contracts: {\'js-family\': 3}', out)
         self.assertIn('EXECUTES PROJECT CODE: analyzer js-family', out)
 
     def test_the_review_reads_the_adapter_once_and_shows_what_the_proof_covers(self):
@@ -417,14 +417,14 @@ class ApprovalSnapshot(base.Analyzers):
 
 
 class ContractVersion(base.Analyzers):
-    """analyzer:js-family contract 2: a contract 1 approval is stale; adapters without an analyzer are unaffected."""
+    """analyzer:js-family contract 3: approvals recorded under contract 1 or 2 are stale; adapters without an analyzer are unaffected."""
 
     def proof_under(self, contract):
         with patch.dict(core.ANALYZERS['js-family'], {'contract': contract}):
             return core.adapter(self.repo)[3]
 
-    def test_the_contract_is_two_and_the_protocol_is_still_one(self):
-        self.assertEqual((core.ANALYZERS['js-family']['contract'], core.ANALYZER_PROTOCOL), (2, 1))
+    def test_the_contract_is_three_and_the_protocol_is_still_one(self):
+        self.assertEqual((core.ANALYZERS['js-family']['contract'], core.ANALYZER_PROTOCOL), (3, 1))
         self.assertEqual({name: item['contract'] for name, item in core.RULES.items()},
                          {'exceptionHandlers': 1, 'restrictedDelays': 1, 'restrictedApis': 1, 'comments': 2,
                           'dependencyBoundaries': 1, 'sha256': 1, 'evidence': 1})
@@ -445,11 +445,11 @@ class ContractVersion(base.Analyzers):
 
     def test_an_adapter_that_selects_an_analyzer_gets_a_different_proof(self):
         self.adapter_with()
-        old, new = self.proof_under(1), self.proof_under(2)
+        old, new = self.proof_under(2), self.proof_under(3)
         self.assertNotEqual(old['dune:rule-contracts'], new['dune:rule-contracts'])
         self.assertEqual({k: v for k, v in old.items() if k != 'dune:rule-contracts'},
                          {k: v for k, v in new.items() if k != 'dune:rule-contracts'})
-        self.assertEqual(new['dune:rule-contracts'], core.digest(core.encode({'comments': 2, 'analyzer:js-family': 2})))
+        self.assertEqual(new['dune:rule-contracts'], core.digest(core.encode({'comments': 2, 'analyzer:js-family': 3})))
         self.assertEqual(core.adapter(self.repo)[3], new)
 
     def store(self, proof):
@@ -510,7 +510,7 @@ class ContractVersion(base.Analyzers):
         policy = CORE.read_json(self.repo / '.dune-hook.json')
         current, older = core.adapter(self.repo)[3], self.proof_under(1)
         info = {'contracts': {'comments': 2}, 'integrity': 'verified', 'adapterSchema': 1}
-        old_core, new_core = {**info, 'analyzers': {'js-family': 1}}, {**info, 'analyzers': {'js-family': 2}}
+        old_core, new_core = {**info, 'analyzers': {'js-family': 1}}, {**info, 'analyzers': {'js-family': 3}}
         self.assertEqual(lifecycle.predicted(old_core, policy, current, current), 'stale')
         self.assertEqual(lifecycle.predicted(new_core, policy, current, older), 'stale')
         self.assertEqual(lifecycle.predicted(new_core, policy, current, current), 'current')
@@ -829,11 +829,11 @@ class Documentation(unittest.TestCase):
     def read(self, name):
         return (ROOT / name).read_text(encoding='utf-8')
 
-    def test_the_analyzer_contract_is_two_everywhere_it_is_described(self):
+    def test_the_analyzer_contract_is_three_everywhere_it_is_described(self):
         for name in ('docs/analyzers.md', 'docs/contracts.md', 'docs/lifecycle.md', 'docs/cli.md', 'docs/usage.md',
                      'CHANGELOG.md', 'DEVELOPMENT_CHECKPOINT.md'):
             with self.subTest(name=name):
-                self.assertIn('analyzer contract 2', self.read(name))
+                self.assertIn('analyzer contract 3', self.read(name))
         analyzers = self.read('docs/analyzers.md')
         for phrase in ('prerelease', 'contract 1', 're-approval', 'protocol 1', 'wire'):
             self.assertIn(phrase, analyzers)

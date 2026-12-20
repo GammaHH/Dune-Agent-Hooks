@@ -111,8 +111,8 @@ refuses unless the current adapter is already approved for an agent (exit 1, not
 `dune policy syntax`; if the adapter changes after the snapshot is read, no analyzer starts and the command exits 1.
 Reports then carry `rules.comments.analyzers` (status, parser name/version/sha256, file count) and `executed` names
 the pinned analyzer. In `inventory`, findings never change the exit code, but an authorized analyzer that did not
-finish exits 1 and keeps the partial report (see above). The JavaScript-family pack is at analyzer contract 2: an approval recorded
-against the unreleased contract 1 reads `stale: rule contract changed` until the adapter is approved again. Files that
+finish exits 1 and keeps the partial report (see above). The JavaScript-family pack is at analyzer contract 3: an approval recorded
+against the unreleased contract 1 or 2 reads `stale: rule contract changed` until the adapter is approved again. Files that
 need no analysis (unchanged, out of scope, or covered by the rename exemption) are never sent to the analyzer, and an
 analyzer failure is never hidden by a rename or the baseline.
 
