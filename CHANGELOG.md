@@ -4,6 +4,10 @@
 
 - Add `tests/test_invariants.py` (22 tests) and eight mutation controls covering invariants INV-01..INV-10 with `comments` and `dependencyBoundaries` selected together; see [invariants](docs/invariants.md). No source change: no new defect was found.
 
+## Unreleased - Stage 8A complexity evaluator (evaluator only, PROVISIONAL)
+
+- Add the deterministic Python complexity evaluator to `core.py` (cyclomatic, nesting, length, parameters, lexical function identity, explicit thresholds, opt-in base-relative ratchet, resource limits). It is not wired to any rule, hook or approval proof yet; rule integration and JavaScript are conditional. See [complexity](docs/complexity.md).
+
 ## Unreleased - Stage 7 dependency boundaries (stacked on Stage 6)
 
 - DAH-B-05: the file-name prefilter of the asset recheck is removed. Adding a forbidden asset or removing a non-source file re-judges every JavaScript-family importer in scope, so an escape sequence in a specifier or an alias that names the file itself can no longer hide a new forbidden edge (HEAD, Index and Working Tree each judged on their own; failures, limits and an exhausted budget still block). Provisional until the final integration with the accepted main.

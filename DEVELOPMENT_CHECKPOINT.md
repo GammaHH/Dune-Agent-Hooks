@@ -1360,3 +1360,125 @@ Results (Windows 11, Python 3.12.10, Node v24.19.0; Python 3.11, Linux and macOS
 
 Residual risks (unchanged, from docs/invariants.md): INV-07, INV-09 and INV-10 have no dedicated mutation control; the
 invariants are tests of the shipped behavior, not proofs. The work stops here for the independent review.
+
+## Stage 8A complexity evaluator (PROVISIONAL, 2026-12-19)
+
+Branch `claude/stage8a-complexity` (worktree `D:\Dune-Stage8A`), cut from `claude/stage7-integration` @ `f6e521f`.
+Evaluator only: `function_metrics`, `complexity_thresholds`, `complexity_findings` in `core.py`; `docs/complexity.md`;
+`tests/test_complexity.py` (18 tests) with hand-derived golden fixtures `tests/golden/complexity.json` (7 cases); 16
+controls `complexity-*` (all detected in an isolated run). IMPLEMENTED/VERIFIED locally for the evaluator.
+CONDITIONAL: rule integration, adapter schema, approval contract, JavaScript capability. Full regression (`.local/regression-20261218T1902559602151Z`): **634 tests OK, 314/314 controls detected, sourceRestored=true, liveSettingsUnchanged=true**, Core SHA-256 `8b05fcab266852fb3fcf5a61c007fb8f68ac4016e21b87b224afac94a1bcd66c`. CI is pending until a PR exists; not accepted.
+
+## Stage 8A final integration (2026-12-20)
+
+Authority: "Dune V2 - Track C / Stage 8A / Stage 8B Final Closure", Phase B. Starting identities verified before work: origin/main
+ef0f9a04e89ef8f4980bcf4619d01cc0c05ad784, PR #19 head 52bea214bee6deb71c1d293207747a2e10503682, worktree D:\Dune-Stage8A clean.
+The original evaluator specification (docs/complexity.md) is unchanged in meaning; Stage 8A stays evaluator-only: it is not
+a catalog rule, not in the adapter, the approval proof, the hooks or the CLI. Nothing is merged and no acceptance is claimed.
+
+Integration. `git merge --no-ff origin/main` (merge commit 8c3b235f6ecf4c41d1deb2b1d2876ecdb1d2c71c, tree
+8988005248c1db0e548696b3cf583d4b37880faa; parents 52bea21 and ef0f9a0). One textual conflict, DEVELOPMENT_CHECKPOINT.md, resolved by
+keeping both histories; src/dune_hooks/core.py, tests/negative_controls.py and CHANGELOG.md merged without conflict. Against main
+the tree differed only by the seven Stage 8A files. Core bytes change (the evaluator lives in the hash-pinned core.py), so the
+Stage 4 acceptance guard (revised in PR #16: Core is verified against the exact candidate revision) is the relevant gate.
+
+Verification against the Phase B list (what was run, not assumed):
+- Complexity calculation, threshold boundary, baseline/candidate (ratchet), determinism, failure semantics: the existing 18
+  tests of tests/test_complexity.py and 16 hand-derived golden/limit mutation controls pass unchanged on the merged Core.
+- New permanent tests/test_complexity_closure.py (20 tests): the shipped limits at and one past their boundary (exactly 1 MiB
+  and 5000 functions measured, one more is a limit; bytes counted as UTF-8 bytes), unmeasurable sources return no functions and
+  a message, output identical across processes with different hash seeds, findings order independent of function order, one
+  source's metrics independent of other sources, inputs never mutated, malformed thresholds rejected before comparison, no
+  project code executed and no file created, and the evaluator-only claim (not in RULES, ANALYZERS or validate_rules; not
+  referenced from any Core function outside the evaluator nor from cli/proposals/lifecycle; not in the adapter approval
+  proof; documentation states what is not claimed). 9 new controls (all detected).
+- Scope isolation: the evaluator takes one source at a time and reads nothing else; there is no scope, snapshot or Git handling
+  to isolate until an integration exists (see gap G3).
+- Existing Analyzer and Dependency Boundary: unchanged by this work; the full regression and CI include their suites.
+
+Finding (found by this closure, fixed): FINDING-8A-1. An `elif` chain of about a thousand branches raised an uncaught
+RecursionError out of `function_metrics` (nesting_depth recurses once per nested block), which violates the documented rule
+that an unmeasurable source is a `limit` status and never a pass. Reproduced first: `.local/deep/before-fix-deep-sources.log`
+(three genuine RecursionError failures plus one wrong expectation of mine, 200 branches have cyclomatic 201) and
+`.local/deep/before-fix-deep-sources-2.log` (after correcting my expectation: 2 failures and 2 errors, all the RecursionError).
+Fix (commit db04fdfa34289270bbdba0973b8ab020e8faa833): `function_record` is guarded in `function_metrics` and returns status
+`limit`, message `too deeply nested to measure`; metrics of every source that measured before are unchanged. Tests
+`DeepSources` (3) and controls `complexity-recursion-uncaught`, `docs-complexity-measure-limit`; docs/complexity.md names the
+limit. The other deep inputs probed (99 nested ifs, 20000-operand BoolOp, 3000-term chains, 90 nested functions) already
+returned ok, parse-error or limit.
+
+Integration gaps for CTO ruling (nothing below is built; each is a decision, not a defect of the evaluator):
+- G1 Rule and adapter: no rule name, configuration schema (thresholds, include/exclude, base, ratchet, modes, onUnchecked), proposal
+  schema, lifecycle inspect/compare signals or skill documentation exist.
+- G2 Approval: the rule would need a contract number in the `dune:rule-contracts` proof; the Core bytes already change with this PR, so
+  every installation needs the normal re-approval after the merge, independent of integration.
+- G3 Scope, snapshot and base: the evaluator receives one source; which files, which snapshot (working tree, index, HEAD) and which
+  approved base are measured, and how renames and moves (a renamed function is a new function) are treated, are undefined.
+- G4 Failure mapping: `parse-error` and `limit` are data. `complexity_findings` returns no findings for a source without
+  functions, so an integration that forgets to read the status would pass an unmeasurable file. A blocking mapping, as the other
+  rules have, must be specified; an alternative is to make the findings function itself report the status.
+- G5 Input type: the byte limit is exact for bytes; for `str` input it counts characters (the 8B evaluator encodes text first).
+  The integration must pass bytes or the evaluator should normalise like 8B.
+- G6 Language scope: Python only; JavaScript-family complexity needs an analyzer capability and a contract decision.
+- G7 No time budget: the work is bounded by the byte and function limits, not by seconds.
+
+Results on db04fdfa34289270bbdba0973b8ab020e8faa833 (Windows 11, Python 3.12.10, Node v24.19.0; Python 3.11, Linux and macOS are
+covered by CI only):
+- Full regression `.local/regression-20261220T1017275907235Z`: 752 permanent tests OK (714 on main + 18 existing complexity + 20 new);
+  369/369 mutation controls detected (344 + 16 existing + 9 new), sourceRestored=true, liveSettingsUnchanged=true; anchor check 0 bad
+  anchors. Core SHA-256 daa770e81dcc61f6df9dc71fadf7a4acde285ca6eb2d06b38c3984e96f4a10c1 (Core changes: the evaluator plus the fix).
+- Official `python npm/scripts/accept.py` (unchanged invocation) on this Core-changing candidate: exit 0, both clones SOURCE_VERIFIED,
+  reproduced 26fa5e8a...cf42, node suites 62 tests (54 pass, 0 fail, 8 POSIX-only skipped), npm controls 35/35, live settings unchanged
+  (`.local/npm-accept-final2.log`). The same acceptance on d9b699f (before the fix) also exited 0.
+- Packaged CLI vs source CLI: 14 operations identical; the bundled adapter proof (analyzer js-family contract 3) equals the source
+  proof and an independently computed digest; the packaged rule catalog does not list a complexity rule; no approvals.json or home
+  content was created (`.local/packaged-cli-differential-final.json`).
+- Isolated control runs: `.local/controls-complexity-windows-py312.log`, `.local/controls-complexity-recursion-windows-py312.log`.
+
+Residual risks: G1-G7 above are open decisions; FINDING-8A-1 is the only defect found and is fixed; deeper adversarial shapes beyond
+those probed may exist. CI for the pushed head is recorded in PR #19. The work stops here for the independent targeted review.
+
+## Stage 8A final integration closure (2026-12-20)
+
+Authority: "Dune V2 - Stage 8A Final Integration Closure" (Integration Only). CTO disposition: Duet independent review of PR #21
+APPROVE and of PR #19 (head e51e807ab240bf9c0455ce4bfb54e44280d8acc2) APPROVE, evaluator-only, no blocking findings; review ZIP
+SHA-256 84c870376b8646b737d19af34357ab0b93aa0b9ab0d76847adaa1abbb2647f8a (not available in this session; its findings are cited
+here only by the identifiers the CTO disposition names). PR #21 was verified MERGED (merge commit
+1862c91bc84c42d30c7e36353d6fdfaec7540f1b) before any step. No feature was added and the Complexity rule is not enabled.
+
+Integration. `git merge --no-ff origin/main` into claude/stage8a-complexity: merge commit
+5685a1402623d8aa6888f51e6ff44aa88194504f, tree 5bbe2b8f5d66f597531ad1d676c258082aa3ab61, parents e51e807 (the reviewed head) and
+1862c91 (main). No rebase, no force-push; the reviewed head is a parent.
+
+Reviewed source identity. `src/` of the merge commit is byte-identical to the reviewed head: core.py blob
+5f0cc46fca7ebe066ca98783bacc0453cdfe7d7d in both; `git diff e51e807 HEAD -- src` is empty. The Stage 8A tests
+(tests/test_complexity.py, tests/test_complexity_closure.py), tests/golden/complexity.json and docs/complexity.md are also
+byte-identical to the reviewed head. Main's Core (blob 8f113791...) lacks the evaluator; the merge adds nothing to Core beyond the reviewed
+evaluator, and Track C added only tests and documentation. Governance, the Approval Contract and Hook behavior are unchanged.
+
+Conflict resolution matrix (the three textual conflicts Duet predicted; both sides kept whole, nothing dropped):
+| File | Side from main (PR #21 Track C) | Side from PR #19 (Stage 8A) | Resolution |
+|---|---|---|---|
+| CHANGELOG.md | "Unreleased - Track C cross-rule invariant tests" section | "Unreleased - Stage 8A complexity evaluator" section | Track C section first, then Stage 8A |
+| DEVELOPMENT_CHECKPOINT.md | Track C final integration section | Stage 8A final integration section and the earlier Stage 8A section | main's sections first, then Stage 8A's |
+| tests/negative_controls.py | `IV` list: 8 invariant controls (`inv-*`, `cli-inv-*`) | `CX` list (16) and `CC` list (9) complexity controls | complexity lists, closing bracket, then the invariant list; 377 controls, 0 bad anchors |
+
+Targeted results (Windows 11, Python 3.12.10; no full local regression by instruction, the exact-head CI is the gate):
+- tests/test_complexity.py + tests/test_complexity_closure.py + tests/test_invariants.py: 60 tests OK (18 + 20 + 22).
+- Controls run in isolation (`.local/controls-merge-targeted-windows-py312.log`): 33/33 detected (25 complexity including the docs
+  control, 8 invariant). Anchor check: 377 controls, 0 bad anchors (369 on the reviewed head plus the 8 Track C controls).
+- Expected totals the full CI run must show: 774 permanent tests (752 + 22) and 377 Windows controls (Linux two fewer); the PR
+  comment records the CI run IDs and the observed counts.
+
+Non-blocking debt register (carried unchanged; nothing is fixed or extended in this closure):
+- TC-01 (Track C) and 8A-T1 (Stage 8A): non-blocking findings of the independent review; details are in Duet's review package.
+- G1-G9: integration conditions for any future Complexity Hook Rule. Known from this checkpoint (gaps recorded in "Stage 8A final
+  integration (2026-12-20)"): G1 rule/adapter/proposal schema; G2 approval contract number; G3 scope, snapshot, base and rename
+  handling; G4 failure mapping (`complexity_findings` yields nothing for an unmeasurable source, so the caller must read the status);
+  G5 byte limit exact for bytes, character count for `str`; G6 JavaScript-family; G7 no time budget. G8 and G9 were added by the
+  review and are not reproduced in this session.
+- Core bytes of this PR differ from main's, so an installed approval needs the normal re-approval after the merge.
+- Track C residual risks (INV-07, INV-09, INV-10 have no dedicated control) are unchanged.
+
+Status: READY_FOR_TARGETED_DELTA_REVIEW. PR #19 stays a Draft; nothing is merged, published or deployed; Stage 8B is not
+integrated; Stage 9 stays frozen.

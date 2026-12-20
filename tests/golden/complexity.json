@@ -1,0 +1,116 @@
+{
+  "description": "Golden metrics for core.function_metrics. Sources are hand-written; expected values were derived by hand from the stated rules (docs/complexity.md), not copied from program output.",
+  "cases": [
+    {
+      "name": "parameters-and-minimum",
+      "why": "All parameter kinds counted once each; a straight function is cyclomatic 1, nesting 0.",
+      "source": "def f(a, b=1, *args, c, **kw):\n    return a\n",
+      "functions": [
+        {
+          "identity": "f",
+          "cyclomatic": 1,
+          "nesting": 0,
+          "length": 2,
+          "parameters": 5
+        }
+      ]
+    },
+    {
+      "name": "branches-boolops-comprehension",
+      "why": "if, for, nested if, and/or operands, elif, comprehension for+if: 1+1+1+1+2+1+2 = 9; for/if nesting 3; elif does not nest.",
+      "source": "def g(x):\n    if x > 0:\n        for i in range(x):\n            if i % 2 and x > 3 or i == 5:\n                pass\n    elif x < 0:\n        return -1\n    else:\n        return 0\n    return [i for i in range(3) if i]\n",
+      "functions": [
+        {
+          "identity": "g",
+          "cyclomatic": 9,
+          "nesting": 3,
+          "length": 10,
+          "parameters": 1
+        }
+      ]
+    },
+    {
+      "name": "try-with-match",
+      "why": "Two handlers + while + two refutable match cases (the wildcard case adds nothing): 1+2+1+2 = 6; try>with>while nests 3, match nests 1.",
+      "source": "def h(v):\n    try:\n        with open(v) as fh:\n            while fh:\n                break\n    except (OSError, ValueError):\n        pass\n    except Exception:\n        raise\n    finally:\n        pass\n    match v:\n        case 1:\n            return 1\n        case [a, b] if a:\n            return 2\n        case _:\n            return 3\n",
+      "functions": [
+        {
+          "identity": "h",
+          "cyclomatic": 6,
+          "nesting": 3,
+          "length": 18,
+          "parameters": 1
+        }
+      ]
+    },
+    {
+      "name": "classes-nested-duplicates-async-lambda",
+      "why": "Qualified identities; second definition of one name gets #2; a nested function is measured on its own and not in its parent; a lambda belongs to its enclosing function.",
+      "source": "class C:\n    def m(self, a, /, b, *, c):\n        def inner():\n            if a:\n                return 1\n            return 0\n        return lambda y: y if y else b\n    async def m(self):\n        async for i in self:\n            pass\ndef m():\n    pass\n",
+      "functions": [
+        {
+          "identity": "C.m",
+          "cyclomatic": 2,
+          "nesting": 0,
+          "length": 6,
+          "parameters": 4
+        },
+        {
+          "identity": "C.m.<locals>.inner",
+          "cyclomatic": 2,
+          "nesting": 1,
+          "length": 4,
+          "parameters": 0
+        },
+        {
+          "identity": "C.m#2",
+          "cyclomatic": 2,
+          "nesting": 1,
+          "length": 3,
+          "parameters": 1
+        },
+        {
+          "identity": "m",
+          "cyclomatic": 1,
+          "nesting": 0,
+          "length": 2,
+          "parameters": 0
+        }
+      ]
+    },
+    {
+      "name": "else-if-nests-elif-does-not",
+      "why": "`else:` followed by an indented if is one level deeper; `elif` is not.",
+      "source": "def k(x):\n    if x:\n        pass\n    else:\n        if x:\n            pass\n",
+      "functions": [
+        {
+          "identity": "k",
+          "cyclomatic": 3,
+          "nesting": 2,
+          "length": 6,
+          "parameters": 1
+        }
+      ]
+    },
+    {
+      "name": "decorator-excluded-from-length",
+      "why": "Length runs from the def line to the last line; the decorator is not part of it.",
+      "source": "@dec\ndef d(\n    a,\n    b,\n): return a\n",
+      "functions": [
+        {
+          "identity": "d",
+          "cyclomatic": 1,
+          "nesting": 0,
+          "length": 4,
+          "parameters": 2
+        }
+      ]
+    },
+    {
+      "name": "no-functions",
+      "why": "Module and class bodies alone produce no function record.",
+      "source": "x = 1\nclass K:\n    if x:\n        y = 2\n",
+      "functions": []
+    }
+  ]
+}
