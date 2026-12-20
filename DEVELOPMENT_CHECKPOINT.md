@@ -1619,3 +1619,17 @@ Consolidated technical debt register (nothing below is fixed or extended in this
 - Stage 9 stays frozen; PUB-tool, deployment and npm publication are outside this work.
 
 Status: READY_FOR_STAGE8B_FINAL_DELTA_REVIEW. PR #20 stays a Draft. The work stops here.
+
+## Stage 8B CI correction on the final integration head (2026-12-20)
+
+The exact-head CI of d9d6fb066f65c2a3874a871907739423315401a8 is preserved as failed evidence: `Portable regression` run 50638956080
+failed on both Python 3.11 jobs (ubuntu and windows) and passed on both 3.12 jobs; `npm distribution` run 50638956032 passed 6/6.
+Each failing job ran 856 tests with exactly one failure and nothing else (`.local/ci-evidence/portable-50638956080-ubuntu-3.11-failed.log`,
+`.local/ci-evidence/portable-50638956080-windows-3.11-failed.log`): `test_complexity_limits_documented.Warnings.
+test_the_evaluator_does_not_install_a_warning_filter_of_its_own`, a test added in this closure. It assumed the warning raised by an
+invalid escape sequence is a `SyntaxWarning`; before Python 3.12 it is a `DeprecationWarning`, so the assertion was wrong on 3.11
+(the local interpreter is 3.12 and 3.11 is not installed, which is why only CI could show it). It is a defect of the new test, not of
+the evaluator, the merge or any reviewed code. Fix in a new commit (no rebase, no force-push): the test accepts either category,
+and docs/complexity.md 8A-R2 now states the category difference and that the default filters ignore it on 3.11; the documentation
+test pins that sentence. The R2 behavior itself is unchanged and was already correct on 3.11 (warnings-as-errors still gives
+`parse-error`; that test passed on both 3.11 jobs). The final head and its CI run IDs are recorded in PR #20.

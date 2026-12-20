@@ -62,8 +62,8 @@ enables the rule; `G4` below is the blocking one.
   deeper (or after `sys.setrecursionlimit` was lowered). Python's own parser limit (about 100 indentation levels, and an
   expression-nesting limit) applies first and is a constant per interpreter.
 * **8A-R2, warnings can change parsing.** Source is compiled with `ast.parse`, which emits `SyntaxWarning` (for example
-  an invalid escape sequence such as `"\d"`). With the default filters the warning goes to stderr and the source measures
-  normally; when the process treats warnings as errors (`-W error`, `PYTHONWARNINGS=error` or a `warnings` filter) the same
+  an invalid escape sequence such as `"\d"`; that is a `DeprecationWarning` before Python 3.12). With the default filters the
+  warning goes to stderr (3.12 and later) or is ignored (3.11) and the source measures normally; when the process treats warnings as errors (`-W error`, `PYTHONWARNINGS=error` or a `warnings` filter) the same
   source returns `parse-error`. The evaluator neither silences nor captures warnings, so its result depends on the filters
   of the host process.
 * **8A-R3, Python version differences in syntax.** `ast.parse` accepts what the running interpreter accepts. Syntax newer

@@ -73,7 +73,8 @@ class Warnings(unittest.TestCase):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             core.function_metrics(self.SOURCE)
-        self.assertTrue(any(issubclass(item.category, SyntaxWarning) for item in caught))
+        # SyntaxWarning from Python 3.12, DeprecationWarning for an invalid escape sequence before it (found by the 3.11 CI run).
+        self.assertTrue(any(issubclass(item.category, (SyntaxWarning, DeprecationWarning)) for item in caught))
 
 
 class VersionSyntax(unittest.TestCase):
@@ -121,7 +122,7 @@ class Documentation(unittest.TestCase):
         text = ' '.join(DOCUMENT.split())
         for phrase in ("depends on the caller's stack", 'treats warnings as errors', 'PEP 695', 'PEP 701',
                        'counted for neither the parent nor the nested function', 'blocking for enabling the rule',
-                       'returns `parse-error` on Python 3.11'):
+                       'returns `parse-error` on Python 3.11', '`DeprecationWarning` before Python 3.12'):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
 
