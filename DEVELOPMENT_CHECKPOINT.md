@@ -1548,3 +1548,74 @@ pushed head is recorded in PR #20. Earlier evidence kept: .local/stage8b-remedia
 on 3a6a7c7: 63 failures + 14 errors; controls-subset-py312-reconcile.log). Decisions awaiting the CTO/HH: f-string token model,
 net count versus occurrence identity. No scope leakage: no other branch, no rule/CLI/Stop/adapter/approval integration, no
 Type-2/3/4, no live settings, approval store, OB-SF or npm use.
+
+## Stage 8B final integration and closure (2026-12-20)
+
+Authority: "Dune V2 - Stage 8B Final Integration & Closure". Identity gate (Phase 0) passed before any change: PR #19 verified MERGED
+(merge commit af97662d59857e07075e2d2a2a667acc676cc1b1; the approved Stage 8A head 0a50e2efbb719db6e52026742e4873ce9c908bb5 is an
+ancestor of main); origin/main af97662d59857e07075e2d2a2a667acc676cc1b1; PR #20 head 2a0bd71841075e68c06c584cecd9755ba1648adf, tree
+a81ac8356fc7a14343d0da4768f5b6fb4fc669de, worktree clean, PR a Draft. Stage 8B stays evaluator-only: no Complexity or Duplication
+Hook Rule is enabled and no Governance or Approval Contract behavior is changed. Nothing is merged and no acceptance is claimed.
+
+Integration (Phase 1). `git merge --no-ff origin/main`: merge commit 21b4bb327d720230e28c994e52c199d74c2f8985, tree
+f835670781734e72c6d63bb7b659038881e68089, parents 2a0bd71 (the reviewed Stage 8B head) and af97662 (main). No rebase, no force-push.
+Two textual conflicts, both resolved by keeping both sides whole (nothing dropped); src/dune_hooks/core.py and
+tests/negative_controls.py merged without conflict.
+| File | Side from main | Side from PR #20 (Stage 8B) | Resolution |
+|---|---|---|---|
+| CHANGELOG.md | Track C section and Stage 8A section | Stage 8B section | Stage 8B, Track C, Stage 8A, Stage 7 (main's order kept) |
+| DEVELOPMENT_CHECKPOINT.md | Stage 8A final integration and closure sections | Stage 8B sections | main's sections first, then the Stage 8B sections |
+| src/dune_hooks/core.py, tests/negative_controls.py | Track C (tests), Stage 6/7, 8A fix | Stage 8B evaluator and controls | automatic, no conflict; 419 controls, 0 bad anchors |
+Against main the tree of the merge commit differs only by the seven Stage 8B files (CHANGELOG.md, DEVELOPMENT_CHECKPOINT.md,
+docs/duplication.md, src/dune_hooks/core.py (+187 lines), tests/golden/duplication.json, tests/negative_controls.py,
+tests/test_duplication.py). Reviewed source identity: the duplication section of core.py (from `DUPLICATION_LIMITS` to
+`JS_RESOLVE`, 11383 characters) is byte-identical to the reviewed head; tests/test_duplication.py, tests/golden/duplication.json and
+docs/duplication.md are byte-identical to the reviewed head. The accepted Stage 8A evaluator is present with its recursion fix
+(`too deeply nested to measure`), and Stage 4, 6, 7, Track C and 8A implementations, tests and controls come from main unchanged.
+
+Documentation debt closure (Phase 2, Duet D-01), commit d51e8dfcaf6e31d62032d9ca432a432d1a06e6b9: docs/complexity.md section "Known
+limits and technical debt" records 8A-R1 (the depth limit depends on the caller's stack), 8A-R2 (SyntaxWarning and `-W error` change
+parsing), 8A-R3 (Python version syntax differences), 8A-R4 (default values and decorators of nested definitions are counted for
+neither the parent nor the nested function), G8 (warning handling) and G9 (Python version syntax compatibility), and keeps G4 as the
+item that blocks enabling the Complexity rule. Each statement was measured first (R2: `-W error` turns an invalid escape sequence into
+`parse-error`; R4: `def g(x=(1 if a else 2))` and `@d(1 if a else 2)` leave both functions at cyclomatic 1, a lambda default counts for
+the parent) and is pinned by tests/test_complexity_limits_documented.py (14 tests; R3 asserts both interpreter versions, never
+skips); four controls (`complexity-nested-defaults-counted`, `complexity-warnings-silenced`, `docs-complexity-limits-g4`,
+`docs-complexity-limits-warnings`), all detected. R3 on Python 3.11 is asserted by the test but was not run locally (3.11 is not
+installed); CI covers it. No evaluator code changed, TC-01, 8A-T1 and the other non-blocking items stay in the register.
+
+Finding disposition matrix (Stage 8B, all carried unchanged from the reviewed head and re-verified by the retained tests/controls):
+| Item | Disposition on this integration | Evidence |
+|---|---|---|
+| H-1 line endings | preserved | tests LineEndings, Normalization |
+| H-2 byte limit and completeness | preserved | tests Limits, TrueLimits, Completeness |
+| H-3 lexical errors | preserved | tests LexicalErrors |
+| M-1 f-string as one literal token | preserved; DECISION still pending with the CTO/HH, contract unchanged | tests FormattedStrings |
+| L-1 region aggregates | preserved | tests OverlapsAndRegions |
+| True-limit boundary, purity, net-count, f-string threshold, corpus diagnostics | preserved | tests TrueLimits, Purity, NetCountCharacterization, FormattedStrings, Completeness |
+| E3 net count vs occurrence identity | DECISION still pending with the CTO/HH, behavior unchanged | docs/duplication.md |
+| dot's Unicode vector 39907252c0ae094c27da29815641fa2f718eb68ddde8690a2d00206b20e80edf | EVIDENCE GAP, unchanged: the original input is not in the evidence; no new guessing | previous reconciliation |
+| Duet D-01 (8A-R1..R4, G8, G9) | CLOSED as documentation, pinned by tests | Phase 2 above |
+
+Results (Windows 11, Python 3.12.10; Python 3.11 not installed locally; no full local regression, by instruction):
+- Targeted: tests test_duplication + test_complexity + test_complexity_closure + test_complexity_limits_documented + test_invariants: 142
+  tests OK. The 42 Stage 8B duplication controls: 42/42 detected in isolation (`.local/controls-8b-targeted-windows-py312.log`); the four
+  new D-01 controls detected; anchor check 423 controls, 0 bad anchors (377 on main, 42 from Stage 8B, 4 new). The control set is
+  complete: no control of main or of Stage 8B was removed or changed.
+- npm compatibility: the npm tree and the acceptance guard are byte-identical to main; the Core changes (the duplication evaluator),
+  which the revised guard (Core verified against the exact candidate revision) accepts; the `npm distribution` workflow on the exact
+  head is the gate and its run is recorded in PR #20.
+- The full-suite counts per platform and interpreter come from the exact-head CI run and are recorded in the PR comment, not predicted here.
+
+Consolidated technical debt register (nothing below is fixed or extended in this closure):
+- Stage 8B: M-1 f-string token model and E3 net-count decision (CTO/HH); dot's Unicode vector EVIDENCE GAP; the 500,000-window limit is
+  bounded by count, not by time or memory; no JavaScript or cross-language duplication; rule integration conditional.
+- Stage 8A: G1 rule/adapter/proposal schema; G2 approval contract number; G3 scope, snapshot, base and rename handling; **G4 failure
+  mapping (blocking for enabling the Complexity rule)**; G5 byte versus `str` limit; G6 JavaScript family; G7 no time budget; G8 warning
+  handling; G9 Python version syntax compatibility; 8A-R1..R4 (documented, D-01); TC-01 and 8A-T1 (cited by identifier, Duet's package not
+  available in this session).
+- Track C: INV-07, INV-09 and INV-10 have no dedicated mutation control.
+- Core bytes of this PR differ from main's, so an installed approval needs the normal re-approval after the merge.
+- Stage 9 stays frozen; PUB-tool, deployment and npm publication are outside this work.
+
+Status: READY_FOR_STAGE8B_FINAL_DELTA_REVIEW. PR #20 stays a Draft. The work stops here.
