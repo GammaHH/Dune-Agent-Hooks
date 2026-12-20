@@ -338,6 +338,7 @@ def cmd_rules(args, home, ask, tty):
                'restrictedDelays': 'Python synchronous time.sleep calls; ambiguous bindings are advisory',
                'restrictedApis': 'new Python builtin calls including direct import aliases, static analysis only',
                'comments': 'no new comments/docstrings relative to an approved base commit',
+               'dependencyBoundaries': 'directional import boundaries between project areas, relative to an approved base; static imports only',
                'sha256': 'listed files must match their pinned SHA-256', 'evidence': 'a current, successful local record of an approved command over the covered files'}
     emit({'versions': versions(), 'rules': {
         name: {'contract': rule['contract'], 'summary': summary[name],
@@ -349,6 +350,11 @@ def cmd_rules(args, home, ask, tty):
                    'advisories': ['continue-only', 'return-None-only'] if name == 'exceptionHandlers' else ['ambiguous binding'],
                    'limitations': 'syntactic analysis; logging-only handlers are not checked'}
                   if name in ('exceptionHandlers', 'restrictedDelays') else {}),
+               **({'enforced': ['.py'], 'analyzedWithAnalyzer': list(core.JS_FAMILY), 'extensionCaseSensitive': False,
+                   'optIn': True, 'onUnresolved': list(rule['onUnresolved']), 'onUnresolvedDefault': 'report',
+                   'analyzers': sorted(core.ANALYZERS), 'analyzersOptIn': True, 'baseline': 'edges present at the approved base are tolerated',
+                   'limitations': 'static literal imports only; unresolved or non-literal imports are advisory; no type-only or path-mapping inference beyond declared roots and aliases'}
+                  if name == core.BOUNDARIES else {}),
                **({'enforced': list(rule['enforced']), 'reportedOnly': list(rule['reported']),
                    'extensionCaseSensitive': False,
                    'onUnchecked': list(rule['onUnchecked']), 'onUncheckedDefault': 'report',
@@ -356,7 +362,7 @@ def cmd_rules(args, home, ask, tty):
         for name, rule in core.RULES.items()},
         'analyzers': {name: {'contract': item['contract'], 'version': item['version'], 'protocol': core.ANALYZER_PROTOCOL,
                              'suffixes': list(item['suffixes']), 'capabilities': list(item['capabilities']),
-                             'parsers': list(item['parsers']), 'selectedBy': 'rules.comments.analyzers',
+                             'parsers': list(item['parsers']), 'selectedBy': ['rules.comments.analyzers', 'rules.dependencyBoundaries.analyzers'],
                              'executesProjectCode': True, 'optIn': True, 'authorization': 'an approved adapter that pins the parser file',
                              'onFailure': 'a selected analyzer that is unavailable, incompatible, failed, timed out or invalid '
                                           'is a blocking finding for each changed file, never a pass'}
@@ -376,6 +382,10 @@ def authorize_analyzers(home, root, proof):
                          'approved first (dune approve); nothing was executed')
 
 
+def selected_analyzers(rules):
+    return {name: pin for owner in ('comments', core.BOUNDARIES) for name, pin in (rules.get(owner, {}).get('analyzers') or {}).items()}
+
+
 def cmd_check(args, home, ask, tty):
     root = detect(args.project)
     snapshot = core.adapter_snapshot(root)
@@ -384,7 +394,7 @@ def cmd_check(args, home, ask, tty):
     report = {'mode': args.mode, 'project': str(root), 'executed': 'no project-controlled program',
               'writes': 'none', 'rules': {}, 'notChecked': {}}
     if args.analyzers:
-        selected = rules.get('comments', {}).get('analyzers')
+        selected = selected_analyzers(rules)
         if not selected:
             raise ValueError('The adapter selects no analyzers; nothing was executed')
         authorize_analyzers(home, root, snapshot.proof)
@@ -412,6 +422,14 @@ def cmd_check(args, home, ask, tty):
             found = core.scan_python_rule(root, rules[name], name, args.mode, advisories)
             report['rules'][name] = {'violations': found, 'advisories': advisories}
             failed = failed or (bool(found) and args.mode != 'inventory')
+    if core.BOUNDARIES in rules:
+        advisories, analysis = [], {}
+        found, unchecked = core.scan_source(root, rules[core.BOUNDARIES], args.mode, core.BOUNDARIES, advisories, analysis,
+                                            bool(args.analyzers), core.snapshot_guard(root, snapshot) if args.analyzers else None)
+        report['rules'][core.BOUNDARIES] = {'violations': found, 'advisories': advisories, 'unchecked': sorted(unchecked),
+                                            'onUnresolved': rules[core.BOUNDARIES].get('onUnresolved', 'report'),
+                                            **({'analyzers': analysis} if analysis else {})}
+        failed = failed or (args.mode != 'inventory' and bool(found))
     for name in ('sha256', 'evidence'):
         if name in rules:
             report['notChecked'][name] = 'no ' + args.mode + ' semantics; the Stop hook and diagnose evaluate it'
@@ -420,7 +438,8 @@ def cmd_check(args, home, ask, tty):
     # Findings and an incomplete analysis are different things: inventory may report findings and still exit 0, but a
     # selected and authorized analyzer that did not finish means the report is partial, which is an operational failure.
     incomplete = [f'analyzer {name} {state["status"]}: {state["message"]}'
-                  for name, state in report['rules'].get('comments', {}).get('analyzers', {}).items()
+                  for rule in ("comments", core.BOUNDARIES)
+                  for name, state in report['rules'].get(rule, {}).get('analyzers', {}).items()
                   if args.analyzers and state['status'] not in ('ok', 'not-run')]
     if incomplete:
         report['analysisIncomplete'] = incomplete
@@ -490,7 +509,7 @@ def describe(root, agent, home, snapshot=None):
     lines += [f'  {name}  sha256 {sha}' for name, sha in proof.items()]
     contracts = {n: core.RULES[n]['contract'] for n in config.get('rules', {})}
     lines.append(f'rule contracts: {contracts or "none"}')
-    analyzers = {n: core.ANALYZERS[n]['contract'] for n in config.get('rules', {}).get('comments', {}).get('analyzers', {})}
+    analyzers = {n: core.ANALYZERS[n]['contract'] for n in selected_analyzers(config.get('rules', {}))}
     if analyzers:
         lines.append(f'analyzer contracts: {analyzers}')
     lines.append(f'checker: {checker.name if checker else "none (built-in rules only)"}; timeout {timeout}s')
@@ -500,6 +519,15 @@ def describe(root, agent, home, snapshot=None):
         lines.append(f"comments: base {rule['base']}; include {rule.get('include', ['*'])}; exclude {rule.get('exclude', [])}"
                      + (f"; unchecked languages: {rule['onUnchecked']}" if 'onUnchecked' in rule else ''))
         for analyzer, pin in rule.get('analyzers', {}).items():
+            lines.append(f"EXECUTES PROJECT CODE: analyzer {analyzer} runs node with {pin['parser']} file sha256 {pin['sha256']} "
+                         f"over changed {', '.join(core.ANALYZERS[analyzer]['suffixes'])} files at every Stop")
+    if core.BOUNDARIES in rules:
+        policy = rules[core.BOUNDARIES]
+        lines.append(f"dependencyBoundaries: base {policy['base']}; include {policy.get('include', ['*'])}; exclude {policy.get('exclude', [])}; "
+                     f"on unresolved imports: {policy.get('onUnresolved', 'report')}")
+        for item in policy['boundaries']:
+            lines.append(f"  boundary {item['name']}: {item['from']} must not import {item['forbid']}" + (f" except {item['allow']}" if 'allow' in item else ''))
+        for analyzer, pin in policy.get('analyzers', {}).items():
             lines.append(f"EXECUTES PROJECT CODE: analyzer {analyzer} runs node with {pin['parser']} file sha256 {pin['sha256']} "
                          f"over changed {', '.join(core.ANALYZERS[analyzer]['suffixes'])} files at every Stop")
     if 'restrictedApis' in rules:
@@ -705,7 +733,7 @@ ACCEPTS = {'discover': set(), 'review': {'proposal'}, 'inspect': set(), 'compat'
 def analyzer_report(root, home):
     """Availability and selection of analyzers. Authorization is reported separately and nothing is executed."""
     snapshot = core.adapter_snapshot(root) if core.adapter_present(root) else None
-    selected = (snapshot.rules.get('comments', {}).get('analyzers') or {}) if snapshot else {}
+    selected = selected_analyzers(snapshot.rules) if snapshot else {}
     parsers = core.parser_report(root)
     node, node_message = core.trusted_node(root)
     proof = snapshot.proof if snapshot else None
@@ -719,7 +747,7 @@ def analyzer_report(root, home):
                          for name, pin in selected.items()},
             'authorization': {agent: approval_reason(home, root, agent, proof) for agent in core.AGENTS} if proof else None,
             'meaning': {'available': 'Node and a CommonJS parser file exist; discovery reads package metadata only',
-                        'selected': 'rules.comments.analyzers in the adapter, with the parser file SHA-256 it may load',
+                        'selected': 'rules.comments.analyzers or rules.dependencyBoundaries.analyzers in the adapter, with the parser file SHA-256 it may load',
                         'authorized': 'the current adapter proof is approved; a pin that no longer matches runs nothing'},
             'executed': 'no project-controlled program', 'writes': 'none', 'approvalGranted': False}
 
@@ -727,7 +755,8 @@ def analyzer_report(root, home):
 def syntax_report(root, home, name, revision):
     from . import lifecycle
     snapshot = core.adapter_snapshot(root) if core.adapter_present(root) else None
-    pins = snapshot.rules.get('comments', {}).get('analyzers') if snapshot else None
+    pins = ({n: p for n, p in selected_analyzers(snapshot.rules).items() if 'syntax' in core.ANALYZERS[n]['capabilities']}
+            if snapshot else None)
     if not pins:
         raise ValueError('The adapter selects no analyzers; nothing was executed')
     authorize_analyzers(home, root, snapshot.proof)

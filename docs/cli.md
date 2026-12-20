@@ -80,7 +80,7 @@ installed Core. Review also accepts proposal schema 2 with `disable`, `restore` 
 
 ## `dune check`: normal, inventory and staged scopes
 
-The `comments`, `restrictedApis`, `exceptionHandlers` and `restrictedDelays` rules support these scopes.
+The `comments`, `restrictedApis`, `exceptionHandlers`, `restrictedDelays` and `dependencyBoundaries` rules support these scopes.
 `check` reads the adapter as data and Git objects. It never runs the
 custom `checker`, evidence commands or any other project program, needs no approval, and writes nothing (not
 even the Dune home). It exits 1 on violations in `normal` and `staged`. `inventory` never gates because of findings:

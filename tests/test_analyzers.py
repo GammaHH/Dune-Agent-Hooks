@@ -40,7 +40,7 @@ SYNTHETIC = textwrap.dedent('''
             digest = hashlib.sha256('\\n'.join(line.split('//')[0].rstrip() for line in lines).encode()).hexdigest()
         return {'id': file['id'], 'status': 'ok', 'syntaxHash': digest, 'comments': spans, 'preserved': []}
 
-    response = {'protocol': 1, 'analyzer': {'id': 'js-family', 'version': '1.0.0',
+    response = {'protocol': 1, 'analyzer': {'id': 'js-family', 'version': '1.1.0',
                 'parser': {key: parser[key] for key in ('name', 'version', 'sha256')}},
                 'results': [result(file) for file in request['files']]}
     first = response['results'][0]
@@ -215,10 +215,10 @@ class Selection(Analyzers):
         self.assertEqual(code, 0, err)
         self.assertEqual({name: rule['contract'] for name, rule in catalog['rules'].items()},
                          {'exceptionHandlers': 1, 'restrictedDelays': 1, 'restrictedApis': 1, 'comments': 2,
-                          'sha256': 1, 'evidence': 1})
+                          'dependencyBoundaries': 1, 'sha256': 1, 'evidence': 1})
         pack = catalog['analyzers']['js-family']
         self.assertEqual((pack['contract'], pack['version'], pack['protocol'], pack['parsers']),
-                         (3, '1.0.0', 1, ['@babel/parser']))
+                         (3, '1.1.0', 1, ['@babel/parser']))
         self.assertEqual(pack['suffixes'], ['.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx'])
         self.assertTrue(pack['executesProjectCode'] and pack['optIn'])
         self.assertIs(catalog['rules']['comments']['executesProjectCode'], False)

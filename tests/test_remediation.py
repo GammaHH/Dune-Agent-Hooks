@@ -427,7 +427,7 @@ class ContractVersion(base.Analyzers):
         self.assertEqual((core.ANALYZERS['js-family']['contract'], core.ANALYZER_PROTOCOL), (3, 1))
         self.assertEqual({name: item['contract'] for name, item in core.RULES.items()},
                          {'exceptionHandlers': 1, 'restrictedDelays': 1, 'restrictedApis': 1, 'comments': 2,
-                          'sha256': 1, 'evidence': 1})
+                          'dependencyBoundaries': 1, 'sha256': 1, 'evidence': 1})
         self.assertEqual(core.ADAPTER_SCHEMA, 1)
         self.synthetic('ok')
         sent = []

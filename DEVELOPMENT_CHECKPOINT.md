@@ -1011,6 +1011,70 @@ controls: analyzer-base-skip, analyzer-timeout-kill, analyzer-descendant-grace, 
 api-index, approve-expected-proof (same defect, new code location). Not claimed: CI for the pushed head until recorded,
 independent delta review, OS-level or process-tree isolation, native acceptance. No merge.
 
+## Stage 7 dependency boundaries (2026-12-18)
+
+Branch claude/stage7-boundaries, cut from the exact Stage 6 commit a0d63978eee12d1180b1cc8120865485de810fa6 (PR #16).
+Dependency: acceptance of this stage is CONDITIONAL on acceptance of Stage 6. If Stage 6 changes during review, every
+analyzer-related item here (imports capability, analyzer failure behaviour, proof, controls) must be revalidated and
+this evidence regenerated. Decision record: docs/boundaries.md.
+
+Decisions: a small built-in rule rather than wrapping Ruff, ESLint or dependency-cruiser (project-configured programs,
+whole-tree rather than change-since-base, no approved baseline, no pinning); existing linter configuration is never
+read, edited or weakened. Python imports use the standard library parser; JavaScript-family imports use a new `imports`
+capability of the Stage 6 pack (version 1.1.0, contract and protocol unchanged). Contract 1 rule; adapter schema 1,
+existing rule contracts and proposal schemas unchanged. Baseline = forbidden edges the file already had at the base are
+tolerated; moved files are rechecked; unresolved imports are advisory unless onUnresolved is block.
+
+Evidence (local Windows, Python 3.12, Node 24, tools/Invoke-Regression.ps1): 498 permanent tests passed (432 from Stage 6
+plus 66 new in tests/test_boundaries.py), 224/224 mutation controls detected (178 + 46 new), sourceRestored=true,
+liveSettingsUnchanged=true. Core SHA-256 dc1454908053ad804085442f5e4169e3abf450b8bfc159395f5ce127b23eea34.
+Evidence: .local/regression-20261217T1818048531397Z/.
+
+Preserved development evidence: the first control pass left 5 controls undetected (4 weak tests, 1 equivalent mutation
+on a redundant guard that was removed with its control); tests were strengthened, none weakened. Existing exact
+rule-set assertions (test_dune_cli, test_skill, test_analyzers) were updated to include the seventh rule.
+
+Not claimed: CI for this head, independent review, native Skill invocation, interpretation quality, deployment.
+Unsupported: dynamic/computed imports, TypeScript paths beyond declared roots and aliases, workspace resolution, cycles,
+layers, transitive and runtime coupling.
+
+## Stage 7 integration with Stage 6 round 2 (PROVISIONAL, 2026-12-19)
+
+Branch claude/stage7-integration, cut from PR #17 head 50145c3940d096d968bc404af64b7eecb7224c96 and merged with PR #16
+head 2dcdf40415e123b2cd974621be1f88c9551db27a (no history rewrite, no force-push; PR #17's branch is untouched).
+PROVISIONAL: PR #16 is not accepted or merged, so every statement here is conditional on it. Integration decisions:
+the analyzer script is Stage 6's vm single-file loader with Stage 7's imports capability added (and the .cts/.mts
+format check applied to every capability); the pack is analyzer contract 2 here, contract 3 after the wave 2 merge below, version 1.1.0, capabilities comments,
+syntax, imports; scan_source uses Stage 6's decision queue, extended with the boundary scope (rule applicability is
+decided before reading any file) and with the base version of each changed boundary file in the analyzer plan; the
+boundary scan receives the approval snapshot guard; check --analyzers reports an incomplete analysis for either rule's
+analyzers. Stage 7 findings F1 to F5 are not yet remediated on this branch.
+
+## Stage 7 remediation F1–F5 (PROVISIONAL, 2026-12-19)
+
+Branch `claude/stage7-integration` (PR #17's branch and worktree untouched). Dispositions:
+
+- **F1 snapshot isolation — IMPLEMENTED.** Approved base, index/HEAD and working tree each resolve imports against their own
+  file list (`base_universe`, `current_universes`). An importer unchanged since the base gets decision `recheck` when a
+  resolvable project file was removed or moved, or a file matching a `forbid` pattern appeared; unrelated additions do not
+  re-send importers. No dependency graph.
+- **F2 occurrence identity — IMPLEMENTED.** `tolerated`/`quiet` are `Counter`s keyed `(boundary, target)` and
+  `(kind, specifier)` (specifier `None` for non-literal). Excess occurrences are reported; an unreadable or failed base
+  version tolerates nothing. Two existing tests encoded the old set semantics and were corrected to the occurrence semantics
+  (`test_a_pre_existing_edge_is_baseline_a_new_edge_or_new_file_is_not`,
+  `test_a_baseline_unresolved_import_is_not_reported_again_but_a_new_one_is`,
+  `test_a_pre_existing_javascript_edge_is_baseline_a_new_one_is_not`): each now asserts the second occurrence is reported.
+- **F3 canonical paths — IMPLEMENTED.** `project_pattern` rejects empty, `.` and `..` segments, trailing slash and
+  surrounding whitespace; roots and alias directories use the same check (`.` stays the one root spelling).
+- **F4 scope isolation — VERIFIED.** The queue's scope check precedes every read; new tests cover NUL/unreadable files
+  outside `from` in normal, staged and inventory modes. (On Windows `nul.py` is a reserved name, so fixtures use `blob.py`.)
+- **F5 analyzer ownership — IMPLEMENTED.** `validate_rules` rejects different pins for one analyzer across `comments` and
+  `dependencyBoundaries`; `describe()` lists analyzer contracts of both rules.
+
+Evidence: `tests/test_stage7_remediation.py` (30 tests) fails 23/30 on PR #17's head `50145c3`
+(`.local/stage7-before-fix/before-fix.log`) and passes 30/30 on the fix. 15 new controls (`RS` prefix) plus 6 re-anchored.
+Full regression (`.local/regression-20261218T1830500392818Z`): **616 tests OK, 298/298 controls detected, sourceRestored=true, liveSettingsUnchanged=true**, Core SHA-256 `b790affd8f59df9103323edad4293635d2c278608caf0a55de796b37c22ef3d9`. CI for this branch has not run yet (no PR opened); not accepted.
+
 ## Acceptance remediation wave 2 (Track A) (2026-12-19)
 
 Authority: CTO Decision "Dune V2 Acceptance Remediation Wave 2" after the independent review of PR #16 head
@@ -1049,6 +1113,97 @@ New mutation controls: 17 common, 2 Windows-only, 1 POSIX-only; the POSIX-only c
 The first full regression of this wave (.local/regression-20261219T0424147144069Z) is kept as failed evidence: 555 tests,
 1 failure (this checkpoint did not yet contain the phrase analyzer contract 3) and 1 error (a test patched the whole
 PATH, which also removed git; it now patches only the Node search). Final full regression (.local/regression-20261219T0437186946328Z, Windows, Python 3.12.10): 555 permanent tests passed (520 retained plus 35 new); 257/257 mutation controls detected on Windows (238 retained plus 19 new: 17 common and 2 Windows-only); Linux expects 255 (237 retained plus 17 common plus the 1 POSIX-only control), to be confirmed from CI; sourceRestored=true, liveSettingsUnchanged=true; Core SHA-256 1357cfa7af9c711668588efe1272ab185318597dfebfbf8095afa9a48d8fb1c2. Changed existing assertions are expected-value changes only (contract 2 -> 3, trusted_node-based node checks); no test was weakened or skipped. CI for the pushed head is recorded in PR #16.
+
+## Acceptance remediation wave 2 (Track B) (2026-12-19)
+
+Authority: CTO Decision "Dune V2 Acceptance Remediation Wave 2" after the independent review of PR #18 head
+f6e521f72bc4b8d4a9a5b2a35bc1c80faa26639d (verdict REQUEST_CHANGES). New commits on claude/stage7-integration; the
+reviewed SHA is an ancestor. Nothing is merged, no acceptance is claimed, PR #17 is untouched.
+
+Integration (PROVISIONAL until Track A is independently accepted): Track A's corrected head ec9ca6dbf83e98265c82bcc170a31677627c315f
+(PR #16, CI green on all four jobs) was merged into this branch with a merge commit 010f760facd65ecf9c4ef08c2a20435a74150594
+(no rebase, no force-push). Four conflicts, resolved without changing either side's behavior: the analyzer table is pack
+1.1.0 with the imports capability at analyzer contract 3; both sets of mutation controls and both checkpoint sections are
+kept; expectations that named contract 2 now name 3 (test_boundaries, test_stage7_remediation) and Track A's contract
+table test lists the dependencyBoundaries rule. After the merge the retained comments, syntax, imports, approval proof,
+analyzer selection, snapshot identity, failure semantics and rule ownership suites all pass unchanged.
+
+Dispositions. Duet N1-N4 and J1 were reproduced on the reviewed head first (.local/wave2/before-reviewer-trackB-f6e521f.log:
+4 failures) and pass after the fix (.local/wave2/after-reviewer-trackB-fixed.log). Reviewer assertions are unmodified;
+test_indep_trackB_js J2 (case mismatch is only an advisory by default) still fails by design: it is the documented
+residual risk, not a defect to patch.
+* DAH-B-01 (P0) HEAD is a snapshot of its own. A HEAD file equal to the base is now re-judged against HEAD's own universe
+  when files of HEAD changed, so an uncommitted deletion cannot hide a forbidden edge committed in HEAD (N1), also when the
+  importer is edited only in the working tree (N2); Approved Base, HEAD, Index and Working Tree stay separate; a finding
+  only HEAD has is labeled "(committed in HEAD)"; the same occurrence in two snapshots is one finding.
+* DAH-B-02 One eligibility contract: changes_for(snapshot) computes what differs from the base; an importable suffix
+  concerns every importer, any other file (css, svg, a data file, no extension) concerns the JavaScript-family importers
+  whose source contains its basename, because javascript_target reaches such files only by their exact written name.
+  Resource budgets are unchanged (no importer is sent unless it names the file).
+* DAH-B-03 Identical bytes with a NUL byte at the approved base are a pre-existing parse failure and are not reported when
+  an unrelated file moved (decision "baseline"); changed bytes with a NUL byte, a newly introduced syntax error, a read
+  failure and any analyzer failure (nonzero exit etc.) are always reported; tolerance is not generalized.
+* DAH-B-04 A Python absolute import that leads to a project file outside the declared roots is explicitly unresolved
+  ("it names a project file outside the configured roots"): advisory by default, blocking with onUnresolved block, never
+  silently external; declared roots are not widened; third-party and standard-library names stay external and silent.
+* J2 residual risks are written in docs/boundaries.md (case-sensitive static resolution, case-insensitive file systems,
+  onUnresolved report versus block, unsupported runtime import mechanisms, assets by written name only); no runtime
+  resolver was added.
+
+Evidence (local Windows 11, Python 3.12.10, node v24.19.0; Python 3.11 not installed locally: NOT RUN, CI only):
+before-fix run of the new suite on the merge head: .local/wave2/before-new-suite-on-merge-010f760.log (33 failures and 1
+error); after: 29 tests OK. Full regression .local/regression-20261219T0508450264357Z: 680 permanent tests passed (616
+retained, 35 from Track A, 29 new in tests/test_wave2_boundaries.py); 331/331 mutation controls detected on Windows
+(298 retained, 19 from Track A, 14 new); Linux expects 329 (297 + 17 + 1 + 14), to be confirmed from CI;
+sourceRestored=true, liveSettingsUnchanged=true; Core SHA-256 bc81874ffa1f6a40907078308c813efcd72b2c3c362d064766372305524b9b80.
+Six existing controls were re-anchored (binary-source, analyzer-nul-bytes, boundary-recheck-unchanged/-removal/-addition/
+-noise) because the anchored statements moved; same defect model, same test, still detected. One new mutant
+(removing only the pre-filter in front of the HEAD re-judgement) is equivalent by construction (universe_affects repeats
+the check) and was deleted rather than weakened. A first run of the new tests used the file name nul.ts, a reserved device
+name on Windows; it was renamed. CI for the pushed head is recorded in PR #18.
+
+## DAH-B-05 minimal remediation (2026-12-19)
+
+Authority: "Dune V2 - Track A/B Final Integration Closure", Phase 2, after the independent Final Delta Review of
+47e8fa15102ef12e351fb0a4957599072ddf3489 (Track B verdict REQUEST_CHANGES, one Low finding). New commit on
+claude/stage7-integration; the reviewed head is its ancestor, no rebase, no force-push. Final integration with the accepted main
+(Track A and Stage 4) is Phase 3 and waits for PR #16 to be merged by the owner; this section is therefore PROVISIONAL.
+
+Finding. The asset recheck of DAH-B-02 re-judged only the JavaScript-family importers whose raw bytes contained the added or
+removed asset's file name. The resolver works on the decoded specifier and on aliases, so the byte search was neither
+necessary nor reliable. Duet reproduced two false negatives with the real Babel 7.29: an escape sequence in the specifier
+(`'../data/secret\u002ecss'`, test_B02_prefilter_unicode_escape_in_specifier) and an alias that names the file itself
+(`{"#styles": "data/secret.css"}`, test_B02_prefilter_alias_that_names_the_file_exactly). Both were reproduced here on the
+unmodified 47e8fa1 first (.local/b05/before-duet-wave2-trackB-47e8fa1.log: 2 failures, `0 != 1 : found []`).
+
+Fix (the CTO's preferred option). The byte prefilter is removed. When a file that is not a Python or JavaScript-family source is
+removed, or one that matches a forbid pattern is added, in the snapshot being judged, every JavaScript-family importer in a
+`from` scope is re-judged, conservatively; Python importers are not re-sent. changes_for() now returns (sources, assets) as two
+booleans, universe_affects(where, suffix) lost its data argument and the HEAD branch no longer reads a blob it does not judge.
+Failure semantics are the existing ones: a failing analyzer, a limit or an exhausted budget is a blocking finding for every
+re-judged importer, never a pass. docs/boundaries.md states the rule, the cost and the residual limit (assets are found by the
+decoded, statically written specifier only). Duet's B-04 observation (a project folder named like a third-party package) is
+documented as well.
+
+Evidence. Before the fix, the new suite tests/test_dah_b05.py (21 tests) fails 19 on 47e8fa1, all AssertionError, no import
+or attribute errors (.local/b05/before-new-suite-on-47e8fa1.log); after: 21 OK (.local/b05/after-new-suite-fixed.log). It
+covers six escape forms and three statement forms against the real parser, an exact-file alias, a directory alias, the
+Working Tree, HEAD (asset committed then deleted in the working tree), Index (staged only) and one-finding deduplication,
+tolerated baseline edges, asset addition and deletion, unchanged importers, bounded batches, identical bytes analyzed once,
+analyzer failure and budget exhaustion fail closed, and no recheck when nothing changed. The reviewer's whole Track B set passes
+after the fix (36 tests; only J2, the documented case-sensitivity residual risk, still fails by design;
+.local/b05/after-duet-trackB-b05.log). Two older tests that encoded the removed prefilter were updated to the new semantics
+(test_an_unrelated_asset_never_sends_an_importer_that_does_not_name_it became test_an_asset_that_cannot_create_a_hit_never_sends_an_importer,
+and the documentation phrase list). Controls: boundary-asset-rechecks-every-importer was replaced (its mutation is now the
+behavior) by boundary-asset-recheck-python-importers, boundary-asset-only-some-extensions was added, and
+boundary-recheck-unchanged, boundary-head-snapshot-ignored, boundary-head-judged-by-working-tree-changes,
+boundary-asset-never-rechecks and boundary-asset-removal-ignored were re-anchored with the same defect model and test; all
+detected.
+
+Full regression (.local/regression-20261219T1157189368493Z, Windows 11, Python 3.12.10, Node v24.19.0; Python 3.11 NOT RUN
+locally): 701 permanent tests passed (680 retained plus 21 new), 332/332 mutation controls detected on Windows (331 retained
+plus 1 net), sourceRestored=true, liveSettingsUnchanged=true; Linux expects 330. Core SHA-256
+879e517eac63ca13c7ed9705c89bccea193dd9786f705407bebcf588efd6ff81. CI for the pushed head is recorded in PR #18.
 
 ## Track A integration closure (2026-12-19)
 
@@ -1126,3 +1281,43 @@ source proof and matches an independently computed digest; the bundled Core is t
 content was created (.local/packaged-cli-differential-ed2b9db.json). CI: `npm distribution` run 50486861053 success on all six
 jobs (ubuntu/windows/macos x 3.11/3.12; 62 tests, 61 pass on the Linux job, 36 controls there), `Portable regression` run
 50486861065 success on all four jobs. Not merged; PR #16 awaits the owner's ruling.
+
+## Track B final integration and DAH-B-05 hand-off (2026-12-19)
+
+Authority: "Dune V2 - Track A/B Final Integration Closure", Phase 3, after PR #16 was formally merged by the owner (merge commit
+fef8d8b3c823f023afaf8817f287c640b5814582 on main). PR #18 stays a Draft: not merged, nothing published or deployed, no
+acceptance is claimed, PR #17 is untouched.
+
+Integration. `git merge --no-ff origin/main` into claude/stage7-integration (merge commit
+5f5e3ff1778ecd4739944b80a9d8353ed2cd4daf; parents 9a69c44 = DAH-B-05 head and fef8d8b = main). No rebase, no force-push; every
+reviewed commit is an ancestor. Two textual conflicts, both resolved by keeping both sides and nothing else:
+tests/negative_controls.py (the DOCUMENTS key sets were united; Track B's boundary controls kept their list and gained the
+closing bracket in front of main's npm acceptance-guard controls) and DEVELOPMENT_CHECKPOINT.md (Track B sections, then main's
+Track A sections). Everything else merged without conflict. Against main the tree differs only by Stage 7 and DAH-B-05
+(docs, skills, src/dune_hooks/{cli,core,lifecycle,proposals}.py and their tests); `npm/`, `.github/`, docs/npm*.md and
+tests/test_npm_acceptance_guard.py are byte-identical to main, so the accepted Stage 4 distribution and the Stage 6 analyzer
+and approval contracts are preserved. Core SHA-256 879e517eac63ca13c7ed9705c89bccea193dd9786f705407bebcf588efd6ff81.
+
+Local results on 5f5e3ff (Windows 11, Python 3.12.10, Node v24.19.0; Python 3.11 and Linux/macOS are covered by CI only):
+- Full regression `.local/regression-20261219T1358462715388Z`: 714 permanent tests OK (701 before the merge plus the 13 guard
+  tests from main); 344/344 mutation controls detected (332 Track B plus 12 npm guard controls), sourceRestored=true,
+  liveSettingsUnchanged=true; the anchor check reported 0 bad anchors.
+- The official `python npm/scripts/accept.py` ran unchanged and exited 0: both clones SOURCE_VERIFIED, reproduced
+  520d3c48bf415548d750e358407bf9dbae0264f1d2b6913aafe19d23ebbe7a1d, node suites 62 tests (54 pass, 0 fail, 8 POSIX-only skipped), npm negative controls 35/35 detected,
+  live settings unchanged (`.local/npm-accept-final.log`). The revised Core guard accepts this Core-changing candidate.
+- Packaged CLI vs source CLI of the same revision: 14 operations identical; the bundled adapter proof (including
+  `dune:rule-contracts`, analyzer js-family contract 3, pack 1.1.0 with the `imports` capability) equals the source proof
+  and an independently computed digest; no approvals.json or Dune home content was created
+  (`.local/packaged-cli-differential-5f5e3ff.json`).
+
+Evidence for the Duet focused DAH-B-05 delta review (all under `.local/b05/` of the Track B worktree, which is not committed):
+before-duet-wave2-trackB-47e8fa1.log (Duet's two tests fail on 47e8fa1: `0 != 1`), after-duet-trackB-b05.log (36 tests; only J2
+fails, by design), before-new-suite-on-47e8fa1.log (19 of the 21 tests of tests/test_dah_b05.py fail before the fix, all
+AssertionError), after-new-suite-fixed.log, controls-b05-subset-windows-py312.log. The fix itself is the commit 9a69c44
+(section "DAH-B-05 minimal remediation" above): the byte prefilter is removed and every in-scope JavaScript-family importer is
+re-judged when a forbidden asset appears or a non-source file disappears. Suggested review focus: src/dune_hooks/core.py
+`scan_source` (`changes_for`, `universe_affects`, the HEAD branch), tests/test_dah_b05.py, the re-anchored boundary controls,
+and docs/boundaries.md. Known residual risks are unchanged and documented (case-sensitive resolution, J2; assets are found by
+the decoded static specifier only).
+
+CI for the pushed head is recorded in PR #18. The work stops here until the independent review.

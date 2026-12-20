@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased - Stage 7 dependency boundaries (stacked on Stage 6)
+
+- DAH-B-05: the file-name prefilter of the asset recheck is removed. Adding a forbidden asset or removing a non-source file re-judges every JavaScript-family importer in scope, so an escape sequence in a specifier or an alias that names the file itself can no longer hide a new forbidden edge (HEAD, Index and Working Tree each judged on their own; failures, limits and an exhausted budget still block). Provisional until the final integration with the accepted main.
+- Acceptance remediation wave 2 (Track B, provisional on Track A ec9ca6d merged as 010f760, analyzer contract 3): HEAD is re-judged as its own snapshot (an uncommitted deletion cannot hide an edge committed in HEAD), the recheck eligibility follows what the resolver can reach (assets by written name), an unchanged file with a NUL byte at the base is not blocked by an unrelated move while changed, unreadable and analyzer failures always are, and a Python absolute import of a project file outside the declared roots is unresolved instead of external. Residual risks of the static resolver are documented.
+
+- Add the `dependencyBoundaries` rule (contract 1): directional import boundaries between project areas with
+  an explicit `allow` interface, rule-local scope, an approved `base` and baseline tolerance for edges that already
+  existed, Python source `roots`, JavaScript `aliases`, and `onUnresolved` (`report` by default). Python imports use
+  the standard library parser; JavaScript-family imports use the new `imports` capability of the opt-in `js-family`
+  analyzer (pack version 1.1.0, analyzer contract 3 after the Track A merge). Failure semantics match Stage 6: a selected, authorized analyzer
+  that cannot run blocks; an unauthorized one leaves files unchecked. See [boundaries](docs/boundaries.md).
+- Core bytes change again. Adapter schema 1, existing rule contracts and proposal schemas are unchanged; an older Core
+  rejects an adapter that selects the new rule. Acceptance is conditional on Stage 6 (PR #16).
+- Existing ESLint, Ruff and dependency-cruiser configuration is never read, edited or weakened.
+- Stage 7 remediation (provisional integration): the approved base and each current snapshot resolve imports against
+  their own file lists; an importer unchanged since the base is judged again when a project file it could resolve to
+  was removed, moved or (matching a forbid pattern) added; baseline tolerance counts occurrences, so a second import of a
+  tolerated target or a second non-literal dynamic import is new; every path in the rule must be canonical (no `./`,
+  trailing `/`, `..`, empty segments or surrounding whitespace) or the adapter is rejected; a file outside every
+  `from` scope is never read as a finding; two different pins for one analyzer in one adapter are rejected, and the
+  approval text lists the analyzer contracts of both rules.
 ## Unreleased - Stage 6 analyzer protocol and JavaScript-family pack
 
 - Add analyzer protocol 1 and the opt-in `js-family` pack: parser-based comment inspection for

@@ -468,7 +468,8 @@ class ContractThree(base.Analyzers):
         self.assertEqual(core.ANALYZERS['js-family']['contract'], 3)
         self.assertEqual(core.ANALYZER_PROTOCOL, 1)
         self.assertEqual({name: item['contract'] for name, item in core.RULES.items()},
-                         {'exceptionHandlers': 1, 'restrictedDelays': 1, 'restrictedApis': 1, 'comments': 2, 'sha256': 1, 'evidence': 1})
+                         {'exceptionHandlers': 1, 'restrictedDelays': 1, 'restrictedApis': 1, 'comments': 2, 'dependencyBoundaries': 1,
+                          'sha256': 1, 'evidence': 1})
         self.assertEqual(core.ADAPTER_SCHEMA, 1)
 
 

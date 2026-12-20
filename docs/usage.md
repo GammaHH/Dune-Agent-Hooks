@@ -165,6 +165,7 @@ both exist their violations are reported together. See `examples/rules.json`.
 | [`restrictedApis`](cli.md#python-restricted-apis) | `base` (required), optional `apis`, `include`, `exclude` | New or changed Python builtin eval/exec calls |
 | [`exceptionHandlers`](cli.md#stage-2b-python-rules) | Required base, optional include/exclude | New placeholder handlers, with continue/return-None advisories |
 | [`restrictedDelays`](cli.md#stage-2b-python-rules) | Required base, optional include/exclude | Confirmed synchronous time.sleep calls, with ambiguity advisories |
+| [`dependencyBoundaries`](boundaries.md) | `base` and `boundaries` (required), optional `include`/`exclude`, `roots`, `aliases`, `onUnresolved`, `analyzers` | A new forbidden import edge relative to `base` (static literal imports); unresolved imports are advisory unless `onUnresolved` is `block` |
 | `sha256` | `{"file": "<full sha256>"}` | Pinned file changed or missing (raw bytes, so line-ending conversion counts) |
 | `evidence` | `record`, `covers`, `command` | Record missing, incomplete, failed, or not matching the current covered files |
 

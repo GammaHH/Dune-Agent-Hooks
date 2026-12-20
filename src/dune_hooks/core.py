@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 from pathlib import Path, PureWindowsPath
 import re
 import shlex
@@ -35,8 +36,8 @@ UNCHECKED = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx', '.ps1
              '.cpp', '.hpp', '.cs', '.rs', '.rb', '.sh', '.kt', '.swift', '.php', '.lua', '.sql', '.bat', '.cmd')
 JS_FAMILY = ('.js', '.cjs', '.mjs', '.jsx', '.ts', '.cts', '.mts', '.tsx')
 ANALYZER_PROTOCOL = 1
-ANALYZERS = {'js-family': {'contract': 3, 'version': '1.0.0', 'suffixes': JS_FAMILY,
-                           'capabilities': ('comments', 'syntax'), 'parsers': ('@babel/parser',)}}
+ANALYZERS = {'js-family': {'contract': 3, 'version': '1.1.0', 'suffixes': JS_FAMILY,
+                           'capabilities': ('comments', 'syntax', 'imports'), 'parsers': ('@babel/parser',)}}
 ANALYZER_LIMITS = {'files': 100, 'bytes': 8 * 1024 * 1024, 'file': 2 * 1024 * 1024, 'seconds': 20,
                    'budget': 30, 'output': 16 * 1024 * 1024, 'parser': 16 * 1024 * 1024,
                    'request': 10 * 1024 * 1024, 'stderr': 64 * 1024, 'grace': 2}
@@ -45,11 +46,14 @@ MODES = ('normal', 'inventory', 'staged')
 UNCHECKED_POLICIES = ('report', 'block')
 PYTHON_APIS = ('eval', 'exec')
 PYTHON_RULES = ('restrictedApis', 'exceptionHandlers', 'restrictedDelays')
+BOUNDARIES = 'dependencyBoundaries'
+BOUNDARY_LIMITS = {'boundaries': 100, 'patterns': 200, 'aliases': 50, 'roots': 20, 'specifier': 300}
 RULES = {'exceptionHandlers': {'contract': 1, 'modes': MODES},
          'restrictedDelays': {'contract': 1, 'modes': MODES},
          'restrictedApis': {'contract': 1, 'modes': MODES},
          'comments': {'contract': 2, 'enforced': COMMENTED, 'reported': UNCHECKED,
                       'modes': MODES, 'onUnchecked': UNCHECKED_POLICIES},
+         'dependencyBoundaries': {'contract': 1, 'modes': MODES, 'onUnresolved': UNCHECKED_POLICIES},
          'sha256': {'contract': 1, 'modes': ('normal',)}, 'evidence': {'contract': 1, 'modes': ('normal',)}}
 C_TOKENS = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`[^`]*`'
                       r'|(?P<comment>//[^\n]*|/\*.*?\*/)', re.DOTALL)
@@ -208,21 +212,93 @@ def strings(value):
     return isinstance(value, list) and bool(value) and all(isinstance(v, str) and v for v in value)
 
 
-def validate_analyzers(value):
+def validate_analyzers(value, label='rules.comments.analyzers'):
     """Opt-in analyzer selection: the analyzer, its parser and the SHA-256 of the one parser file it may load."""
     if not isinstance(value, dict) or not value or set(value) - set(ANALYZERS):
-        raise ValueError('rules.comments.analyzers must select known analyzers: ' + ', '.join(ANALYZERS))
+        raise ValueError(label + ' must select known analyzers: ' + ', '.join(ANALYZERS))
     for name, pin in value.items():
         if (not isinstance(pin, dict) or set(pin) != {'parser', 'sha256'}
                 or not isinstance(pin['parser'], str) or pin['parser'] not in ANALYZERS[name]['parsers']
                 or not isinstance(pin['sha256'], str) or not re.fullmatch('[0-9a-f]{64}', pin['sha256'])):
-            raise ValueError(f'rules.comments.analyzers.{name} needs parser ({", ".join(ANALYZERS[name]["parsers"])}) '
+            raise ValueError(f'{label}.{name} needs parser ({", ".join(ANALYZERS[name]["parsers"])}) '
                              'and the full SHA-256 of that parser file')
+
+
+def project_pattern(value, label, directory=False):
+    """A project-relative POSIX glob (or directory) in canonical form.
+
+    Canonical means: / separators only, no empty (`a//b`, trailing `/`), `.` or `..` segment, no surrounding
+    whitespace, never absolute, never leaving the project. Names are matched as written against project paths, so an
+    equivalent but non-canonical spelling (`./src/*`, `src/`) would silently govern nothing; it is rejected instead.
+    The one directory spelling of the project root, `.`, is accepted by the callers that allow it, before this check.
+    """
+    if (not isinstance(value, str) or not value or len(value) > BOUNDARY_LIMITS['specifier'] or '\x00' in value
+            or '\\' in value or ':' in value or value.startswith('/') or value != value.strip()
+            or any(part in ('', '.', '..') for part in value.split('/'))
+            or (directory and any(c in value for c in '*?[]'))):
+        raise ValueError(f'{label} must be a canonical project-relative {"directory" if directory else "pattern"}: '
+                         '/ separators, no empty, . or .. segments, no trailing slash, not absolute')
+    return value
+
+
+def pattern_list(value, label):
+    if (not strings(value) or len(value) > BOUNDARY_LIMITS['patterns'] or len(set(value)) != len(value)):
+        raise ValueError(f'{label} must be a nonempty list of at most {BOUNDARY_LIMITS["patterns"]} unique patterns')
+    for pattern in value:
+        project_pattern(pattern, label)
+
+
+def validate_boundaries(value):
+    allowed = {'base', 'include', 'exclude', 'roots', 'aliases', 'boundaries', 'onUnresolved', 'analyzers'}
+    if not isinstance(value, dict) or set(value) - allowed or not {'base', 'boundaries'} <= set(value):
+        raise ValueError('rules.dependencyBoundaries accepts base, boundaries, include, exclude, roots, aliases, '
+                         'onUnresolved and analyzers; base and boundaries are required')
+    if not isinstance(value['base'], str) or not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', value['base']):
+        raise ValueError('rules.dependencyBoundaries.base must be a full commit id')
+    for key in ('include', 'exclude'):
+        if key in value:
+            pattern_list(value[key], 'rules.dependencyBoundaries.' + key)
+    if 'roots' in value:
+        roots = value['roots']
+        if not strings(roots) or len(roots) > BOUNDARY_LIMITS['roots'] or len(set(roots)) != len(roots):
+            raise ValueError('rules.dependencyBoundaries.roots must list unique Python source directories')
+        for entry in roots:
+            if entry != '.':
+                project_pattern(entry, 'rules.dependencyBoundaries.roots', True)
+    if 'aliases' in value:
+        aliases = value['aliases']
+        if not isinstance(aliases, dict) or not aliases or len(aliases) > BOUNDARY_LIMITS['aliases']:
+            raise ValueError('rules.dependencyBoundaries.aliases maps specifier prefixes to project directories')
+        for prefix, directory in aliases.items():
+            if not prefix or len(prefix) > 100 or '\x00' in prefix or prefix.startswith('.'):
+                raise ValueError('an alias prefix must be a nonempty specifier prefix that does not start with a dot')
+            if directory != '.':
+                project_pattern(directory, 'rules.dependencyBoundaries.aliases', True)
+    if 'onUnresolved' in value and value['onUnresolved'] not in UNCHECKED_POLICIES:
+        raise ValueError('rules.dependencyBoundaries.onUnresolved must be "report" or "block"')
+    if 'analyzers' in value:
+        validate_analyzers(value['analyzers'], 'rules.dependencyBoundaries.analyzers')
+    boundaries = value['boundaries']
+    if not isinstance(boundaries, list) or not boundaries or len(boundaries) > BOUNDARY_LIMITS['boundaries']:
+        raise ValueError('rules.dependencyBoundaries.boundaries must be a nonempty list')
+    names = set()
+    for entry in boundaries:
+        if (not isinstance(entry, dict) or not {'name', 'from', 'forbid'} <= set(entry)
+                or set(entry) - {'name', 'from', 'forbid', 'allow'}
+                or not isinstance(entry['name'], str) or not re.fullmatch('[A-Za-z0-9][A-Za-z0-9._-]{0,63}', entry['name'])
+                or entry['name'] in names):
+            raise ValueError('each boundary needs a unique name, from and forbid (and optional allow)')
+        names.add(entry['name'])
+        for key in ('from', 'forbid', 'allow'):
+            if key in entry:
+                pattern_list(entry[key], f'boundary {entry["name"]} {key}')
 
 
 def validate_rules(rules):
     if not isinstance(rules, dict) or not rules or set(rules) - set(RULES):
         raise ValueError('rules contain unknown or no rule names')
+    if BOUNDARIES in rules:
+        validate_boundaries(rules[BOUNDARIES])
     for name in ('exceptionHandlers', 'restrictedDelays'):
         if name not in rules:
             continue
@@ -253,6 +329,12 @@ def validate_rules(rules):
             raise ValueError('rules.comments.onUnchecked must be "report" or "block"')
         if not isinstance(value.get('base'), str) or not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', value['base']):
             raise ValueError('rules.comments.base must be a full commit id (git rev-parse HEAD)')
+    comment_pins = (rules.get('comments') or {}).get('analyzers') or {}
+    boundary_pins = (rules.get(BOUNDARIES) or {}).get('analyzers') or {}
+    for name in sorted(set(comment_pins) & set(boundary_pins)):
+        if comment_pins[name] != boundary_pins[name]:
+            raise ValueError(f'rules.comments.analyzers.{name} and rules.{BOUNDARIES}.analyzers.{name} pin different '
+                             'parsers; one analyzer cannot have two pins in one adapter')
     if 'sha256' in rules:
         value = rules['sha256']
         if (not isinstance(value, dict) or not value
@@ -702,7 +784,7 @@ JS_FAMILY_SCRIPT = r'''
 const fs = require('fs');
 const crypto = require('crypto');
 const vm = require('vm');
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const SOURCE_TYPES = {'.mjs': 'module', '.mts': 'module', '.cjs': 'commonjs'};
 let json = JSON;
 const DIRECTIVES = new Set(['use strict', 'use asm', 'use client', 'use server']);
@@ -723,7 +805,37 @@ function refusingLoader() {
     };
 }
 
-function analyze(parser, file, syntax) {
+function imports(tree, lineOf) {
+    const found = [];
+    const literal = node => {
+        if (node && node.type === 'StringLiteral') return node.value;
+        if (node && node.type === 'TemplateLiteral' && node.expressions.length === 0 && node.quasis.length === 1) return node.quasis[0].value.cooked;
+        return null;
+    };
+    const add = (kind, node, argument) => {
+        const value = literal(argument);
+        found.push({specifier: value, line: lineOf(node.start), kind: kind, literal: value !== null});
+    };
+    const visit = node => {
+        if (!node || typeof node !== 'object') return;
+        if (node.type === 'ImportDeclaration') add('import', node, node.source);
+        else if ((node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') && node.source) add('export', node, node.source);
+        else if (node.type === 'TSImportEqualsDeclaration' && node.moduleReference && node.moduleReference.type === 'TSExternalModuleReference') add('import-equals', node, node.moduleReference.expression);
+        else if (node.type === 'TSImportType') add('import-type', node, node.argument && node.argument.literal ? node.argument.literal : node.argument);
+        else if (node.type === 'CallExpression' && node.callee && node.callee.type === 'Identifier' && node.callee.name === 'require' && node.arguments.length > 0) add('require', node, node.arguments[0]);
+        else if (node.type === 'CallExpression' && node.callee && node.callee.type === 'Import' && node.arguments.length > 0) add('dynamic-import', node, node.arguments[0]);
+        else if (node.type === 'ImportExpression') add('dynamic-import', node, node.source);
+        for (const key of Object.keys(node)) {
+            if (IGNORED.has(key)) continue;
+            const value = node[key];
+            if (Array.isArray(value)) value.forEach(visit); else if (value && typeof value === 'object') visit(value);
+        }
+    };
+    visit(tree.program);
+    return found.sort((a, b) => a.line - b.line);
+}
+
+function analyze(parser, file, capability) {
     const text = file.text;
     const starts = [0];
     for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
@@ -791,6 +903,8 @@ function analyze(parser, file, syntax) {
     };
     visit(tree.program, false);
     if (misuse) return {id: file.id, status: 'parse-error', message: misuse};
+    if (capability === 'imports') return {id: file.id, status: 'ok', imports: imports(tree, lineOf)};
+    const syntax = capability === 'syntax';
     let hash = null;
     if (syntax) {
         const discarded = new Set(ranges.filter(value => value.kind !== 'comment').map(value => value.start + ':' + value.end));
@@ -814,7 +928,7 @@ function main() {
     let request;
     try { request = JSON.parse(fs.readFileSync(0, 'utf8')); }
     catch (error) { return [1, {protocol: 1, status: 'failed', message: 'the request is not JSON'}]; }
-    if (request.protocol !== 1 || (request.capability !== 'comments' && request.capability !== 'syntax'))
+    if (request.protocol !== 1 || !['comments', 'syntax', 'imports'].includes(request.capability))
         return failure('incompatible', 'unsupported protocol or capability');
     let bytes;
     try { bytes = fs.readFileSync(request.parser.file); }
@@ -837,8 +951,7 @@ function main() {
     }
     if (guarded.refusals()) return failure('incompatible', 'the parser file tried to load other modules (' + guarded.refusals() + '); only the one pinned file may load');
     if (!parser || typeof parser.parse !== 'function') return failure('incompatible', 'the parser exports no parse function');
-    const syntax = request.capability === 'syntax';
-    const results = request.files.map(file => analyze(parser, file, syntax));
+    const results = request.files.map(file => analyze(parser, file, request.capability));
     if (guarded.refusals()) return failure('incompatible', 'the parser file tried to load other modules (' + guarded.refusals() + ') while parsing; only the one pinned file may load');
     return [0, {protocol: 1, analyzer: {id: 'js-family', version: VERSION,
         parser: {name: request.parser.name, version: request.parser.version, sha256: request.parser.sha256}},
@@ -987,7 +1100,10 @@ def whole(value, minimum=1):
     return type(value) is int and value >= minimum
 
 
-def validate_analysis(response, name, parser, sent):
+IMPORT_KINDS = ('import', 'export', 'import-equals', 'import-type', 'require', 'dynamic-import')
+
+
+def validate_analysis(response, name, parser, sent, capability='comments'):
     """Strict protocol 1 response -> {id: result}. Anything else is invalid output, never a pass."""
     if (not isinstance(response, dict) or set(response) != {'protocol', 'analyzer', 'results'}
             or not whole(response['protocol']) or response['protocol'] != ANALYZER_PROTOCOL):
@@ -1008,6 +1124,16 @@ def validate_analysis(response, name, parser, sent):
         if item.get('status') == 'parse-error':
             if set(item) != {'id', 'status', 'message'} or not isinstance(item['message'], str) or not item['message'].strip():
                 raise ValueError('parse-error result needs a message')
+        elif item.get('status') == 'ok' and capability == 'imports':
+            if set(item) != {'id', 'status', 'imports'} or not isinstance(item['imports'], list):
+                raise ValueError('ok imports result has unexpected fields')
+            for edge in item['imports']:
+                if (not isinstance(edge, dict) or set(edge) != {'specifier', 'line', 'kind', 'literal'}
+                        or type(edge['literal']) is not bool or edge['kind'] not in IMPORT_KINDS
+                        or not whole(edge['line']) or edge['line'] > lines
+                        or (edge['specifier'] is not None and not isinstance(edge['specifier'], str))
+                        or (edge['literal'] != (edge['specifier'] is not None))):
+                    raise ValueError('import entry is malformed or outside the file')
         elif item.get('status') == 'ok':
             if (set(item) != {'id', 'status', 'syntaxHash', 'comments', 'preserved'}
                     or not (item['syntaxHash'] is None or (isinstance(item['syntaxHash'], str)
@@ -1169,7 +1295,7 @@ def run_analyzer(root, name, pins, capability, files, deadline, guard=None):
     if response is None:
         return {'status': 'invalid-output', 'message': 'the analyzer output is not one JSON value'}
     try:
-        results = validate_analysis(response, name, parser, {i: t.count('\n') + 1 for i, _, t in files})
+        results = validate_analysis(response, name, parser, {i: t.count('\n') + 1 for i, _, t in files}, capability)
     except ValueError as error:
         return {'status': 'invalid-output', 'message': str(error)}
     return {'status': 'ok', 'message': None, 'parser': {k: v for k, v in parser.items() if k != 'file'},
@@ -1189,15 +1315,15 @@ class AnalyzerRun:
     `active` is False when the caller did not authorize execution; files then stay unchecked and say so.
     """
 
-    FIXES = {'unavailable': 'install the pinned parser, or remove rules.comments.analyzers (re-approval required)',
-             'incompatible': 'use a CommonJS release of the pinned parser, or remove rules.comments.analyzers',
+    FIXES = {'unavailable': 'install the pinned parser, or remove {where} (re-approval required)',
+             'incompatible': 'use a CommonJS release of the pinned parser, or remove {where}',
              'timeout': 'reduce the changed JavaScript-family files or inspect them with a project checker',
              'failed': 'inspect the analyzer failure; Dune will not treat the files as checked',
              'invalid-output': 'the analyzer violated protocol 1; Dune will not treat the files as checked',
              'limit': 'split the change or inspect the file with a project checker'}
 
-    def __init__(self, root, pins, active, guard=None):
-        self.root, self.pins, self.active, self.guard = root, pins, active, guard
+    def __init__(self, root, pins, active, capability='comments', where='rules.comments.analyzers', guard=None):
+        self.root, self.pins, self.active, self.capability, self.where, self.guard = root, pins, active, capability, where, guard
         self.suffixes = {s for name in pins for s in ANALYZERS[name]['suffixes']}
         self.deadline = time.monotonic() + ANALYZER_LIMITS['budget']
         idle = ('selected; no changed file needed analysis' if active
@@ -1246,7 +1372,7 @@ class AnalyzerRun:
         for batch in batches:
             files = [(str(index), name, text) for index, (_, name, text) in enumerate(batch)]
             for analyzer in self.pins:
-                result = run_analyzer(self.root, analyzer, self.pins, 'comments', files, self.deadline, self.guard)
+                result = run_analyzer(self.root, analyzer, self.pins, self.capability, files, self.deadline, self.guard)
                 state = self.state[analyzer]
                 if result['status'] != 'ok':
                     state.update(status=result['status'], message=result['message'])
@@ -1260,6 +1386,7 @@ class AnalyzerRun:
                     item = result['results'][file[0]]
                     self.outcomes[key] = (
                         {'status': 'parse-error', 'message': item['message']} if item['status'] == 'parse-error' else
+                        {'status': 'ok', 'imports': item['imports']} if self.capability == 'imports' else
                         {'status': 'ok', 'comments': sorted({(s['first'], s['last']) for s in item['comments']}),
                          'preserved': item['preserved']})
 
@@ -1273,7 +1400,7 @@ class AnalyzerRun:
                     'fix': self.FIXES['failed']}
         if item['status'] in ('ok', 'parse-error'):
             return item if item['status'] == 'ok' else {**item, 'fix': 'fix the file'}
-        return {**item, 'fix': self.FIXES[item['status']]}
+        return {**item, 'fix': self.FIXES[item['status']].format(where=self.where)}
 
     def report(self):
         return {name: dict(state) for name, state in self.state.items()}
@@ -1289,7 +1416,7 @@ def syntax_compare(root, pins, name, before, after, guard=None):
     analyzer = next((n for n in pins if suffix in ANALYZERS[n]['suffixes'] and 'syntax' in ANALYZERS[n]['capabilities']), None)
     if analyzer is None:
         raise ValueError('No selected analyzer handles ' + suffix)
-    run = AnalyzerRun(root, pins, True, guard)
+    run = AnalyzerRun(root, pins, True, guard=guard)
     texts = []
     for data in (before, after):
         try:
@@ -1310,6 +1437,132 @@ def syntax_compare(root, pins, name, before, after, guard=None):
         return {'status': 'invalid-output', 'message': 'the analyzer returned no syntax digest', 'analyzer': analyzer}
     return {'status': 'ok', 'analyzer': analyzer, 'parser': result['parser'], 'equal': items[0]['syntaxHash'] == items[1]['syntaxHash'],
             'beforeSyntaxSha256': items[0]['syntaxHash'], 'afterSyntaxSha256': items[1]['syntaxHash']}
+
+
+JS_RESOLVE = ('.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.json')
+JS_SWAPS = {'.js': ('.ts', '.tsx'), '.jsx': ('.tsx',), '.mjs': ('.mts',), '.cjs': ('.cts',)}
+DYNAMIC_CALLS = ('__import__', 'import_module', 'importlib.import_module')
+
+
+def python_imports(data):
+    """Static import statements and import_module/__import__ calls of one Python source."""
+    found = []
+    for node in ast.walk(ast.parse(data)):
+        if isinstance(node, ast.Import):
+            found += [{'line': node.lineno, 'kind': 'import', 'specifier': alias.name, 'level': 0,
+                       'parts': alias.name.split('.'), 'name': None, 'literal': True} for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module.split('.') if node.module else []
+            specifier = '.' * node.level + (node.module or '')
+            found += [{'line': node.lineno, 'kind': 'import-from', 'specifier': specifier, 'level': node.level,
+                       'parts': module, 'name': None if alias.name == '*' else alias.name, 'literal': True}
+                      for alias in node.names]
+        elif isinstance(node, ast.Call):
+            func, chain = node.func, []
+            while isinstance(func, ast.Attribute):
+                chain.append(func.attr)
+                func = func.value
+            if isinstance(func, ast.Name) and '.'.join([func.id, *reversed(chain)]) in DYNAMIC_CALLS:
+                argument = node.args[0] if node.args else None
+                text = argument.value if isinstance(argument, ast.Constant) and isinstance(argument.value, str) else None
+                literal = bool(text) and not text.startswith('.')
+                found.append({'line': node.lineno, 'kind': 'dynamic-import', 'specifier': text if literal else None,
+                              'level': 0, 'parts': text.split('.') if literal else [], 'name': None, 'literal': literal})
+    return found
+
+
+def resolve_dotted(base, edge, universe):
+    """`import a.b.c` binds exactly module a.b.c; `from m import n` binds module m.n, else module m."""
+    module = edge['parts']
+    if edge['kind'] == 'import-from':
+        options = ([module + [edge['name']]] if edge['name'] else []) + [module]
+    else:
+        options = [module]
+    for option in options:
+        stem = posixpath.join(*base, *option) if base or option else ''
+        for candidate in ((stem + '.py',) if stem else ()) + (posixpath.join(stem, '__init__.py') if stem else '__init__.py',):
+            if candidate in universe:
+                return candidate
+    return None
+
+
+def python_target(name, edge, roots, universe):
+    if not edge['literal']:
+        return 'unresolved', None
+    if edge['level']:
+        base = [part for part in posixpath.dirname(name).split('/') if part]
+        if edge['level'] - 1 > len(base):
+            return 'unresolved', None
+        target = resolve_dotted(base[:len(base) - (edge['level'] - 1)], edge, universe)
+        return ('internal', target) if target else ('unresolved', None)
+    for root in roots:
+        target = resolve_dotted([] if root == '.' else root.split('/'), edge, universe)
+        if target:
+            return 'internal', target
+    if '.' not in roots and resolve_dotted([], edge, universe):
+        # The name leads to a project file, just not through a declared root. Calling it a third-party package would
+        # hide a local dependency, and resolving it would widen what the rule governs: it is reported as unresolved.
+        return 'outside-roots', None
+    return 'external', None
+
+
+def javascript_target(name, edge, aliases, universe):
+    specifier = edge['specifier']
+    if not edge['literal'] or specifier is None:
+        return 'unresolved', None
+    if specifier.startswith('.'):
+        joined = posixpath.normpath(posixpath.join(posixpath.dirname(name), specifier))
+    else:
+        prefix = next((p for p in sorted(aliases, key=len, reverse=True) if specifier.startswith(p)), None)
+        if prefix is None:
+            return 'external', None
+        directory = aliases[prefix]
+        joined = posixpath.normpath(posixpath.join('' if directory == '.' else directory, specifier[len(prefix):]))
+    suffix = posixpath.splitext(joined)[1]
+    stem = joined[:-len(suffix)] if suffix in JS_SWAPS else None
+    candidates = [joined, *(joined + e for e in JS_RESOLVE), *(f'{joined}/index{e}' for e in JS_RESOLVE),
+                  *((stem + e for e in JS_SWAPS[suffix]) if stem is not None else ())]
+    target = next((c for c in candidates if c in universe), None)
+    return ('internal', target) if target else ('unresolved', None)
+
+
+def import_edges(name, data, suffix, run, rule, universe):
+    """Resolved static import edges of one file version, or why they cannot be known."""
+    if suffix == '.py':
+        try:
+            raw = python_imports(data)
+        except (SyntaxError, ValueError, RecursionError) as error:
+            return {'status': 'parse-error', 'message': f'cannot parse ({error})', 'fix': 'fix the Python source'}
+        roots = rule.get('roots', ['.'])
+        resolved = [(edge, *python_target(name, edge, roots, universe)) for edge in raw]
+    else:
+        result = run.outcome(name, data) if run is not None and run.selects(suffix) else {'status': 'not-run'}
+        if result['status'] == 'parse-error':
+            return {'status': 'parse-error', 'message': f'cannot parse ({result["message"]})', 'fix': result['fix']}
+        if result['status'] != 'ok':
+            return {'status': result['status'],
+                    'message': f'analyzer js-family {result["status"]}: {result.get("message")}' if result['status'] != 'not-run' else '',
+                    'fix': result.get('fix')}
+        aliases = rule.get('aliases', {})
+        resolved = [(edge, *javascript_target(name, edge, aliases, universe)) for edge in result['imports']]
+    return {'status': 'ok', 'edges': [{'line': edge['line'], 'kind': edge['kind'], 'specifier': edge['specifier'],
+                                       'status': 'unresolved' if status == 'outside-roots' else status, 'target': target,
+                                       'why': 'outside-roots' if status == 'outside-roots' else None}
+                                      for edge, status, target in resolved]}
+
+
+def boundary_hits(name, edges, boundaries):
+    """(boundary, target, edge) for every governed edge that crosses a forbidden line without an approved interface."""
+    hits = []
+    for edge in edges:
+        target = edge['target']
+        if target is None or target == name:
+            continue
+        for item in boundaries:
+            if (matches(name, item['from']) and matches(target, item['forbid'])
+                    and not matches(target, item.get('allow', ()))):
+                hits.append((item['name'], target, edge))
+    return hits
 
 
 def scan_comments(root, rule, mode='normal', analysis=None, run_analyzers=False, guard=None):
@@ -1349,7 +1602,10 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
     if mode not in MODES:
         raise ValueError('Unknown check mode: ' + str(mode))
     restricted = rule_name in PYTHON_RULES
-    suffixes = ('.py',) if restricted else COMMENTED + UNCHECKED
+    bounded = rule_name == BOUNDARIES
+    suffixes = ('.py',) if restricted else ('.py',) + JS_FAMILY if bounded else COMMENTED + UNCHECKED
+    pooled = () if bounded else suffixes
+    scoped = rule['boundaries'] if bounded else ()
     found, unchecked = [], []
     include, exclude = rule.get('include', ['*']), rule.get('exclude', [])
 
@@ -1381,14 +1637,55 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
             return True
 
     if mode == 'staged':
-        available = rename_sources(root, original, entries.__contains__, include, exclude, suffixes)
+        available = rename_sources(root, original, entries.__contains__, include, exclude, pooled)
     elif mode == 'normal':
-        committed = rename_sources(root, original, head.__contains__, include, exclude, suffixes)
-        available = rename_sources(root, original, working_file, include, exclude, suffixes)
+        committed = rename_sources(root, original, head.__contains__, include, exclude, pooled)
+        available = rename_sources(root, original, working_file, include, exclude, pooled)
+
+    # Each snapshot resolves imports against its own project files: the approved base against the base tree, the
+    # working tree (or the index, or HEAD) against that tree. Mixing them would let a file that exists only in one of
+    # them make an import resolve, or fail to resolve, in the other.
+    base_universe = frozenset(original or ())
+    if mode == 'staged':
+        current_universes = {'': frozenset(entries)}
+    else:
+        current_universes = {'': frozenset(name for name in names if working_file(name)),
+                             ' (committed in HEAD)': frozenset(head)}
+    resolvable = ('.py',) + JS_RESOLVE
+    changes = {}
+
+    def importable(name):
+        return Path(name).suffix.lower() in resolvable
+
+    def changes_for(where):
+        """(sources, assets): what differs between the approved base and the snapshot `where` and could change the edges
+        of an importer whose own bytes did not.
+
+        A removed file can shift an import to a lower-priority candidate or leave it unresolved, so any removal counts. An
+        added file can only create a new boundary hit when it matches a forbidden pattern, so only those count. A file with
+        a .py or JavaScript-family suffix can be reached by an extension-less specifier or an index file, so it concerns
+        every importer. Any other file (css, svg, a data file, a name without extension) is reachable only by the
+        JavaScript resolver, through a specifier written verbatim, so it concerns every JavaScript-family importer in
+        scope. It is deliberately not narrowed by looking for the file's name in the importer's bytes: the resolver works
+        on the decoded specifier and on aliases, so a name in the bytes is neither necessary (an escape sequence, an alias
+        that names the file itself) nor reliable.
+        """
+        if where not in changes:
+            universe = current_universes[where]
+            gone = base_universe - universe
+            new = {name for name in universe - base_universe if any(matches(name, item['forbid']) for item in scoped)}
+            changes[where] = (any(importable(name) for name in gone | new),
+                              any(not importable(name) for name in gone | new))
+        return changes[where]
+
+    def universe_affects(where, suffix):
+        sources, assets = changes_for(where)
+        return sources or (suffix in JS_FAMILY and assets)
 
     run = None
-    if rule_name == 'comments' and rule.get('analyzers'):
-        run = AnalyzerRun(root, rule['analyzers'], run_analyzers, guard)
+    if rule_name in ('comments', BOUNDARIES) and rule.get('analyzers'):
+        run = AnalyzerRun(root, rule['analyzers'], run_analyzers, 'imports' if bounded else 'comments',
+                          'rules.dependencyBoundaries.analyzers' if bounded else 'rules.comments.analyzers', guard)
 
     # One pass decides, per file version: what was selected (snapshot), whether the rule governs it (scope), whether the
     # approved rename exemption covers it, and so whether it needs analysis. The analyzer plan and the findings below
@@ -1397,6 +1694,8 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
     for name in sorted(names):
         suffix = Path(name).suffix.lower()
         if suffix not in suffixes or not matches(name, include) or matches(name, exclude):
+            continue
+        if bounded and not any(matches(name, item['from']) for item in scoped):
             continue
         selected = []
         problems = []
@@ -1417,17 +1716,24 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
                     selected.append(('', project_file(root, name).read_bytes()))
                 except (OSError, ValueError) as error:
                     problems.append((f'cannot read ({error})', None))
-            if mode == 'normal' and name in head and head[name] != original.get(name):
-                selected.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
+            if mode == 'normal' and name in head:
+                if head[name] != original.get(name):
+                    selected.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
+                elif bounded and universe_affects(' (committed in HEAD)', suffix):
+                    # HEAD is a snapshot of its own: its bytes equal the base's, but the files its imports resolve to may not.
+                    selected.append((' (committed in HEAD)', git_output(root, 'cat-file', 'blob', head[name])))
         versions = []
         for where, data in selected:
-            if mode != 'inventory' and blob_id(data, base) == original.get(name):
+            unchanged = mode != 'inventory' and blob_id(data, base) == original.get(name)
+            if unchanged and not (bounded and universe_affects(where, suffix)):
                 continue
-            decision = 'check'
-            if suffix in COMMENTED and b'\0' in data:
-                decision = 'nul'
-            elif run is not None and run.active and run.selects(suffix) and b'\0' in data:
-                decision = 'nul'
+            # An unchanged importer is judged again when the files its imports resolve to were added, deleted or moved:
+            # its bytes are the same but its edges may not be.
+            decision = 'recheck' if unchanged else 'check'
+            if b'\0' in data and (suffix in COMMENTED or (run is not None and run.active and run.selects(suffix))):
+                # Identical bytes to the approved base already failed there and tolerate nothing; a file whose bytes
+                # changed is a new parse failure. A read failure or an analyzer failure never takes this path.
+                decision = 'baseline' if decision == 'recheck' else 'nul'
             elif mode != 'inventory' and name not in original:
                 pool = committed if where else available
                 key = suffix, normalized_id(data, base)
@@ -1439,8 +1745,17 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
             queue.append((name, suffix, problems, versions))
 
     if run is not None:
-        run.prepare([(name, data) for name, suffix, _, versions in queue if run.selects(suffix)
-                     for _, data, decision in versions if decision == 'check'])
+        plan = [(name, data) for name, suffix, _, versions in queue if run.selects(suffix)
+                for _, data, decision in versions if decision in ('check', 'recheck')]
+        if bounded:
+            # A boundary change is judged against the same file at the approved base, so that version is analyzed too.
+            for name, suffix, _, versions in queue:
+                if (run.selects(suffix) and mode != 'inventory' and name in original
+                        and any(decision in ('check', 'recheck') for _, _, decision in versions)):
+                    older = git_output(root, 'cat-file', 'blob', original[name])
+                    if b'\0' not in older:
+                        plan.append((name, older))
+        run.prepare(plan)
 
     for name, suffix, problems, versions in queue:
         for message, fix in problems:
@@ -1450,10 +1765,72 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
         reported_unchecked = False
         for where, data, decision in versions:
             lines = None
+            if decision == 'baseline':
+                continue
             if decision == 'nul':
                 note(name, f'cannot parse{where} (NUL byte)', fix='fix the file')
                 continue
             if decision == 'exempt':
+                continue
+            if bounded:
+                if not any(matches(name, item['from']) for item in scoped):
+                    continue
+                found_edges = import_edges(name, data, suffix, run, rule, current_universes[where])
+                if found_edges['status'] == 'not-run':
+                    if not reported_unchecked:
+                        unchecked.append(name)
+                        reported_unchecked = True
+                        if advisories is not None:
+                            advisories.append(violation(
+                                rule_name, name, 'not checked: no authorized analyzer parsed this JavaScript-family file',
+                                fix='select the js-family analyzer in the adapter and approve it, or review the imports yourself',
+                                scope=mode))
+                    continue
+                if found_edges['status'] == 'parse-error' and decision == 'recheck':
+                    # Same bytes as the approved base: an unparsable file is not a new effect of the moved files.
+                    continue
+                if found_edges['status'] != 'ok':
+                    note(name, found_edges['message'] + where, fix=found_edges['fix'])
+                    continue
+                # What the approved base already contained is counted, not collected: a second occurrence of an
+                # already tolerated import is new even though its kind and specifier are the same.
+                tolerated, quiet = Counter(), Counter()
+                if mode != 'inventory' and name in original:
+                    older = import_edges(name, previous, suffix, run, rule, base_universe)
+                    if older['status'] == 'ok':
+                        tolerated = Counter((boundary, target) for boundary, target, _ in boundary_hits(name, older['edges'], scoped))
+                        quiet = Counter((edge['kind'], edge['specifier']) for edge in older['edges'] if edge['status'] == 'unresolved')
+                ordinals = Counter()
+                for boundary, target, edge in sorted(boundary_hits(name, found_edges['edges'], scoped), key=lambda hit: hit[2]['line']):
+                    if mode != 'inventory' and tolerated[(boundary, target)] > 0:
+                        tolerated[(boundary, target)] -= 1
+                        continue
+                    ordinals[boundary, target, edge['line']] += 1
+                    key = boundary, target, edge['line'], ordinals[boundary, target, edge['line']]
+                    if key not in reported:
+                        reported.add(key)
+                        note(name, f"boundary {boundary} forbids importing {target} ({edge['kind']} {edge['specifier']!r})" + where,
+                             edge['line'], 'import through an approved interface in the boundary allow list, or move the shared code')
+                for edge in sorted((e for e in found_edges['edges'] if e['status'] == 'unresolved'), key=lambda e: e['line']):
+                    if mode != 'inventory' and quiet[(edge['kind'], edge['specifier'])] > 0:
+                        quiet[(edge['kind'], edge['specifier'])] -= 1
+                        continue
+                    ordinals['unresolved', edge['kind'], edge['specifier'], edge['line']] += 1
+                    key = 'unresolved', edge['kind'], edge['specifier'], edge['line'], ordinals['unresolved', edge['kind'], edge['specifier'], edge['line']]
+                    if key in reported:
+                        continue
+                    reported.add(key)
+                    message = (f"cannot resolve {edge['kind']} {edge['specifier']!r} to a project file" if edge['specifier'] is not None
+                               else f"cannot resolve a {edge['kind']} with a non-literal specifier")
+                    fix = 'use a static specifier that resolves to a project file (see roots and aliases)'
+                    if edge.get('why') == 'outside-roots':
+                        message += ' (it names a project file outside the configured roots)'
+                        fix = 'import it through a configured root, or declare the source directory in roots (which widens what is governed)'
+                    message += where
+                    if rule.get('onUnresolved') == 'block':
+                        note(name, message, edge['line'], fix)
+                    elif advisories is not None:
+                        advisories.append(violation(rule_name, name, message, edge['line'], fix, mode))
                 continue
             if restricted:
                 try:
@@ -1610,6 +1987,9 @@ def check_evidence(root, entries):
 def check_rules(root, rules, home, agent, advisories=None, run_analyzers=False, guard=None):
     found, unchecked = (check_comments(root, rules['comments'], run_analyzers=run_analyzers, guard=guard)
                         if 'comments' in rules else ([], []))
+    if BOUNDARIES in rules:
+        found += [render(item) for item in scan_source(root, rules[BOUNDARIES], 'normal', BOUNDARIES, advisories,
+                                                       None, run_analyzers, guard)[0]]
     if 'restrictedApis' in rules:
         found += [render(item) for item in scan_restricted_apis(root, rules['restrictedApis'], advisories=advisories)]
     for name in ('exceptionHandlers', 'restrictedDelays'):
@@ -1798,8 +2178,8 @@ def adapter_snapshot(root):
     proof = {str(path.relative_to(root)): digest(raw if path == config_path else path.read_bytes())
              for path in [config_path, checker, *guidance] if path is not None}
     advanced = {name: RULES[name]['contract'] for name in config.get('rules', {}) if RULES[name]['contract'] > 1}
-    advanced.update({'analyzer:' + name: ANALYZERS[name]['contract']
-                     for name in config.get('rules', {}).get('comments', {}).get('analyzers', {})})
+    advanced.update({'analyzer:' + name: ANALYZERS[name]['contract'] for rule in ('comments', BOUNDARIES)
+                     for name in config.get('rules', {}).get(rule, {}).get('analyzers', {})})
     if advanced:
         proof['dune:rule-contracts'] = digest(encode(advanced))
     return AdapterSnapshot(checker, timeout, guidance, proof, config, raw)

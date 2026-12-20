@@ -234,7 +234,7 @@ evaluation order or runtime effects**, and the report says so. Automatic AST cle
 * Core bytes change (new SHA-256), so `dune update` is the distribution path; adapter schema 1 and every rule contract
   number are unchanged, and adapters that do not select an analyzer keep their exact proofs.
 * The analyzer contract is now `analyzer:js-family` = 3 (it was 1, then 2, on this unmerged branch); the pack version
-  stays `1.0.0` and the wire is still protocol 1 (the request and response shapes did not change). Contract 3 records
+  is `1.1.0` once the `imports` capability of the dependencyBoundaries rule is merged (`1.0.0` on Stage 6 alone) and the wire is still protocol 1 (the request and response shapes did not change). Contract 3 records
   that the approved *execution* contract changed again: which Node runs (a trusted `PATH` lookup that refuses
   project-local executables, `node.exe` only on Windows) and what the pack accepts (`.cts` top-level `await using` is now
   `cannot parse`); contract 2 had already changed renamed-file handling, cleanup and `.cts` top-level `await`. The

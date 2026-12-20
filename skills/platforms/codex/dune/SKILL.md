@@ -58,6 +58,15 @@ By default JavaScript, TypeScript, JSX and TSX changes are unchecked. The `comme
 - Do not install a parser, pick a different one, or run `dune check --analyzers` or `dune policy syntax` unless the user asks and the adapter is already approved. Review and discovery never run the analyzer.
 - A selected analyzer that is unavailable, changed, incompatible or failing blocks; never describe that as a pass or as unchecked. Normalized syntax equality is not behavioural equivalence.
 
+## Dependency boundaries
+
+For "module A must not import module B", propose the built-in `dependencyBoundaries` rule: one named boundary per forbidden direction with `from`, `forbid` and, only for an approved shared interface, `allow`; plus the approved `base`, `roots` (Python source directories), `aliases` (JavaScript specifier prefix to directory) and `onUnresolved`. It checks static literal imports in files changed since `base`, tolerates an edge that already existed at `base`, and judges a moved file by its new location.
+
+- Say what it cannot do: dynamic or non-literal imports, path mappings beyond the declared `roots` and `aliases`, cycles, layering and transitive or runtime coupling are not judged. Unresolved imports are advisory unless `onUnresolved` is `"block"`.
+- JavaScript and TypeScript files need the opt-in `js-family` analyzer (`rules.dependencyBoundaries.analyzers`, pin from `dune policy analyzers`). Without an approved analyzer they are reported unchecked; never describe them as enforced. A selected analyzer that fails blocks.
+- Any change to `boundaries`, `roots`, `aliases`, `onUnresolved`, scope, `base` or `analyzers` needs its own `changeReasons` entry. Review runs no analyzer.
+- Never claim an ESLint, Ruff or dependency-cruiser rule is enforced by Dune, and never edit or relax those tools' configuration to make something pass. A request that needs them (or cycle, layer or runtime rules) is `unsupported`: describe it and stop.
+
 ## Review, verify and obtain approval
 
 Run `dune policy review --project <root> --proposal <file.json>`. Inspect the diff, explicit change reasons, fresh discovery and prospective results. Structural validity does not prove that the model understood the requirement. Confirm that the proposed policy matches the user's intent and the documented rule behavior.
