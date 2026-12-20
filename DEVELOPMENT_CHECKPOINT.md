@@ -1329,3 +1329,72 @@ Evaluator only: `function_metrics`, `complexity_thresholds`, `complexity_finding
 `tests/test_complexity.py` (18 tests) with hand-derived golden fixtures `tests/golden/complexity.json` (7 cases); 16
 controls `complexity-*` (all detected in an isolated run). IMPLEMENTED/VERIFIED locally for the evaluator.
 CONDITIONAL: rule integration, adapter schema, approval contract, JavaScript capability. Full regression (`.local/regression-20261218T1902559602151Z`): **634 tests OK, 314/314 controls detected, sourceRestored=true, liveSettingsUnchanged=true**, Core SHA-256 `8b05fcab266852fb3fcf5a61c007fb8f68ac4016e21b87b224afac94a1bcd66c`. CI is pending until a PR exists; not accepted.
+
+## Stage 8A final integration (2026-12-20)
+
+Authority: "Dune V2 - Track C / Stage 8A / Stage 8B Final Closure", Phase B. Starting identities verified before work: origin/main
+ef0f9a04e89ef8f4980bcf4619d01cc0c05ad784, PR #19 head 52bea214bee6deb71c1d293207747a2e10503682, worktree D:\Dune-Stage8A clean.
+The original evaluator specification (docs/complexity.md) is unchanged in meaning; Stage 8A stays evaluator-only: it is not
+a catalog rule, not in the adapter, the approval proof, the hooks or the CLI. Nothing is merged and no acceptance is claimed.
+
+Integration. `git merge --no-ff origin/main` (merge commit 8c3b235f6ecf4c41d1deb2b1d2876ecdb1d2c71c, tree
+8988005248c1db0e548696b3cf583d4b37880faa; parents 52bea21 and ef0f9a0). One textual conflict, DEVELOPMENT_CHECKPOINT.md, resolved by
+keeping both histories; src/dune_hooks/core.py, tests/negative_controls.py and CHANGELOG.md merged without conflict. Against main
+the tree differed only by the seven Stage 8A files. Core bytes change (the evaluator lives in the hash-pinned core.py), so the
+Stage 4 acceptance guard (revised in PR #16: Core is verified against the exact candidate revision) is the relevant gate.
+
+Verification against the Phase B list (what was run, not assumed):
+- Complexity calculation, threshold boundary, baseline/candidate (ratchet), determinism, failure semantics: the existing 18
+  tests of tests/test_complexity.py and 16 hand-derived golden/limit mutation controls pass unchanged on the merged Core.
+- New permanent tests/test_complexity_closure.py (20 tests): the shipped limits at and one past their boundary (exactly 1 MiB
+  and 5000 functions measured, one more is a limit; bytes counted as UTF-8 bytes), unmeasurable sources return no functions and
+  a message, output identical across processes with different hash seeds, findings order independent of function order, one
+  source's metrics independent of other sources, inputs never mutated, malformed thresholds rejected before comparison, no
+  project code executed and no file created, and the evaluator-only claim (not in RULES, ANALYZERS or validate_rules; not
+  referenced from any Core function outside the evaluator nor from cli/proposals/lifecycle; not in the adapter approval
+  proof; documentation states what is not claimed). 9 new controls (all detected).
+- Scope isolation: the evaluator takes one source at a time and reads nothing else; there is no scope, snapshot or Git handling
+  to isolate until an integration exists (see gap G3).
+- Existing Analyzer and Dependency Boundary: unchanged by this work; the full regression and CI include their suites.
+
+Finding (found by this closure, fixed): FINDING-8A-1. An `elif` chain of about a thousand branches raised an uncaught
+RecursionError out of `function_metrics` (nesting_depth recurses once per nested block), which violates the documented rule
+that an unmeasurable source is a `limit` status and never a pass. Reproduced first: `.local/deep/before-fix-deep-sources.log`
+(three genuine RecursionError failures plus one wrong expectation of mine, 200 branches have cyclomatic 201) and
+`.local/deep/before-fix-deep-sources-2.log` (after correcting my expectation: 2 failures and 2 errors, all the RecursionError).
+Fix (commit db04fdfa34289270bbdba0973b8ab020e8faa833): `function_record` is guarded in `function_metrics` and returns status
+`limit`, message `too deeply nested to measure`; metrics of every source that measured before are unchanged. Tests
+`DeepSources` (3) and controls `complexity-recursion-uncaught`, `docs-complexity-measure-limit`; docs/complexity.md names the
+limit. The other deep inputs probed (99 nested ifs, 20000-operand BoolOp, 3000-term chains, 90 nested functions) already
+returned ok, parse-error or limit.
+
+Integration gaps for CTO ruling (nothing below is built; each is a decision, not a defect of the evaluator):
+- G1 Rule and adapter: no rule name, configuration schema (thresholds, include/exclude, base, ratchet, modes, onUnchecked), proposal
+  schema, lifecycle inspect/compare signals or skill documentation exist.
+- G2 Approval: the rule would need a contract number in the `dune:rule-contracts` proof; the Core bytes already change with this PR, so
+  every installation needs the normal re-approval after the merge, independent of integration.
+- G3 Scope, snapshot and base: the evaluator receives one source; which files, which snapshot (working tree, index, HEAD) and which
+  approved base are measured, and how renames and moves (a renamed function is a new function) are treated, are undefined.
+- G4 Failure mapping: `parse-error` and `limit` are data. `complexity_findings` returns no findings for a source without
+  functions, so an integration that forgets to read the status would pass an unmeasurable file. A blocking mapping, as the other
+  rules have, must be specified; an alternative is to make the findings function itself report the status.
+- G5 Input type: the byte limit is exact for bytes; for `str` input it counts characters (the 8B evaluator encodes text first).
+  The integration must pass bytes or the evaluator should normalise like 8B.
+- G6 Language scope: Python only; JavaScript-family complexity needs an analyzer capability and a contract decision.
+- G7 No time budget: the work is bounded by the byte and function limits, not by seconds.
+
+Results on db04fdfa34289270bbdba0973b8ab020e8faa833 (Windows 11, Python 3.12.10, Node v24.19.0; Python 3.11, Linux and macOS are
+covered by CI only):
+- Full regression `.local/regression-20261220T1017275907235Z`: 752 permanent tests OK (714 on main + 18 existing complexity + 20 new);
+  369/369 mutation controls detected (344 + 16 existing + 9 new), sourceRestored=true, liveSettingsUnchanged=true; anchor check 0 bad
+  anchors. Core SHA-256 daa770e81dcc61f6df9dc71fadf7a4acde285ca6eb2d06b38c3984e96f4a10c1 (Core changes: the evaluator plus the fix).
+- Official `python npm/scripts/accept.py` (unchanged invocation) on this Core-changing candidate: exit 0, both clones SOURCE_VERIFIED,
+  reproduced 26fa5e8a...cf42, node suites 62 tests (54 pass, 0 fail, 8 POSIX-only skipped), npm controls 35/35, live settings unchanged
+  (`.local/npm-accept-final2.log`). The same acceptance on d9b699f (before the fix) also exited 0.
+- Packaged CLI vs source CLI: 14 operations identical; the bundled adapter proof (analyzer js-family contract 3) equals the source
+  proof and an independently computed digest; the packaged rule catalog does not list a complexity rule; no approvals.json or home
+  content was created (`.local/packaged-cli-differential-final.json`).
+- Isolated control runs: `.local/controls-complexity-windows-py312.log`, `.local/controls-complexity-recursion-windows-py312.log`.
+
+Residual risks: G1-G7 above are open decisions; FINDING-8A-1 is the only defect found and is fixed; deeper adversarial shapes beyond
+those probed may exist. CI for the pushed head is recorded in PR #19. The work stops here for the independent targeted review.
