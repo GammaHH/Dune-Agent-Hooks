@@ -249,7 +249,8 @@ LIFE = 'test_lifecycle.'
 AZ = 'test_analyzers.'
 RM = 'test_remediation.'
 DOCUMENTS = {'docs-boundary-resolver-limits': 'docs/boundaries.md', 'docs-npm-core-identity': 'docs/npm.md',
-             'docs-complexity-measure-limit': 'docs/complexity.md',
+             'docs-complexity-measure-limit': 'docs/complexity.md', 'docs-complexity-limits-g4': 'docs/complexity.md',
+             'docs-complexity-limits-warnings': 'docs/complexity.md',
              'docs-analyzer-entries': 'docs/analyzers.md', 'docs-lifecycle-analyzers': 'docs/lifecycle.md',
              'docs-analyzer-contract-three': 'docs/analyzers.md', 'docs-node-trust-assumption': 'docs/analyzers.md',
              'docs-approval-compatibility-evidence': 'docs/analyzers.md', 'docs-approval-snapshot': 'docs/contracts.md',
@@ -727,6 +728,22 @@ MUTATIONS += [
      IV + 'Snapshots.test_inv05_inventory_ignores_every_base_for_both_rules'),
     ('inv-pin-conflict-shared', 'if comment_pins[name] != boundary_pins[name]:', 'if False:',
      IV + 'Authority.test_inv02_two_pins_for_one_analyzer_are_refused_before_any_analyzer_starts'),
+]
+CL = 'test_complexity_limits_documented.'
+MUTATIONS += [
+    ('complexity-nested-defaults-counted',
+     "if isinstance(node, DEFINITIONS):\n            continue\n        cyclomatic +=",
+     "if isinstance(node, DEFINITIONS):\n            cyclomatic += 0 if isinstance(node, ast.ClassDef) else sum(\n"
+     "                decision_points(part) for tree in [*node.decorator_list, *node.args.defaults] for part in ast.walk(tree))\n"
+     "            continue\n        cyclomatic +=",
+     CL + 'NestedDefinitions.test_default_values_of_a_nested_function_are_counted_for_neither_function'),
+    ('complexity-warnings-silenced', "        tree = ast.parse(data)\n",
+     "        import warnings\n        with warnings.catch_warnings():\n            warnings.simplefilter('ignore')\n            tree = ast.parse(data)\n",
+     CL + 'Warnings.test_warnings_as_errors_turn_the_same_source_into_a_parse_error'),
+    ('docs-complexity-limits-g4', 'blocking for enabling the rule', 'to be decided later',
+     CL + 'Documentation.test_the_blocking_item_is_not_downgraded'),
+    ('docs-complexity-limits-warnings', 'treats warnings as errors', 'is configured',
+     CL + 'Documentation.test_the_documentation_states_each_measured_behavior'),
 ]
 RS = 'test_stage7_remediation.'
 MUTATIONS += [

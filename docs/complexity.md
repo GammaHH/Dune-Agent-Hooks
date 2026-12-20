@@ -50,6 +50,40 @@ parse or to measure (an `elif` chain of about a thousand branches exceeds the re
 returns `limit`. Both return no functions and are never a pass: an integration must report them as blocking
 findings for a governed file, as the other rules do.
 
+## Known limits and technical debt (Duet D-01)
+
+These are measured behaviors of the evaluator as shipped, not defects to fix in the evaluator-only stage. Each is pinned by
+`tests/test_complexity_limits_documented.py`, so a change of behavior forces this section to change with it. None of them
+enables the rule; `G4` below is the blocking one.
+
+* **8A-R1, the depth limit depends on the caller's stack.** The nesting walk recurses once per nested block, and a
+  `RecursionError` becomes status `limit`. How deep a source can be before that happens is therefore the remaining stack
+  of the *caller*, not a constant: the same source can measure `ok` in one process and `limit` in another that calls from
+  deeper (or after `sys.setrecursionlimit` was lowered). Python's own parser limit (about 100 indentation levels, and an
+  expression-nesting limit) applies first and is a constant per interpreter.
+* **8A-R2, warnings can change parsing.** Source is compiled with `ast.parse`, which emits `SyntaxWarning` (for example
+  an invalid escape sequence such as `"\d"`). With the default filters the warning goes to stderr and the source measures
+  normally; when the process treats warnings as errors (`-W error`, `PYTHONWARNINGS=error` or a `warnings` filter) the same
+  source returns `parse-error`. The evaluator neither silences nor captures warnings, so its result depends on the filters
+  of the host process.
+* **8A-R3, Python version differences in syntax.** `ast.parse` accepts what the running interpreter accepts. Syntax newer
+  than the interpreter (PEP 695 generics `def f[T]()` and `type X = int`, and the same-quote nested f-strings of PEP 701
+  are Python 3.12 syntax) returns `parse-error` on Python 3.11 and `ok` on 3.12 and later. The package supports 3.11 and
+  newer, so a governed file can have a different status on two supported interpreters.
+* **8A-R4, nested definitions' default values and decorators are not counted.** A nested function or class is measured on
+  its own and skipped entirely when its parent is measured. Its default values and decorators are evaluated in the
+  parent's scope, but a decision point inside them (`def g(x=(1 if a else 2))`, `@d(a and b)`) is counted for neither the
+  parent nor the nested function. A lambda is an expression of its parent, so its defaults are counted for the parent.
+* **G8, warning handling** is open: an integration must decide whether to ignore, capture or fail on warnings, and run
+  the evaluator under a fixed filter so that R2 cannot change a verdict.
+* **G9, Python version syntax compatibility** is open: an integration must state the interpreter versions it evaluates
+  with, and decide whether a source that is `parse-error` on one supported version but `ok` on another is a finding.
+* **G4 (blocking for enabling the rule):** `complexity_findings` returns no findings for a source that could not be
+  measured, so a caller that does not read `status` would pass an unmeasurable file. A blocking mapping of `parse-error`
+  and `limit` must exist before any Complexity Hook Rule is enabled.
+* **Tracked in `DEVELOPMENT_CHECKPOINT.md`, not changed here:** TC-01, 8A-T1, G1 to G3, G5 to G7 and the other non-blocking
+  items of the debt register.
+
 ## Not claimed
 
 Cognitive complexity, halstead metrics, coupling, and any semantic judgement of whether a function is "too complex";
