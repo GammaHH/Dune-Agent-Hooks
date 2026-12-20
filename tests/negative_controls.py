@@ -249,6 +249,7 @@ LIFE = 'test_lifecycle.'
 AZ = 'test_analyzers.'
 RM = 'test_remediation.'
 DOCUMENTS = {'docs-boundary-resolver-limits': 'docs/boundaries.md', 'docs-npm-core-identity': 'docs/npm.md',
+             'docs-complexity-measure-limit': 'docs/complexity.md',
              'docs-analyzer-entries': 'docs/analyzers.md', 'docs-lifecycle-analyzers': 'docs/lifecycle.md',
              'docs-analyzer-contract-three': 'docs/analyzers.md', 'docs-node-trust-assumption': 'docs/analyzers.md',
              'docs-approval-compatibility-evidence': 'docs/analyzers.md', 'docs-approval-snapshot': 'docs/contracts.md',
@@ -589,6 +590,10 @@ MUTATIONS += [
      CC + 'RealLimits.test_exactly_the_function_limit_is_measured_and_one_more_is_a_limit'),
     ('complexity-findings-unordered', "return sorted(found, key=lambda hit: (hit['line'], COMPLEXITY_METRICS.index(hit['metric'])))", 'return found',
      CC + 'Determinism.test_findings_are_ordered_by_line_then_metric_whatever_the_function_order'),
+    ('complexity-recursion-uncaught', 'except RecursionError:  # nesting_depth recurses', 'except KeyError:  # nesting_depth recurses',
+     CC + 'DeepSources.test_an_elif_chain_too_deep_to_walk_is_a_limit_not_an_exception'),
+    ('docs-complexity-measure-limit', 'parse or to measure', 'parse',
+     CC + 'DeepSources.test_the_documentation_names_the_measurement_limit'),
     ('complexity-threshold-boolean', 'type(limit) is not int or limit < 1', 'not isinstance(limit, int) or limit < 1',
      CC + 'Isolation.test_invalid_thresholds_are_refused_before_anything_is_compared'),
     ('complexity-rule-registered', "RULES = {'exceptionHandlers': {'contract': 1, 'modes': MODES},",

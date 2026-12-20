@@ -1527,7 +1527,10 @@ def function_metrics(data):
             seen[qualified] += 1
             if len(records) >= COMPLEXITY_LIMITS['functions']:
                 return {'status': 'limit', 'message': f"more than {COMPLEXITY_LIMITS['functions']} functions", 'functions': []}
-            record = function_record(node, qualified)
+            try:
+                record = function_record(node, qualified)
+            except RecursionError:  # nesting_depth recurses once per nested block, e.g. an `elif` chain of about a thousand
+                return {'status': 'limit', 'message': 'too deeply nested to measure', 'functions': []}
             record['identity'] = qualified if seen[qualified] == 1 else f'{qualified}#{seen[qualified]}'
             records.append(record)
         pending.extend((child, scope + inner + '.') for child in reversed(list(ast.iter_child_nodes(node))))

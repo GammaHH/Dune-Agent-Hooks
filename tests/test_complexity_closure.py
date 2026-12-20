@@ -69,6 +69,42 @@ class RealLimits(unittest.TestCase):
                 self.assertTrue(result['message'])
                 self.assertEqual(core.complexity_findings(result, None, {'cyclomatic': 1}), [])
 
+class DeepSources(unittest.TestCase):
+    """A source the evaluator cannot walk is a `limit` result, never an exception and never a pass (found in this closure:
+    an `elif` chain of about a thousand branches raised RecursionError out of nesting_depth)."""
+
+    @staticmethod
+    def elifs(count):
+        return 'def f(x):\n    if x == 0:\n        pass\n' + ''.join(f'    elif x == {n}:\n        pass\n' for n in range(1, count))
+
+    def test_a_moderate_elif_chain_is_measured_as_one_nesting_level(self):
+        result = core.function_metrics(self.elifs(200))
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual([(item['cyclomatic'], item['nesting']) for item in result['functions']], [(201, 1)])
+
+    def test_an_elif_chain_too_deep_to_walk_is_a_limit_not_an_exception(self):
+        for count in (1000, 2000, 5000):
+            with self.subTest(branches=count):
+                try:
+                    result = core.function_metrics(self.elifs(count))
+                except RecursionError as error:
+                    self.fail(f'the evaluator raised instead of reporting a limit: {error}')
+                self.assertIn(result['status'], ('ok', 'limit'))
+                if result['status'] == 'limit':
+                    self.assertEqual(result['functions'], [])
+                    self.assertTrue(result['message'])
+        self.assertEqual(core.function_metrics(self.elifs(2000))['status'], 'limit')
+
+    def test_the_documentation_names_the_measurement_limit(self):
+        text = (ROOT / 'docs' / 'complexity.md').read_text(encoding='utf-8')
+        self.assertIn('parse or to measure', text)
+
+    def test_the_recursion_limit_of_the_caller_is_restored_and_not_changed_by_the_evaluator(self):
+        before = sys.getrecursionlimit()
+        core.function_metrics(self.elifs(2000))
+        self.assertEqual(sys.getrecursionlimit(), before)
+
+
 class Determinism(unittest.TestCase):
     PROGRAM = ('import json, sys; sys.path.insert(0, sys.argv[1]); from dune_hooks import core; '
                'cases = json.loads(sys.stdin.read()); out = []\n'
