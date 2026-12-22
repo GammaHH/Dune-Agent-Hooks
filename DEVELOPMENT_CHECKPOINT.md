@@ -1794,3 +1794,25 @@ separate historical baseline and are not certified by this evaluator work.
 H1-B non-UTF-8 comment probing and Windows ResourceWarning remain nonblocking debt.
 Historical Unicode vector 39907252...0edf remains NOT REPRODUCIBLE FROM ORIGINAL
 EVIDENCE. H3-B awaits independent closure review. Stage 9 stays frozen.
+
+## Stage 8B numeric token reconstruction — PR #20
+
+Reviewed base 74ae000f6224aa2d04b78f2198c981e544ddcf10. Independent review
+closed the seven H3-B identifiers. The remaining evaluator defect was the
+artificial end of input after a split NUMBER. Rebuild the contiguous source
+from the identifier boundary, stopping at gaps and nonnumeric barriers.
+No hook, approval, CI matrix or Stage 9 changes.
+
+Native Windows 3.11.9 improved from 48/208 to 208/208 on dot's generated
+expressions. 3.12.10 stayed at 208/208. Both passed all 254 reviewer rows
+and matched the prior seven identifiers and one operator example. All 208
+spaced pairs agree after repair, including two findings at three tokens and
+none at four. Duplication tests passed 105/105 on each interpreter. Isolated
+controls detected 64/64 and 65/65 respectively, including suffix truncation,
+gap crossing and replay. Local evidence lives in .local/numeric-20261222T190457/.
+
+Previous runs 51008580010 (4/4) and 51008580016 (4/6, both macOS cancelled)
+are historical only. Exact candidate CI is pending at commit time. Consult
+the independent review receipt in that evidence directory for final SHA, tree,
+runs and gate. Require all ten jobs and verified execution of new tests.
+Keep Stage 9 frozen and leave merge to the user.

@@ -1078,6 +1078,12 @@ if os.name == 'nt':
 
 
 MUTATIONS += [
+    ('duplication-numeric-suffix-only', 'if part.start != stop or not (part.type',
+     'if True or not (part.type', 'test_duplication_h3b.DigitBoundary.test_legacy_numeric_region'),
+    ('duplication-numeric-gap', 'if part.start != stop or not (part.type',
+     'if not (part.type', 'test_duplication_h3b.DigitBoundary.test_legacy_numeric_region'),
+    ('duplication-numeric-replay', 'fragments.append(part.string)',
+     'fragments.extend([part.string] * 2)', 'test_duplication_h3b.DigitBoundary.test_legacy_numeric_region'),
     ('duplication-h3b-number', 'token.type in (tokenize.NUMBER, tokenize.OP)',
      'token.type in (tokenize.OP,)', 'test_duplication_h3b.DigitBoundary.test_legacy_fragments_on_every_runtime'),
     ('duplication-h3b-unicode-digit', 'token.type in (tokenize.NUMBER, tokenize.OP)',

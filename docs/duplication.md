@@ -81,8 +81,9 @@ identifier rule: a `str` that starts with U+FEFF is judged as its UTF-8 bytes, w
 
 **H3-B identifier digits.** Adjacent legacy NUMBER or OP fragments are consumed
 only for their longest XID-continuation prefix when the combined identifier is
-valid. A remaining numeric fragment is retokenized from its exact source suffix,
-so `℘1e+2` keeps NAME `℘1e`, OP `+`, NUMBER `2`. Columns and original
+valid. The remaining suffix and contiguous names, numbers, signs and dots are
+retokenized together, so `℘1e+2.3` keeps NAME `℘1e`, OP `+`, NUMBER `2.3`
+even when the old tokenizer split off `.3`. Columns and original
 spelling are preserved. Whitespace gaps, ordinary literals and illegal characters
 retain their existing treatment. This reconstructs lexical boundaries only.
 

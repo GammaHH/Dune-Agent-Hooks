@@ -2,6 +2,7 @@
 import ast
 import hashlib
 import io
+import itertools
 import json
 import sys
 import tokenize
@@ -88,6 +89,62 @@ class DigitBoundary(unittest.TestCase):
             for token in tokens:
                 if token.type not in (tokenize.ENDMARKER, tokenize.NEWLINE):
                     self.assertEqual(source[token.start[1]:token.end[1]], token.string)
+
+    def test_numeric_reconstruction_matrix(self):
+        literals = ('2', '2.3', '2.3j', '2e3', '2e-3j', '0xFF', '0b101', '0o71',
+                    '2_3.4', '2_3', '2j', '2.', '2.e3')
+        for stem, marker, sign, number in itertools.product(('℘', 'a·', 'a\u0301', '℮'),
+                                                            ('1e', '2E'), '+-', literals):
+            name = stem + marker
+            expected = (name, sign, number)
+            fp = hashlib.sha256(canonical(expected)).hexdigest()
+            for gap in ('', ' '):
+                source = gap.join(expected) + '\n'
+                with self.subTest(source=source):
+                    result = observation(source)
+                    offset = len(name) + len(gap)
+                    start = offset + 1 + len(gap)
+                    self.assertEqual(result['lexical'][:-2], [
+                        ('NAME', name, (1, 0), (1, len(name))),
+                        ('OP', sign, (1, offset), (1, offset + 1)),
+                        ('NUMBER', number, (1, start), (1, start + len(number)))])
+                    self.assertEqual(result['items']['status'], 'ok')
+                    self.assertEqual([i['tokens'] for i in result['items']['items']], [expected])
+                    for key, count in (('threshold3', 2), ('threshold4', 0)):
+                        self.assertTrue(result[key]['complete'])
+                        self.assertEqual(result[key]['status'], 'ok')
+                        self.assertEqual([f['fingerprint'] for f in result[key]['findings']], [fp] * count)
+
+    def test_legacy_numeric_region(self):
+        # Replay the 3.11 split on both runtimes, including a gap and a closing delimiter.
+        for gap in ('', ' '):
+            line = '(℘1e+2' + gap + '.3)\n'
+            raw = []
+            pos = 0
+            for kind, text in ((tokenize.OP, '('), (tokenize.ERRORTOKEN, '℘'), (tokenize.NUMBER, '1e+2'),
+                               (tokenize.NUMBER, '.3'), (tokenize.OP, ')')):
+                pos = line.index(text, pos)
+                raw.append(tokenize.TokenInfo(kind, text, (2, pos), (2, pos + len(text)), line))
+                pos += len(text)
+            result = list(core.lexical_tokens(iter(raw)))
+            numbers = ['2', '.3'] if gap else ['2.3']
+            self.assertEqual([t.string for t in result], ['(', '℘1e', '+', *numbers, ')'])
+            for t in result:
+                self.assertEqual((t.start[0], t.end[0], t.line), (2, 2, line))
+                self.assertEqual(line[t.start[1]:t.end[1]], t.string)
+
+    def test_numeric_region_barriers(self):
+        source = "(℘1e+2.3,℮2E-0xFF,'2.3')# .4\n℘1e+2 .3\n℘1e+2'foo'\n"
+        self.assertEqual([i['tokens'] for i in core.duplication_items(source)['items']], [
+            ('(', '℘1e', '+', '2.3', ',', '℮2E', '-', '0xFF', ',', "'2.3'", ')'),
+            ('℘1e', '+', '2', '.3'), ('℘1e', '+', '2', "'foo'")])
+        for other in ('℘1e-2.3', '℘1e+2.30', '℘1e+2 .3'):
+            result = core.duplication_findings({'a.py': '℘1e+2.3\n', 'b.py': other + '\n'}, {}, 1, 3)
+            self.assertTrue(result['complete'])
+            self.assertEqual(result['findings'], [])
+        for source in ('℘1e+2.3$', '℘1e+2☃', '℘1e+2.3"'):
+            self.assertEqual(core.duplication_items(source)['status'], 'parse-error')
+            self.assertFalse(core.duplication_findings({'a.py': source}, {}, 1, 3)['complete'])
 
     def test_numbers_and_whitespace(self):
         source = '℘ 1\na·b ١\n1e+2 1j 1_2 .2 1.2 + - * /\n'

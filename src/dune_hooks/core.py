@@ -1,6 +1,6 @@
 """Shared Dune core, derived from verified v1 seed; see docs/migration.md."""
 import argparse
-from collections import Counter
+from collections import Counter, deque
 import ast
 import copy
 from contextlib import contextmanager
@@ -1623,6 +1623,31 @@ def identifier_character(text, first):
     return len(text) == 1 and (text.isidentifier() if first else ('a' + text).isidentifier())
 
 
+def rebuild_numeric_region(token, suffix, start, stream, remainder):
+    """Replace a split token's tail and contiguous numeric candidates exactly once."""
+    fragments = [suffix]
+    stop = token.end
+    while True:
+        part = remainder.popleft() if remainder else next(stream, None)
+        if part is None:
+            break
+        # Legacy boundaries may leave exponent digits in a NAME or a sign in an OP.
+        if part.start != stop or not (part.type in (tokenize.NAME, tokenize.NUMBER)
+                                      or part.type == tokenize.OP and part.string in ('+', '-', '.', '...')):
+            remainder.appendleft(part)
+            break
+        fragments.append(part.string)
+        stop = part.end
+
+    row, column = start
+    rebuilt = []
+    for part in tokenize.generate_tokens(io.StringIO(''.join(fragments)).readline):
+        if part.type not in (tokenize.NEWLINE, tokenize.ENDMARKER):
+            rebuilt.append(part._replace(start=(row, column + part.start[1]),
+                                         end=(row, column + part.end[1]), line=token.line))
+    remainder.extendleft(reversed(rebuilt))
+
+
 def lexical_tokens(tokens):
     """`tokenize` tokens with every identifier whole, so one source has one token stream on every Python version.
 
@@ -1637,9 +1662,9 @@ def lexical_tokens(tokens):
     character. Such a whitespace-only ERRORTOKEN is dropped only when the token directly after it is also an ERRORTOKEN (the
     character that failed, which is judged on its own); anywhere else it is passed on and rejected."""
     pending, blanks = None, []
-    stream, remainder = iter(tokens), []
+    stream, remainder = iter(tokens), deque()
     while True:
-        token = remainder.pop(0) if remainder else next(stream, None)
+        token = remainder.popleft() if remainder else next(stream, None)
         if token is None:
             break
         blank = token.type == tokenize.ERRORTOKEN and token.string in (' ', '\t', '\f')
@@ -1667,15 +1692,11 @@ def lexical_tokens(tokens):
                 length += 1
             if length and (pending.string + token.string[:length]).isidentifier():
                 # A legacy NUMBER can extend past the name into an exponent sign.
-                # Retokenize only its unconsumed source suffix to retain that boundary.
+                # Its suffix may also begin a literal spanning several old tokens.
                 end = (token.start[0], token.start[1] + length)
                 suffix = token.string[length:]
                 if suffix:
-                    for part in tokenize.generate_tokens(io.StringIO(suffix).readline):
-                        if part.type not in (tokenize.NEWLINE, tokenize.ENDMARKER):
-                            remainder.append(part._replace(
-                                start=(end[0], end[1] + part.start[1]),
-                                end=(end[0], end[1] + part.end[1]), line=token.line))
+                    rebuild_numeric_region(token, suffix, end, stream, remainder)
                 token = token._replace(type=tokenize.NAME, string=token.string[:length], end=end)
         piece = token.type == tokenize.NAME or (token.type == tokenize.ERRORTOKEN and identifier_character(token.string, not joins))
         if piece and joins:
