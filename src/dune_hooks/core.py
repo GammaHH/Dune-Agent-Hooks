@@ -1637,7 +1637,11 @@ def lexical_tokens(tokens):
     character. Such a whitespace-only ERRORTOKEN is dropped only when the token directly after it is also an ERRORTOKEN (the
     character that failed, which is judged on its own); anywhere else it is passed on and rejected."""
     pending, blanks = None, []
-    for token in tokens:
+    stream, remainder = iter(tokens), []
+    while True:
+        token = remainder.pop(0) if remainder else next(stream, None)
+        if token is None:
+            break
         blank = token.type == tokenize.ERRORTOKEN and token.string in (' ', '\t', '\f')
         if blanks:
             if token.type == tokenize.ERRORTOKEN and token.start == blanks[-1].end:
@@ -1655,6 +1659,24 @@ def lexical_tokens(tokens):
             blanks.append(token)
             continue
         joins = pending is not None and token.start == pending.end
+        if joins and token.type in (tokenize.NUMBER, tokenize.OP):
+            length = 0
+            for character in token.string:
+                if not identifier_character(character, False):
+                    break
+                length += 1
+            if length and (pending.string + token.string[:length]).isidentifier():
+                # A legacy NUMBER can extend past the name into an exponent sign.
+                # Retokenize only its unconsumed source suffix to retain that boundary.
+                end = (token.start[0], token.start[1] + length)
+                suffix = token.string[length:]
+                if suffix:
+                    for part in tokenize.generate_tokens(io.StringIO(suffix).readline):
+                        if part.type not in (tokenize.NEWLINE, tokenize.ENDMARKER):
+                            remainder.append(part._replace(
+                                start=(end[0], end[1] + part.start[1]),
+                                end=(end[0], end[1] + part.end[1]), line=token.line))
+                token = token._replace(type=tokenize.NAME, string=token.string[:length], end=end)
         piece = token.type == tokenize.NAME or (token.type == tokenize.ERRORTOKEN and identifier_character(token.string, not joins))
         if piece and joins:
             pending = pending._replace(string=pending.string + token.string, end=token.end, type=tokenize.NAME)

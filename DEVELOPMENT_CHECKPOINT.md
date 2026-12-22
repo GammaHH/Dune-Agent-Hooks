@@ -1,4 +1,4 @@
-﻿# Development checkpoint
+# Development checkpoint
 
 Status: **P1-P3 isolated functionality and cross-platform CI acceptance complete for the published SHA**.
 Latest cycle: main synchronized; development-only native lab increment prepared.
@@ -1739,3 +1739,58 @@ decisions, 1,096,420 accepted by the parser, 2 mismatches, the same two U+FEFF a
 check 438 controls, 0 bad anchors. The counts in the previous section (23 tests, 11 controls) describe `26dbbc0` and are superseded here.
 Lesson recorded: a shape reproduced from reading a tokenizer is a hypothesis; only the real 3.11 CI job is the oracle, and it caught what the
 reconstruction missed. The final head and its CI run IDs are recorded in PR #20.
+
+## Desktop H3-B final boundary remediation (2026-12-22)
+
+HH accepted the Desktop migration and explicitly assigned Desktop as the sole
+Stage 8B development node; Laptop stopped writing and retains historical evidence.
+Receipt verification remains 1111 package files / 1117 mappings / 1117 restored
+files PASS. Independent migration records are D:/Dune8B-Acceptance-A73F95.
+Manual ownership handoff is not an OS-enforced cross-machine lock.
+
+Base HEAD 6b4115d2a55a49050464f9e4f06341bb499c2c7e, tree
+09504e0b3e58e086ab6e0c32c05fb0b988902067, branch claude/stage8b-duplication,
+accepted main af97662d59857e07075e2d2a2a667acc676cc1b1 were verified clean
+against GitHub. HH's Dune-Stage8B-H3B-Final-Boundary-Remediation.md is the CTO
+reconstructed scope, not dot's original Markdown. Dot's evidence ZIP with digest
+2ce2db33491ddf3a5a974948c6898fada968af3173039a1ecde51c4c4c5b7c90 was not
+received or verified. These are independent Desktop reproductions.
+
+Before evidence uses real CPython 3.11.9 and 3.12.10, including raw token types,
+spelling and positions, ast.parse oracle, items and complete findings at thresholds
+3/4. The six new tests fail with 9 assertions on original 3.11; original 3.12
+passes. The seven identifier examples and exponent-sign boundary reproduce the
+reviewed defect. Existing exploratory cp950 output failure was retained; UTF-8
+invocations use fresh files and do not change system settings.
+
+The minimal evaluator fix joins an adjacent NUMBER/OP's longest valid identifier
+prefix only when the whole resulting identifier is valid. Any unconsumed suffix
+is lexically retokenized at original source columns. Thus ℘1e+2 becomes ℘1e,+,2
+instead of swallowing a numeric exponent. Spelling, gaps, normal numbers, literals
+and illegal characters retain their treatment. No AST, source execution, file,
+network or subprocess access is added to evaluation. M-1/E3 and Approval/Governance
+contracts are unchanged. H-1/H-2/L-1/D-01 remain closed.
+
+Native 3.11 and 3.12 each passed all 102 duplication tests (95 existing plus seven
+new). After matrices have identical items and full threshold/findings results.
+Five new controls cover numeric splitting, Unicode digit OP, operator suffix,
+discarded suffix and gaps. All 443 permanent mutation anchors are valid.
+The first 3.11 control run exposed a test indexing an empty result on mutation;
+an explicit status assertion now catches that defect. Failure evidence retained.
+The 3.12 control run also established that native complete NAME tokens do not exercise the legacy repair branch; an explicit legacy-fragment unit stream now supplements the native evidence on both runtimes. Final native control totals and exact-head ten-job CI are recorded in the
+independent delta package after verification. No full local regression requested;
+formal CI executes full regression and npm acceptance.
+
+Final targeted native runs both completed with exitCode=0: 102/102 tests each,
+61/61 duplication/docs controls on Python 3.11 and 62/62 on Python 3.12,
+sourceRestored=true and liveSettingsUnchanged=true. All controls use disposable
+copies. Full baseline CI will include the five new controls and seven tests.
+The supplied global AGENTS.md and Desktop global file have identical SHA-256
+F4AE97D03A5514FBE5530D6385504E0320889763FFE0DE24197886EE2EF0C067; although
+the supplied timestamp is newer, no content replacement was necessary.
+
+Evidence is under .local/h3b-desktop/. Native acceptance/adoption remain on their
+separate historical baseline and are not certified by this evaluator work.
+H1-B non-UTF-8 comment probing and Windows ResourceWarning remain nonblocking debt.
+Historical Unicode vector 39907252...0edf remains NOT REPRODUCIBLE FROM ORIGINAL
+EVIDENCE. H3-B awaits independent closure review. Stage 9 stays frozen.

@@ -79,6 +79,13 @@ identifier rule: a `str` that starts with U+FEFF is judged as its UTF-8 bytes, w
 
 ## Fingerprints and windows
 
+**H3-B identifier digits.** Adjacent legacy NUMBER or OP fragments are consumed
+only for their longest XID-continuation prefix when the combined identifier is
+valid. A remaining numeric fragment is retokenized from its exact source suffix,
+so `℘1e+2` keeps NAME `℘1e`, OP `+`, NUMBER `2`. Columns and original
+spelling are preserved. Whitespace gaps, ordinary literals and illegal characters
+retain their existing treatment. This reconstructs lexical boundaries only.
+
 A window is `window` consecutive logical lines (with the block-structure markers between them, but not around them, so
 the same block one level deeper is the same block) containing at least `tokens` source tokens; INDENT/DEDENT markers are
 never counted as tokens. Its fingerprint is the SHA-256 of the canonical JSON of its items: UTF-8, no spaces after `,`

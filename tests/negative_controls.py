@@ -1077,6 +1077,21 @@ if os.name == 'nt':
                       'test_dune_cli.Entrypoints.test_evidence_command_resolves_like_a_shell_would'))
 
 
+MUTATIONS += [
+    ('duplication-h3b-number', 'token.type in (tokenize.NUMBER, tokenize.OP)',
+     'token.type in (tokenize.OP,)', 'test_duplication_h3b.DigitBoundary.test_legacy_fragments_on_every_runtime'),
+    ('duplication-h3b-unicode-digit', 'token.type in (tokenize.NUMBER, tokenize.OP)',
+     'token.type in (tokenize.NUMBER,)', 'test_duplication_h3b.DigitBoundary.test_legacy_fragments_on_every_runtime'),
+    ('duplication-h3b-swallow-operator', 'if not identifier_character(character, False):',
+     'if False:', 'test_duplication_h3b.DigitBoundary.test_legacy_fragments_on_every_runtime'),
+    ('duplication-h3b-discard-suffix', 'suffix = token.string[length:]', "suffix = ''",
+     'test_duplication_h3b.DigitBoundary.test_legacy_fragments_on_every_runtime'),
+    ('duplication-h3b-join-gap', 'if joins and token.type in (tokenize.NUMBER, tokenize.OP):',
+     'if pending is not None and token.type in (tokenize.NUMBER, tokenize.OP):',
+     'test_duplication_h3b.DigitBoundary.test_numbers_and_whitespace'),
+]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--evidence', type=Path)
