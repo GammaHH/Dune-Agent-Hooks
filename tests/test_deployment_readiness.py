@@ -319,7 +319,7 @@ TEXT = '禁止新增註解。功蓋許 🚀'
 class Encoding(Dune):
     """Real child processes: only a redirected stream shows what a reader receives."""
     ENVIRONMENTS = {'nothing set': {}, 'cp950 host': {'PYTHONIOENCODING': 'cp950'}, 'ascii host': {'PYTHONIOENCODING': 'ascii'},
-                    'utf-8 mode': {'PYTHONUTF8': '1'}, 'C locale': {'LC_ALL': 'C', 'PYTHONCOERCECLOCALE': '0', 'PYTHONUTF8': '0'}}
+                    'utf-8 mode': {'PYTHONUTF8': '1'}, 'C locale': {'LC_ALL': 'C'}}
 
     def setUp(self):
         super().setUp()

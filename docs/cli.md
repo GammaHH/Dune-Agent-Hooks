@@ -73,6 +73,8 @@ installed Core. Review also accepts proposal schema 2 with `disable`, `restore` 
 - Redirected output is UTF-8 on every host. JSON is additionally ASCII-only (`\uXXXX` escapes), so readers that decode
   with a host code page, such as a PowerShell pipeline on cp950, still parse it. For redirected plain text with
   non-ASCII characters in PowerShell, set `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first.
+  On Linux and macOS, Python needs UTF-8 file names, which it uses by default even with `LC_ALL=C`. With both
+  `PYTHONUTF8=0` and `PYTHONCOERCECLOCALE=0` in the C locale, non-ASCII project paths fail with an error.
 - `dune init` (preview and `--write`) and `dune diagnose` report whether Git tracks `.dune-hook.json`, the ignore rule that
   matches it with its source and line, and whether `policy history` and `policy rollback` have a committed version to
   read. Dune never edits an ignore rule for the adapter.

@@ -23,7 +23,7 @@ function variantPack(version, coreVersion) {
       const c = path.join(d, 'python', 'dune_hooks');
       for (const f of ['core.py', '__init__.py']) {
         const file = path.join(c, f);
-        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/'0\.1\.0'/, `'${coreVersion}'`));
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(`'${h.VERSION}'`, `'${coreVersion}'`));
       }
     }
     fs.writeFileSync(path.join(d, 'MANIFEST.json'), JSON.stringify({ baseline: 'variant', files: compute(d) }, null, 2));

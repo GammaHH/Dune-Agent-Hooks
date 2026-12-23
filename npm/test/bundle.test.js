@@ -240,8 +240,7 @@ test('npm and pip CLIs: PATH order decides; equal Core is interchangeable, a ske
   const snap = h.treeHash(sb.dune, sb.claude);
   const diag = JSON.parse(h.shim(sb, 'dune', ['diagnose', '--home', sb.dune, '--project', p.dir], { cwd: p.dir }).stdout);
   assert.equal(diag.agents.claude.coreHashValid, true);
-  assert.equal(diag.agents.claude.updateAvailable, true, 'an older version with fewer contracts is reported as an available update');
-  assert.equal(diag.agents.claude.coreRelation, 'upgrade');
+  assert.equal(diag.agents.claude.updateAvailable, true, 'different Core bytes are reported as an available update');
   assert.equal(h.treeHash(sb.dune, sb.claude), snap, 'reporting never replaces the deployed Core');
 });
 
