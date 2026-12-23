@@ -948,7 +948,8 @@ class Review(Fixture):
             with self.assertRaisesRegex(ValueError, 'Explicit review reason required for analyzers'):
                 self.review(self.proposal('modify', 'comments', selected, None, []))
             reasoned = self.review(self.proposal('modify', 'comments', selected, None, ['analyzers']))
-        self.assertTrue(reasoned['enforceable'], reasoned)
+        self.assertTrue(reasoned['ruleContractSupported'], reasoned)
+        self.assertFalse(reasoned['enforceable'], 'an all-zero pin without a parser cannot be enforced')
         self.assertEqual(reasoned['explicitReviewReasons'], {'analyzers': REASON})
         self.assertEqual(reasoned['prospective']['unchecked'], ['lib/new.js'])
         self.assertFalse(reasoned['approvalGranted'])

@@ -1,6 +1,8 @@
 """`dune`: a front end over the pinned core. It keeps no state, approval or hook logic of its own."""
 import argparse
 from collections import Counter
+import importlib.metadata
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -35,8 +37,17 @@ def agent_home(agent):
     return Path(os.environ.get(variable) or Path.home() / folder)
 
 
+def use_utf8():
+    """Redirected output is UTF-8 whatever the host locale, PYTHONUTF8 or PYTHONIOENCODING say; a console keeps its own."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper) and not stream.isatty():
+            stream.reconfigure(encoding='utf-8', errors='backslashreplace')
+
+
 def emit(value):
-    print(json.dumps(value, ensure_ascii=False))
+    """One JSON document. Redirected, it is pure ASCII (\\u escapes): valid UTF-8 that survives a reader, such as a
+    PowerShell pipeline, that decodes with the host code page."""
+    print(json.dumps(value, ensure_ascii=not sys.stdout.isatty()))
 
 
 def detect(project):
@@ -197,6 +208,41 @@ def gitignore_update(root):
     return (text + lead + RECORDS + '/' + newline).encode('utf-8')
 
 
+def adapter_tracking(root):
+    """Whether Git carries the adapter, and the ignore rule that decides it. Read-only; ignore files are never edited."""
+    name = '.dune-hook.json'
+
+    def git(*args, **options):
+        return subprocess.run(['git', '-C', str(root), *args], capture_output=True, timeout=30, **options)
+    tracked = git('ls-files', '--error-unmatch', '--', name).returncode == 0
+    matched = git('check-ignore', '--no-index', '-v', '-z', '--stdin', input=name.encode() + b'\0')
+    if matched.returncode not in (0, 1):
+        raise ValueError('git check-ignore failed: ' + matched.stderr.decode('utf-8', 'replace').strip())
+    rule = None
+    if matched.returncode == 0:
+        source, line, pattern = (part.decode('utf-8', 'replace') for part in matched.stdout.split(b'\0')[:3])
+        if not pattern.startswith('!'):
+            rule = {'source': source, 'line': int(line), 'pattern': pattern}
+    committed = git('rev-parse', '--verify', '--quiet', 'HEAD:' + name).returncode == 0
+    history = committed or bool(git('log', '-1', '--format=%H', 'HEAD', '--', name).stdout.strip())
+    where = f"{rule['source']}:{rule['line']} `{rule['pattern']}`" if rule else ''
+    if rule and not tracked:
+        message = (f'{name} is ignored by {where}: Git will not add or list it, so it is not shared and policy history and '
+                   f'rollback cannot see it. To track it, add an exception (!/{name}) after that rule or run '
+                   f'`git add -f {name}`. Dune does not change this rule')
+    elif rule:
+        message = f'{name} is tracked although {where} matches it; if it is ever untracked, adding it again needs `git add -f`'
+    elif not tracked:
+        message = f'{name} is not tracked by Git yet; commit it so that policy history and rollback can use it'
+    elif not committed:
+        message = f'{name} is staged but not committed; policy history and rollback read commits only'
+    else:
+        message = f'{name} is tracked'
+    return {'adapter': name, 'tracked': tracked, 'ignored': bool(rule) and not tracked, 'ignoreRule': rule,
+            'committedAtHead': committed, 'policyHistoryAvailable': history, 'policyRollbackAvailable': history,
+            'message': message}
+
+
 def draft(root, args):
     names = inventory(root)
     rules, pending, notes, warnings = {}, [], [], []
@@ -224,7 +270,7 @@ def draft(root, args):
     if rules:
         core.validate_rules(rules)
     return {'config': config, 'pending': pending, 'notes': notes, 'warnings': warnings,
-            'unchecked': unchecked, 'gitignore': ignore, 'skipped': sorted(skip)}
+            'unchecked': unchecked, 'gitignore': ignore, 'tracking': adapter_tracking(root), 'skipped': sorted(skip)}
 
 
 def render(root, plan):
@@ -247,6 +293,7 @@ def render(root, plan):
             lines.append('    covers ' + ', '.join(entry['covers']))
     if plan['gitignore'] is not None:
         lines.append(f'write: .gitignore (+{RECORDS}/ so evidence stays local)')
+    lines.append(('WARNING git: ' if plan['tracking']['ignored'] else 'git: ') + plan['tracking']['message'])
     for title, key in (('pending (not enabled)', 'pending'), ('notes', 'notes'), ('warnings', 'warnings')):
         if plan[key]:
             lines += [title + ':'] + ['  - ' + item for item in plan[key]]
@@ -276,7 +323,7 @@ def cmd_init(args, home, ask, tty):
         core.atomic_bytes(root / '.gitignore', plan['gitignore'])
     core.atomic_bytes(root / '.dune-hook.json', core.encode(plan['config']))
     emit({'created': ['.dune-hook.json'] + (['.gitignore'] if plan['gitignore'] is not None else []),
-          'approved': False, 'next': 'dune install, then dune approve --agent <codex|claude>, then dune record'})
+          'approved': False, 'tracking': adapter_tracking(root), 'next': 'dune install, then dune approve --agent <codex|claude>, then dune record'})
     return 0
 
 
@@ -314,7 +361,8 @@ def cmd_install(args, home, ask, tty):
     if getattr(args, 'check', False):
         emit(update_check(home, codex, claude, claude_projects, codex_projects))
         return 0
-    result = core.install(home, args.command, codex, claude, (), (), False, claude_projects, codex_projects)
+    result = core.install(home, args.command, codex, claude, (), (), False, claude_projects, codex_projects,
+                          getattr(args, 'accept_core', None))
     if result.get('backup'):
         if getattr(args, 'all', False):
             flags = '--all'
@@ -468,21 +516,39 @@ def approval_reason(home, root, agent, proof):
     return 'stale: rule contract changed' if same else 'stale: adapter, checker or guidance changed'
 
 
+UPDATE_ACTIONS = {'current': 'none', 'upgrade': 'dune update may replace it',
+                  'downgrade': 'refused: the installed Core is newer than this CLI; run the newer dune',
+                  'divergent': 'refused unless this Core is named with --accept-core: it lacks contracts the installed Core has',
+                  'unordered': 'refused unless this Core is named with --accept-core: different bytes, no evidence which is newer'}
+
+
+def installed_version(entry):
+    try:
+        return core.core_identity(Path(entry['core']).read_bytes())['version'] if entry else None
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return None
+
+
 def update_check(home, codex, claude, claude_projects, codex_projects):
     """Read-only preview: nothing is written, locked or approved."""
     state = core.read_json(home / 'installation.json', {'agents': {}})
-    current = core.digest(Path(core.__file__).read_bytes())
+    content = Path(core.__file__).read_bytes()
+    current = core.digest(content)
     scopes = []
+
+    def compared(scope, entry):
+        relation = core.installed_relation(entry, content) if entry else None
+        return {'scope': scope, 'installedCore': Path(entry['core']).parent.name if entry else None,
+                'installedVersion': installed_version(entry), 'relation': relation,
+                'updateAvailable': relation == 'upgrade', 'action': UPDATE_ACTIONS.get(relation)}
     for agent, entry in sorted(state.get('agents', {}).items()):
         if (agent == 'codex' and codex) or (agent == 'claude' and claude):
-            scopes.append({'scope': 'global ' + agent, 'installedCore': Path(entry['core']).parent.name})
+            scopes.append(compared('global ' + agent, entry))
     for root in claude_projects:
         entry = state.get('claudeProjects', {}).get(str(Path(root)))
-        scopes.append({'scope': f'claude project {root}', 'installedCore': Path(entry['core']).parent.name if entry else None})
+        scopes.append(compared(f'claude project {root}', entry))
     for root in codex_projects:
-        scopes.append({'scope': f'codex guidance {root}', 'installedCore': None})
-    for item in scopes:
-        item['updateAvailable'] = item['installedCore'] is not None and item['installedCore'] != current
+        scopes.append(compared(f'codex guidance {root}', None))
     roots = {Path(r) for r in claude_projects} | {Path(r) for r in codex_projects}
     roots |= {Path(k.partition(':')[2]) for k in core.read_json(home / 'approvals.json', {})}
     projects = []
@@ -496,7 +562,7 @@ def update_check(home, codex, claude, claude_projects, codex_projects):
             item['approval'] = {a: approval_reason(home, root, a, proof) for a in core.AGENTS}
             item['reapprovalRequired'] = [a for a, s in item['approval'].items() if s.startswith('stale')]
         projects.append(item)
-    return {'versions': versions(), 'availableCore': current, 'scopes': scopes, 'projects': projects,
+    return {'versions': versions(), 'availableCore': current, 'cliWarnings': path_report()['warnings'], 'scopes': scopes, 'projects': projects,
             'nativeReviewRequired': any(s['updateAvailable'] for s in scopes), 'writes': 'none (read-only preview)'}
 
 
@@ -544,6 +610,9 @@ def describe(root, agent, home, snapshot=None):
         lines += [f'  {name}  {sha}' for name, sha in rules['sha256'].items()]
         mismatched = core.check_sha256(root, rules['sha256'])
         lines += ['  WARNING ' + item for item in mismatched]
+    for analyzer, state in core.analyzer_readiness(root, selected_analyzers(rules)).items():
+        if state['problem']:
+            lines.append(f"  WARNING analyzer {analyzer} cannot run here: {state['problem']}; every affected file would be blocked")
     for entry in rules.get('evidence', []):
         lines.append(f"evidence {entry['record']}: runs `{' '.join(entry['command'])}` over {entry['covers']}")
     lines.append('Approval lets the Stop hook enforce these rules and lets `dune record` run the commands above.')
@@ -577,10 +646,96 @@ def cmd_release(args, home, ask, tty):
     return 0
 
 
+def launchers():
+    """Every `dune` a shell could start, in PATH order. Files are only looked up; relative entries are skipped."""
+    windows = os.name == 'nt'
+    names = ['dune' + e.lower() for e in os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').split(';')
+             if e.lower() in ('.com', '.exe', '.bat', '.cmd')] if windows else ['dune']
+    found = {}
+    for entry in os.environ.get('PATH', '').split(os.pathsep):
+        entry = entry.strip('"') if windows else entry
+        if not entry or not core.absolute_entry(entry):
+            continue
+        path = next((p for p in (Path(entry, n) for n in names) if p.is_file() and (windows or os.access(p, os.X_OK))), None)
+        if path:
+            found.setdefault(os.path.normcase(os.path.abspath(path)), path)
+    return list(found.values())
+
+
+def launcher_cores(launcher):
+    """core.py files a launcher can lead to, from the npm and pip folder layouts and its interpreter line. Runs nothing."""
+    def packages(prefix):
+        return [prefix / 'site-packages', prefix / 'Lib/site-packages', *prefix.glob('lib/python3*/site-packages')]
+    inside = Path('@gammahh/dune/python')
+    folder, real = launcher.parent, Path(os.path.realpath(launcher))
+    places = [folder / 'node_modules' / inside, folder.parent / 'lib/node_modules' / inside, real.parent.parent / 'python',
+              *packages(folder.parent)]
+    with launcher.open('rb') as stream:
+        data = stream.read(4 * 1024 * 1024)
+    lines = re.findall(rb'#!\s*"?([^"\r\n\0]*python[^"\r\n\0]*)', data, re.I)
+    if lines:
+        interpreter = Path(lines[-1].decode('utf-8', 'replace').strip())
+        if interpreter.is_absolute():
+            places += packages(interpreter.parent) + packages(interpreter.parent.parent)
+    files = {os.path.realpath(p / 'dune_hooks/core.py') for p in places if (p / 'dune_hooks/core.py').is_file()}
+    return sorted(files)
+
+
+OTHER_CLI = {'current': 'same', 'upgrade': 'newer', 'downgrade': 'older'}
+
+
+def describe_launcher(launcher, running):
+    item = {'command': str(launcher), 'core': None, 'version': None, 'coreSha256': None, 'comparedWithThisCli': 'unresolved'}
+    try:
+        copies = {core.digest(data): (path, data) for path in launcher_cores(launcher) for data in [Path(path).read_bytes()]}
+    except OSError:
+        copies = {}
+    if len(copies) != 1:
+        return {**item, 'comparedWithThisCli': 'ambiguous'} if copies else item
+    (sha, (path, data)), = copies.items()
+    try:
+        item['version'] = core.core_identity(data)['version']
+    except (SyntaxError, ValueError, RecursionError):
+        pass
+    relation = core.core_relation(running, data)
+    return {**item, 'core': path, 'coreSha256': sha, 'comparedWithThisCli': OTHER_CLI.get(relation, relation)}
+
+
+def distribution():
+    """The published package this CLI was loaded from: npm, pip, or source when neither owns these files."""
+    package = Path(core.__file__).resolve().parent
+    manifest = package.parent.parent / 'package.json'
+    try:
+        info = core.read_json(manifest, {})
+        if isinstance(info, dict) and info.get('name') == '@gammahh/dune' and (manifest.parent / 'MANIFEST.json').is_file():
+            return {'kind': 'npm', 'name': info['name'], 'version': info.get('version')}
+        owner = importlib.metadata.distribution('dune-agent-hooks')
+        if Path(owner.locate_file('dune_hooks')).resolve() == package:
+            return {'kind': 'pip', 'name': 'dune-agent-hooks', 'version': owner.version}
+    except (OSError, ValueError, importlib.metadata.PackageNotFoundError):
+        pass
+    return {'kind': 'source', 'name': None, 'version': None}
+
+
 def path_report():
+    running = Path(core.__file__).read_bytes()
+    installations = [describe_launcher(launcher, running) for launcher in launchers()]
+    warnings = []
+    if len(installations) > 1:
+        warnings.append(f'{len(installations)} dune commands are on PATH; `dune` starts the first: ' + installations[0]['command'])
+    if installations and installations[0]['comparedWithThisCli'] != 'same':
+        first = installations[0]
+        warnings.append(f"`dune` on PATH is not this CLI ({first['comparedWithThisCli']}: {first['command']}, version "
+                        f"{first['version'] or 'unknown'}, Core {(first['coreSha256'] or 'unknown')[:12]}); this CLI is Core "
+                        f'{core.VERSION} {core.digest(running)[:12]}. An older dune keeps its own behaviour, including offering '
+                        'its older Core as an update; call the intended one by its full path')
     found = shutil.which('dune')
     folders = {sysconfig.get_path('scripts'), sysconfig.get_path('scripts', os.name + '_user')}
-    report = {'onPath': bool(found), 'command': found, 'scriptsDirectories': sorted(folders)}
+    report = {'onPath': bool(found), 'command': found, 'scriptsDirectories': sorted(folders),
+              'running': {'launcher': os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else None,
+                          'interpreter': sys.executable, 'core': str(Path(core.__file__).resolve()), 'version': core.VERSION,
+                          'coreSha256': core.digest(running), 'distribution': distribution()},
+              'installations': installations, 'duplicates': len(installations) > 1, 'warnings': warnings}
     if not found:
         report['hint'] = 'dune is not on PATH; add one of scriptsDirectories (tools/Install-Dune.ps1 -CheckOnly explains)'
     return report
@@ -623,6 +778,7 @@ def deployment(home, root):
         issues.append('adapter invalid: ' + str(error))
         return report
     report['adapter'] = 'valid'
+    report['tracking'] = adapter_tracking(root)
     if 'comments' in rules and not core.has_commit(root, rules['comments']['base']):
         shallow = core.git_output(root, 'rev-parse', '--is-shallow-repository').strip() == b'true'
         issues.append(f"git history: comments base {rules['comments']['base'][:12]} is unavailable"
@@ -696,6 +852,9 @@ def parser():
     init.add_argument('--comments-exclude', action='append', default=[], help='file glob the comments rule skips')
     for name in ('install', 'update', 'remove'):
         item = sub.add_parser(name, parents=[common, where])
+        if name != 'remove':
+            item.add_argument('--accept-core', metavar='SHA256', help='let exactly this CLI Core replace an installed Core whose '
+                              'order is unknown; never permits a downgrade')
         if name == 'update':
             item.add_argument('--all', action='store_true', help='every scope recorded in this Dune home')
             item.add_argument('--check', action='store_true', help='read-only preview of the update')
@@ -819,6 +978,7 @@ COMMANDS = {'policy': cmd_policy, 'init': cmd_init, 'install': cmd_install, 'upd
 
 
 def main(argv=None, ask=input, interactive=None):
+    use_utf8()
     args = parser().parse_args(argv)
     tty = sys.stdin.isatty() if interactive is None else interactive
     try:

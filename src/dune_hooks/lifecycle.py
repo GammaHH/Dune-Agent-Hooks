@@ -445,7 +445,7 @@ def same_path(left, right):
 
 def describe_core(home, scope, agent, entry):
     info = {'scope': scope, 'agent': agent, 'core': None, 'sha256': None, 'integrity': 'unknown',
-            'contracts': None, 'analyzers': None, 'adapterSchema': None, 'sameAsCli': False}
+            'contracts': None, 'analyzers': None, 'adapterSchema': None, 'sameAsCli': False, 'relationToCli': None}
     if not isinstance(entry, dict) or not isinstance(entry.get('core'), str):
         return {**info, 'integrity': 'invalid-manifest-entry'}
     path = Path(entry['core'])
@@ -458,7 +458,9 @@ def describe_core(home, scope, agent, entry):
         return {**info, 'integrity': 'missing'}
     data = path.read_bytes()
     info['sha256'] = core.digest(data)
-    info['sameAsCli'] = info['sha256'] == core.digest(Path(core.__file__).read_bytes())
+    running = Path(core.__file__).read_bytes()
+    info['sameAsCli'] = info['sha256'] == core.digest(running)
+    info['relationToCli'] = core.installed_relation(entry, running)
     if info['sha256'] != path.parent.name:
         return {**info, 'integrity': 'tampered'}
     info['integrity'] = 'verified'
@@ -584,9 +586,13 @@ def compat(root, home):
         info['predictedApproval'] = 'unavailable' if proof is None else predicted(
             info, work['policy'], proof, recorded[info['agent']])
     plan = [{'order': 1, 'command': 'dune update --check --all', 'effect': 'read-only preview', 'authorization': 'none'}]
-    if any(not info['sameAsCli'] for info in cores):
+    if any(info['relationToCli'] == 'upgrade' for info in cores):
         plan.append({'order': 2, 'command': 'dune update --all', 'effect': 'installs the CLI Core and changes hook definitions',
                      'authorization': 'explicit; native hook review follows'})
+    for info in cores:
+        if info['relationToCli'] in ('downgrade', 'divergent', 'unordered'):
+            plan.append({'order': len(plan) + 1, 'command': None, 'effect': f"{info['scope']}: {cli.UPDATE_ACTIONS[info['relationToCli']]}",
+                         'authorization': 'explicit; nothing is replaced automatically'})
     pending = sorted({agent for agent in core.AGENTS for status in [
         'unavailable' if proof is None else cli.approval_reason(home, root, agent, proof)] if status != 'current'})
     for agent in pending:

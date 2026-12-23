@@ -2,7 +2,7 @@
 from pathlib import Path
 import shutil
 
-from support import CORE, ROOT, Fixture
+from support import CORE, Fixture, released
 
 IGNORE = '.claude/settings.local.json\n'
 
@@ -138,11 +138,9 @@ class LocalScope(Fixture):
         self.assertEqual((self.home / 'installation.json').read_bytes(), manifest)
 
     def test_update_registered_covers_every_scope_and_rejects_other_use(self):
-        CORE.install(self.home, 'install', claude_home=self.claude)
-        self.local()
         older = self.directory / 'older.py'
-        older.write_bytes((ROOT / 'src/dune_hooks/core.py').read_bytes() + b'# newer\n')
-        self.cli('update', '--registered', core=older)
+        older.write_bytes(released('0.0.9'))
+        self.cli('install', '--claude-home', self.claude, *[f for r in self.roots for f in ('--claude-project', r)], core=older)
         value = self.overview()
         self.assertTrue(value['agents']['claude']['updateAvailable'])
         self.assertTrue(all(e['updateAvailable'] for e in value['claudeProjects'].values()))

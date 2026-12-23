@@ -12,6 +12,14 @@ LEGACY = {'type': 'command', 'command': "python -c \"'git','rev-parse','--show-t
 BLOCK = 'import json\nprint(json.dumps({"decision":"block","reason":"fixture violation"}))\n'
 
 
+def released(version, source=None):
+    """Core source that declares another version. Appending bytes alone is not a newer Core."""
+    data = source or Path(CORE.__file__).read_bytes()
+    anchor = f"VERSION = '{CORE.VERSION}'".encode()
+    assert data.count(anchor) == 1
+    return data.replace(anchor, f"VERSION = '{version}'".encode())
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix='dune-fixture-')

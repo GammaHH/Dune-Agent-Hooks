@@ -70,6 +70,17 @@ installed Core. Review also accepts proposal schema 2 with `disable`, `restore` 
   approval stale and Dune asks for re-approval (`dune approve`). Contract 1 adds nothing to the
   proof for rules still at 1. [Comments contract 2](contracts.md#comments-contract-2) requires
   reapproval for every adapter using comments. `dune rules` reports `extensionCaseSensitive: false`.
+- Redirected output is UTF-8 on every host. JSON is additionally ASCII-only (`\uXXXX` escapes), so readers that decode
+  with a host code page, such as a PowerShell pipeline on cp950, still parse it. For redirected plain text with
+  non-ASCII characters in PowerShell, set `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first.
+- `dune init` (preview and `--write`) and `dune diagnose` report whether Git tracks `.dune-hook.json`, the ignore rule that
+  matches it with its source and line, and whether `policy history` and `policy rollback` have a committed version to
+  read. Dune never edits an ignore rule for the adapter.
+- `dune policy review` separates `ruleContractSupported`, `proposalSchemaValid`, `analyzerCapabilityAvailable`,
+  `parserPinValid`, `approvalValid` and `runtimeEnforcementReady` under `readiness`. It hashes the parser file and runs
+  nothing. `null` means not applicable or not verifiable. `enforceable` is false when a selected analyzer could not start
+  here or its pin does not match.
+- Only an `upgrade` is offered by `dune update`; see [versions and Core order](versioning.md).
 - `dune update --check (--all | --agent A --global|--project)` is a read-only preview (no lock, backup or
   write): per scope the installed and available Core, whether native review will be needed, each affected
   project's adapter compatibility (`compatible` / `incompatible: <why>`) and its approval state with

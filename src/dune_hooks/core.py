@@ -26,7 +26,7 @@ import tokenize
 import tomllib
 from typing import NamedTuple, Optional
 
-VERSION = '0.1.0'
+VERSION = '0.2.0'
 EVENTS = ('Stop', 'SubagentStop')
 AGENTS = ('codex', 'claude')
 BEGIN, END = '<!-- dune-hooks:begin -->', '<!-- dune-hooks:end -->'
@@ -82,6 +82,88 @@ def strict_json(text):
 
 def read_json(path, default=None):
     return strict_json(path.read_text(encoding='utf-8-sig')) if path.exists() else default
+
+
+RELEASE = re.compile(r'(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?')
+
+
+def release_key(version):
+    """Sortable form of MAJOR.MINOR.PATCH[-PRERELEASE] (a pre-release sorts before its release), or None."""
+    match = RELEASE.fullmatch(version) if isinstance(version, str) else None
+    if match is None:
+        return None
+    parts = [(0, int(p), '') if p.isdigit() else (1, 0, p) for p in (match[4] or '').split('.') if p]
+    return tuple(int(n) for n in match.groups()[:3]) + ((0, parts) if match[4] else (1, []),)
+
+
+def core_identity(data):
+    """Declared version and contracts of a Core, from its source text. Nothing is imported or run."""
+    found = {'VERSION': None, 'ADAPTER_SCHEMA': 0, 'RULES': {}, 'ANALYZERS': {}}
+    for node in ast.parse(data).body:
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id in found):
+            continue
+        if isinstance(node.value, ast.Dict):
+            table = {}
+            for key, value in zip(node.value.keys, node.value.values):
+                numbers = [v.value for k, v in zip(value.keys, value.values) if isinstance(k, ast.Constant)
+                           and k.value == 'contract' and isinstance(v, ast.Constant) and type(v.value) is int
+                           ] if isinstance(value, ast.Dict) else []
+                if not isinstance(key, ast.Constant) or len(numbers) != 1:
+                    raise ValueError(node.targets[0].id + ' is not a literal contract table')
+                table[key.value] = numbers[0]
+            found[node.targets[0].id] = table
+        elif isinstance(node.value, ast.Constant):
+            found[node.targets[0].id] = node.value.value
+    if (release_key(found['VERSION']) is None or type(found['ADAPTER_SCHEMA']) is not int
+            or not isinstance(found['RULES'], dict) or not isinstance(found['ANALYZERS'], dict)):
+        raise ValueError('Core does not declare a literal version and contracts')
+    contracts = {'schema': found['ADAPTER_SCHEMA'], **{'rule:' + n: c for n, c in found['RULES'].items()},
+                 **{'analyzer:' + n: c for n, c in found['ANALYZERS'].items()}}
+    return {'version': found['VERSION'], 'contracts': contracts}
+
+
+def core_relation(installed, candidate):
+    """What replacing `installed` by `candidate` would be. Different bytes alone never count as newer.
+
+    current: same bytes. upgrade: a higher version, or the same version with more contracts, that drops no contract.
+    downgrade: a lower version, or the same version with only fewer or older contracts. divergent: contracts are lost
+    although the version is not lower. unordered: nothing declared tells the two apart, or one cannot be read."""
+    if installed == candidate:
+        return 'current'
+    try:
+        old, new = core_identity(installed), core_identity(candidate)
+    except (SyntaxError, ValueError, RecursionError):
+        return 'unordered'
+    before, after = release_key(old['version']), release_key(new['version'])
+    lost = any(new['contracts'].get(name, 0) < number for name, number in old['contracts'].items())
+    gained = any(old['contracts'].get(name, 0) < number for name, number in new['contracts'].items())
+    if after < before or (after == before and lost and not gained):
+        return 'downgrade'
+    if lost:
+        return 'divergent'
+    return 'upgrade' if after > before or gained else 'unordered'
+
+
+def installed_relation(entry, candidate):
+    """core_relation for a manifest entry; an installed Core that is missing or altered cannot be ordered."""
+    path = Path(entry['core'])
+    if path.parent.name == digest(candidate):
+        return 'current'
+    data = path.read_bytes() if path.is_file() else None
+    return core_relation(data, candidate) if data is not None and digest(data) == path.parent.name else 'unordered'
+
+
+def check_replacement(entry, candidate, accepted):
+    """Refuse to replace an installed Core by an older one, or by one of unknown order nobody named explicitly."""
+    relation, sha = installed_relation(entry, candidate), digest(candidate)
+    if relation in ('current', 'upgrade') or (relation != 'downgrade' and accepted == sha):
+        return
+    detail = f'installed Core {Path(entry["core"]).parent.name[:12]}, this Core {VERSION} {sha[:12]}'
+    if relation == 'downgrade':
+        raise ValueError(f'Refusing to downgrade ({detail}); run the newer dune, or use restore with a recorded backup')
+    raise ValueError(f'Refusing to replace the installed Core: the order is {relation} ({detail}). Different bytes do not '
+                     f'make a Core newer; after reviewing it, repeat with --accept-core {sha}')
 
 
 def safe_path(path):
@@ -1025,6 +1107,24 @@ def parser_report(root):
                 item = {'available': False, 'version': None, 'file': None, 'sha256': None,
                         'message': str(problem), 'status': problem.status}
             report[f'{name}:{parser}'] = item
+    return report
+
+
+def analyzer_readiness(root, pins):
+    """Could each selected analyzer start here? Reads package metadata and hashes the parser file; runs nothing."""
+    node, reason = trusted_node(root)
+    parsers, report = parser_report(root), {}
+    for name, pin in pins.items():
+        found = parsers[f'{name}:{pin["parser"]}']
+        valid = found['sha256'] == pin['sha256'] if found['available'] else None
+        problem = reason if node is None else found['message']
+        if pin['sha256'] == '0' * 64:
+            valid, problem = False, problem or 'the pin is all zeros, which is no file'
+        elif valid is False:
+            problem = problem or f'the pin {pin["sha256"][:12]} is not the installed parser file {found["sha256"][:12]}'
+        report[name] = {'available': node is not None and found['available'], 'pinValid': valid,
+                        'pinnedSha256': pin['sha256'], 'installedSha256': found['sha256'],
+                        'parserVersion': found['version'], 'problem': problem}
     return report
 
 
@@ -2643,7 +2743,8 @@ def restore(directory, home, codex_home=None, claude_home=None, projects=(), cla
     return {'restored': str(directory)}
 
 
-def install(home, action, codex_home=None, claude_home=None, projects=(), legacy_hashes=(), native_review_confirmed=False, claude_projects=(), codex_projects=()):
+def install(home, action, codex_home=None, claude_home=None, projects=(), legacy_hashes=(), native_review_confirmed=False, claude_projects=(), codex_projects=(),
+            accept_core=None):
     if action not in ('install', 'update', 'remove'):
         raise ValueError('Invalid installation action')
     home = safe_path(home)
@@ -2699,6 +2800,8 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
                     for group in current:
                         if any(h == expected for h in group['hooks']) and set(group) != {'hooks'}:
                             raise ValueError('Owned hook group modified; explicit review required')
+                if action != 'remove':
+                    check_replacement(previous, content, accept_core)
                 config = remove_handlers(config, lambda h: h == previous['handler'])
             if action == 'remove':
                 store.pop(key, None)
@@ -2853,8 +2956,9 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
                   if installed else 0 for event in EVENTS}
         core_ok = bool(installed and Path(installed['core']).is_file()
                        and digest(Path(installed['core']).read_bytes()) == Path(installed['core']).parent.name)
+        relation = installed_relation(installed, Path(__file__).read_bytes()) if installed else None
         return {'registrations': counts, 'coreHashValid': core_ok,
-                'updateAvailable': bool(installed) and Path(installed['core']).parent.name != digest(Path(__file__).read_bytes()),
+                'updateAvailable': relation == 'upgrade', 'coreRelation': relation,
                 'disableAllHooks': config.get('disableAllHooks', False),
                 'definitionsIntact': core_ok and all(n == 1 for n in counts.values())}
 
@@ -2923,6 +3027,8 @@ def main(argv=None):
                         help='Checkout root that receives the AGENTS.md governance block')
     parser.add_argument('--registered', action='store_true',
                         help='update: every scope already recorded in this Dune home')
+    parser.add_argument('--accept-core', metavar='SHA256',
+                        help='install/update: this exact Core may replace one whose order is unknown; never a downgrade')
     parser.add_argument('--legacy-handler-sha', action='append', default=[])
     parser.add_argument('--native-review-confirmed', action='store_true')
     parser.add_argument('--backup', type=Path)
@@ -2947,7 +3053,7 @@ def main(argv=None):
                     raise ValueError('--registered applies only to update, without other targets')
                 codex_home, claude_home, args.claude_project, args.codex_project = registered(home)
             response = install(home, args.action, codex_home, claude_home, args.project, args.legacy_handler_sha, args.native_review_confirmed,
-                               args.claude_project, args.codex_project)
+                               args.claude_project, args.codex_project, args.accept_core)
         elif args.action == 'restore':
             if not args.backup:
                 raise ValueError('--backup is required')

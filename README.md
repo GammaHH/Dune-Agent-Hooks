@@ -231,6 +231,7 @@ already deployed keep running their own pinned Core copy under `~/.dune-hooks/re
 **The deployed Core.** The hooks only move to the new Core when you update them:
 
 ```powershell
+dune diagnose --all           # lists every dune on PATH and warns when another one runs first
 dune update --check --all     # read-only: installed vs available Core, adapter compatibility,
                               # which projects need re-approval and why
 dune update --all             # one transaction; prints a "rollback" command
@@ -288,7 +289,7 @@ but the adapter comes from the working tree. See [matching details](docs/contrac
 - `dune` has no GUI, background service, remote auto-update or session-start hook. Legacy
   hook migration is available only through the explicit `dune-hooks` interface
   ([docs/usage.md](docs/usage.md)).
-- This is a private 0.1.0 candidate. A clean native lifecycle run is still part of
+- This is a private 0.2.0 candidate. A clean native lifecycle run is still part of
   [development status](DEVELOPMENT_CHECKPOINT.md).
 
 ## More documentation

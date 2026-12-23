@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from support import released
 from test_seed import CORE, ROOT
 
 sys.path.insert(0, str(ROOT / 'src'))
@@ -602,7 +603,7 @@ class Entrypoints(Dune):
 class Updates(Dune):
     def newer_core(self):
         path = self.directory / 'newer-core.py'
-        path.write_bytes(Path(CORE.__file__).read_bytes() + b'\n# fixture upgrade\n')
+        path.write_bytes(released('9.0.0'))
         return patch.object(cli.core, '__file__', str(path))
 
     def snapshot(self, *paths):

@@ -1482,3 +1482,19 @@ Non-blocking debt register (carried unchanged; nothing is fixed or extended in t
 
 Status: READY_FOR_TARGETED_DELTA_REVIEW. PR #19 stays a Draft; nothing is merged, published or deployed; Stage 8B is not
 integrated; Stage 9 stays frozen.
+
+## Deployment readiness remediation (D01-D04), branch claude/deployment-remediation
+
+Base main af97662. Independent of Stage 8B (PR #20) and Stage 9; neither is included. The earlier local commit 533b054
+(guidance wording) was checked: it touches only `guidance_block` and one test, overlaps none of D01-D04, and has the open
+review condition IV-01. It is preserved as the local branch claude/guidance-analyzer-scope and is not part of this branch.
+
+- D01 `enforceable` is false for an unusable analyzer; `readiness` separates the six questions. Only repository tests read
+  `enforceable`; three of them had recorded an all-zero pin as enforceable and now assert the opposite.
+- D02 Core order comes from declared versions and contracts, downgrades are refused, duplicate commands are diagnosed. An
+  installed 0.1.0 CLI is not changed by this and can still downgrade.
+- D03 `init` and `diagnose` report Git tracking and the matching ignore rule.
+- D04 redirected output is UTF-8 and JSON is ASCII-only.
+
+No deployment, live hook, approval, PATH entry or other project was changed. Test and CI results are recorded in the pull
+request for its exact HEAD, not here. Status: awaiting independent review; not merged and not published.

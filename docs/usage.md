@@ -141,7 +141,7 @@ python -X utf8 $Core update   --home $DuneHome --registered # after upgrading th
 ```
 
 `diagnose` with only `--home` reports every recorded scope: hook integrity,
-`updateAvailable`, each Claude project's `adapter`/`approval` state
+`updateAvailable` (true only for a Core that is provably newer, see [versioning](versioning.md)), `coreRelation`, each Claude project's `adapter`/`approval` state
 (`current`, `stale`, `missing`) and every recorded approval. A broken or deleted
 scope is reported in its own entry and does not hide the others. It runs no
 checker and writes nothing; native `/hooks` trust remains outside its view.

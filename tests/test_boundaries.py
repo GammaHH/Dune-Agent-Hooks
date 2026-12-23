@@ -703,7 +703,8 @@ class Review(Fixture):
             raise core.AnalyzerProblem('unavailable', 'review must never reach the analyzer')
         with patch.object(core, 'analyzer_command', spy):
             result = self.review(self.draft('add', configuration))
-        self.assertTrue(result['enforceable'], result)
+        self.assertTrue(result['ruleContractSupported'], result)
+        self.assertFalse(result['enforceable'], 'an all-zero pin without a parser cannot be enforced')
         self.assertEqual(calls, [])
         self.assertFalse(result['approvalGranted'])
         prospective = result['prospective']
@@ -722,7 +723,8 @@ class Review(Fixture):
                 with self.assertRaisesRegex(ValueError, f'Explicit review reason required for {key}'):
                     self.review(self.draft('modify', changed))
                 reasoned = self.review(self.draft('modify', changed, [key]))
-                self.assertTrue(reasoned['enforceable'])
+                self.assertTrue(reasoned['ruleContractSupported'])
+                self.assertEqual(reasoned['enforceable'], key != 'analyzers')
                 self.assertEqual(reasoned['explicitReviewReasons'], {key: REASON})
 
     def test_unknown_or_malformed_configurations_are_rejected_before_any_check(self):
