@@ -137,6 +137,10 @@ class Fixture(unittest.TestCase):
         cmd += list(args)
         env = {**os.environ, "FAKE_SSH_STATE": str(self.fakebin)}
         env.pop("PYTHONPATH", None)
+        env.update(getattr(self, "env_extra", {}))
+        if getattr(self, "path_env", None) is not None:
+            key = next((k for k in env if k.upper() == "PATH"), "PATH")
+            env[key] = self.path_env
         started = time.monotonic()
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=timeout, env=env)
         elapsed = time.monotonic() - started
@@ -150,6 +154,22 @@ class Fixture(unittest.TestCase):
     def wrapper(self, *args, alias="testbox"):
         code, data, err, _ = self.pwsh(WRAPPER, *args, alias=alias)
         return code, data, err
+
+    def healthy(self):
+        """A machine with no drift: origin/main exists and dune is in the user Scripts directory, the only dune on PATH.
+        APPDATA is redirected into the fixture so the Scripts directory is inside it."""
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        appdata = self.base / "appdata"
+        appdata.mkdir()
+        self.env_extra = {"APPDATA": str(appdata)}
+        where = subprocess.run(
+            [sys.executable, "-c", "import os,sysconfig;print(sysconfig.get_path('scripts', os.name+'_user'))"],
+            capture_output=True, text=True, env={**os.environ, **self.env_extra}).stdout.strip()
+        self.scripts = Path(where)
+        self.scripts.mkdir(parents=True, exist_ok=True)
+        (self.scripts / "dune.cmd").write_text("@exit /b 0\r\n", encoding="utf-8")
+        self.path_env = os.pathsep.join([str(self.scripts), os.environ.get("PATH", "")])
+        return self.scripts
 
 
 @NEEDS_WINDOWS
@@ -572,6 +592,83 @@ class WrapperContractTests(Fixture):
         for key in ("refs", "installed", "smoke", "path", "lease", "remote", "readOnlyBoundary", "drift", "verdict"):
             self.assertIn(key, data)
         self.assertFalse(data["lease"]["eligibleForWrite"])
+
+
+@NEEDS_WINDOWS
+class MutationKillerTests(Fixture):
+    """Negative controls for the surviving mutants of tools/deploy/mutants.py (T-01). Each test fails if one
+    listed behaviour is removed or inverted."""
+
+    def test_a_healthy_machine_is_ok_with_exit_zero_and_no_drift(self):  # M06, M07
+        self.healthy()
+        code, data, _ = self.check()
+        self.assertEqual(data["verdict"], "OK", data.get("drift"))
+        self.assertEqual(code, 0)
+        self.assertEqual(data["drift"], [])
+
+    def test_the_wrapper_exits_zero_when_healthy_and_two_on_drift(self):  # M25
+        self.healthy()
+        code, data, _ = self.wrapper()
+        self.assertEqual(code, 0, data)
+        self.assertEqual(data["verdict"], "OK")
+        # Without dune on PATH the first check is DRIFT and the wrapper must say so in its exit code.
+        for entry in list(self.scripts.iterdir()):
+            entry.unlink()
+        code, data, _ = self.wrapper()
+        self.assertEqual(code, 2, data)
+        self.assertEqual(data["verdict"], "DRIFT")
+
+    def test_a_self_held_lease_never_grants_write_eligibility(self):  # M01
+        (self.home / "deploy-lease.json").write_text(json.dumps({"holder": "testbox"}), encoding="utf-8")
+        code, data, _ = self.check()
+        self.assertEqual(data["lease"]["decision"], "HELD-BY-THIS")
+        self.assertIs(data["lease"]["eligibleForWrite"], False)
+
+    def test_a_self_held_record_does_not_hide_invalid_peer_evidence(self):  # M04
+        (self.home / "deploy-lease.json").write_text(json.dumps({"holder": "testbox"}), encoding="utf-8")
+        self.set_ssh("abc\n")  # not a complete reply: INVALID
+        code, data, _ = self.check()
+        self.assertEqual(data["remote"]["evidence"], "INVALID")
+        self.assertEqual(data["lease"]["decision"], "INVALID-EVIDENCE")
+        self.assertNotEqual(data["lease"]["decision"], "HELD-BY-THIS")
+        self.assertEqual(code, 3)
+
+    def test_an_installed_core_that_differs_from_main_is_drift(self):  # M15
+        core = self.repo / "src" / "dune_hooks" / "core.py"
+        core.write_text(core.read_text(encoding="utf-8") + "\n# fixture change after install\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "fixture change")
+        code, data, _ = self.check()
+        self.assertTrue(any("differs from local main core" in d for d in data["drift"]), data["drift"])
+        self.assertEqual(code, 2)
+
+    def test_a_missing_dune_command_is_drift(self):  # M16
+        self.healthy()
+        (self.scripts / "dune.cmd").unlink()  # the only dune is gone; nothing else on PATH is used
+        code, data, _ = self.check()
+        self.assertIn("dune command not resolvable on PATH", data["drift"])
+        self.assertEqual(code, 2)
+
+    def test_several_dune_commands_on_path_are_drift(self):  # M17
+        self.healthy()
+        other = self.base / "other-bin"
+        other.mkdir()
+        (other / "dune.cmd").write_text("@exit /b 0\r\n", encoding="utf-8")
+        self.path_env = os.pathsep.join([str(other), self.path_env])
+        code, data, _ = self.check()
+        self.assertIn("PATH resolves 2 dune commands", data["drift"])
+        self.assertEqual(code, 2)
+
+    def test_a_scripts_directory_missing_from_path_is_drift(self):  # M18
+        self.healthy()
+        other = self.base / "other-bin"
+        other.mkdir()
+        (other / "dune.cmd").write_text("@exit /b 0\r\n", encoding="utf-8")
+        # PATH keeps a dune outside Scripts and no Scripts entry at all.
+        self.path_env = os.pathsep.join([str(other), os.environ.get("PATH", "")])
+        code, data, _ = self.check()
+        self.assertIn("user Scripts directory is not on PATH", data["drift"])
+        self.assertEqual(code, 2)
 
 
 class NonWindowsGateTests(unittest.TestCase):
