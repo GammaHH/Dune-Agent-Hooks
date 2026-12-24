@@ -578,7 +578,7 @@ class NonWindowsGateTests(unittest.TestCase):
     @unittest.skipIf(sys.platform == "win32" or shutil.which("pwsh") is None, "only meaningful on non-Windows with pwsh")
     def test_check_refuses_non_windows_with_usage_exit(self):
         proc = subprocess.run(["pwsh", "-NoProfile", "-File", str(SCRIPT)], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 4)
+        self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
 
 
 class RehearsalTests(unittest.TestCase):
