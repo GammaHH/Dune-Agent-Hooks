@@ -1,12 +1,15 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-Weekly switch preflight: one read-only difference check, escalating to a deep inventory only on drift.
+Weekly switch preflight: one read-only difference check, escalating to the deep inventory only on drift.
 
 .DESCRIPTION
-Runs Invoke-CrossMachineCheck.ps1. If the verdict is DRIFT (exit 2), it runs the same check again
-with -Deep and prints the deep result. BLOCKED (exit 3) stops without escalation. It writes nothing.
-Installation, PATH changes, Core replacement and lease changes are NOT performed here.
+Runs Invoke-CrossMachineCheck.ps1 and returns its full contract (refs, installed, smoke, path, lease,
+remote, deep, drift, verdict, exitCode) unchanged, plus three wrapper fields:
+  escalated  true when DRIFT (exit 2) caused a second run with -Deep
+  writes     always 'none'
+  wrapper    'dune-weekly-switch/2'
+BLOCKED (exit 3) and usage errors (exit 4) are not escalated. Nothing is installed, changed or written.
 #>
 [CmdletBinding()]
 param(
@@ -25,36 +28,35 @@ $common = @{ RepoRoot = $RepoRoot; DuneHome = $DuneHome; Machine = $Machine
              RemoteRepo = $RemoteRepo; RemoteLeasePath = $RemoteLeasePath; Json = $true }
 if ($RemoteAlias) { $common['RemoteAlias'] = $RemoteAlias }
 
-$raw = & $check @common
-$code = $LASTEXITCODE
-$first = ($raw -join "`n") | ConvertFrom-Json
+function Invoke-CheckJson([hashtable]$Params) {
+    $raw = & $check @Params
+    [pscustomobject]@{ Code = $LASTEXITCODE; Text = (@($raw) -join "`n") }
+}
+
+$first = Invoke-CheckJson $common
+$code = $first.Code
+$text = $first.Text
 $escalated = $false
-$result = $first
 if ($code -eq 2) {
     $escalated = $true
-    $raw = & $check @common -Deep
-    $code = $LASTEXITCODE
-    $result = ($raw -join "`n") | ConvertFrom-Json
+    $deep = Invoke-CheckJson ($common + @{ Deep = $true })
+    $code = $deep.Code
+    $text = $deep.Text
 }
 
-$summary = [ordered]@{
-    schema     = 'dune-weekly-switch/1'
-    verdict    = $result.verdict
-    exitCode   = $code
-    escalated  = $escalated
-    refs       = $result.refs
-    lease      = $result.lease
-    remote     = $result.remote
-    drift      = @($result.drift)
-    deep       = $result.deep
-    writes     = 'none'
-}
+# Parse without piping so that one-item arrays keep their shape.
+$result = ConvertFrom-Json -InputObject $text
+$out = [ordered]@{}
+foreach ($p in $result.PSObject.Properties) { $out[$p.Name] = $p.Value }
+$out['escalated'] = $escalated
+$out['writes'] = 'none'
+$out['wrapper'] = 'dune-weekly-switch/2'
 
 if ($Json) {
-    $summary | ConvertTo-Json -Depth 8
+    $out | ConvertTo-Json -Depth 8
 } else {
-    "Weekly switch preflight: verdict=$($summary.verdict) exit=$code escalated=$escalated writes=none"
-    "  lease: $($result.lease.decision)   remote: $($result.remote.state)"
-    if ($summary.drift.Count) { '  drift:'; $summary.drift | ForEach-Object { "    - $_" } }
+    "Weekly switch preflight: verdict=$($result.verdict) exit=$code escalated=$escalated writes=none"
+    "  lease: $($result.lease.decision) (eligibleForWrite=$($result.lease.eligibleForWrite))   remote: $($result.remote.state) evidence=$($result.remote.evidence)"
+    if (@($result.drift).Count) { '  drift:'; @($result.drift) | ForEach-Object { "    - $_" } }
 }
 exit $code

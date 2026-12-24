@@ -14,20 +14,20 @@
 
 ## B. 版本與路徑核對（只讀）
 
-- [ ] B1 `repo.coreSha256` 與 `installed[].folderSha` 相同（Core 與 main 一致）。
+- [ ] B1 `refs.mainCore` 與每個 `installed[].folderSha` 相同，且 `refs.worktreeCore` 與 `refs.mainCore` 相同（Core 與 main 一致）。
 - [ ] B2 `installed[].intact=true`（Core 目錄名等於檔案 SHA-256）。
 - [ ] B3 `smoke.exit=0` 且 `smoke.version` 為預期版本。
 - [ ] B4 `path.duneCommands` 恰好一個來源；`path.scriptsOnPath=true`。
 - [ ] B5 `dune` 不在 PATH 時，記錄為 PATH 漂移，不以手動修改 PATH 代替（需 HH 授權才能用 `Install-Dune.ps1 -AddToPath`）。
 - [ ] B6 Skills 與 Adapters：同一 commit、工作樹乾淨；各專案 `dune policy inspect` 無異常。
-- [ ] B7 `-Deep` 時 `deep.policyCompatExit=0`，輸出含 `writes: none` 與 `approvalGranted: false`。
+- [ ] B7 `-Deep` 時每個 `deep[].status` 為 `PASS`（只有 PASS 算通過）；`writes=none`、`approvalGranted=false`。`UNREGISTERED`（倉庫根目錄）僅為資訊。
 
 ## C. Single Writer / Lease（唯讀）
 
-- [ ] C1 `lease.decision` 為 `FREE` 或 `HELD-BY-THIS`。
-- [ ] C2 `UNVERIFIED`（對端離線、未設定或回應不完整）：不視為 FREE；部署前需 HH 明確決定，本 PR 不提供寫入或接管指令。
-- [ ] C3 `HELD-BY-OTHER` 或 `UNREADABLE`：停止，回報 HH。
-- [ ] C4 `remote.state=INCOMPLETE` 時，不得讀為 ABSENT，依 UNVERIFIED 處理。
+- [ ] C1 `lease.eligibleForWrite` 恆為 `false`。沒有任何程式維護 `deploy-lease.json`，因此任何 `lease.decision` 都不代表寫入資格。
+- [ ] C2 `lease.decision` 為 `HELD-BY-OTHER`、`INVALID-EVIDENCE` 時停止（exit 3），回報 HH。
+- [ ] C3 `UNVERIFIED`（對端離線）、`UNCONFIGURED`（未設定對端）、`NO-OWNERSHIP-SOURCE`（兩端皆不持有）：只是觀察結果；部署前需 HH 明確決定，本 PR 不提供寫入或接管指令。
+- [ ] C4 `remote.evidence=INVALID`（回應結構異常、HEAD 格式錯誤、Lease 空白、讀取失敗、非普通檔案）：視為無效證據，不得讀為 ABSENT，不得視為成功，需重跑。
 
 ## D. 部署（需 HH 本次授權）
 
@@ -46,7 +46,7 @@
 
 ## F. 收尾
 
-- [ ] F1 記錄本次 `lease.decision` 與 `refs`（worktree、local main、origin/main、installed Core 分別列出）。
+- [ ] F1 記錄本次 `refs`（worktree、local main、origin/main、installed Core 分別列出）與 `lease.decision`（觀察結果）。
 - [ ] F2 記錄 NOT RUN 項目（遠端、離線、未授權）並列入 SOP §8。
 - [ ] F3 保存本次 JSON 與測試輸出於本機（不放入 repo，除非 HH 要求）。
 

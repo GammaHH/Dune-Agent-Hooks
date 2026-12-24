@@ -66,15 +66,36 @@
    - `verdict=OK`（exit 0）：可進行 §3 第 5 步。
    - `verdict=DRIFT`（exit 2）：已附深入盤點結果，依 §4.2 處理，不直接部署。
    - `verdict=BLOCKED`（exit 3）：本機 lease 記錄為他機持有或無法解讀，停止，回報 HH。
-3. **Dune Core 版本檢查**：比對 `repo.coreSha256`（main 上 `src/dune_hooks/core.py` 的 SHA-256）與 `installed[].folderSha`。兩者不同即為漂移。
+3. **Dune Core 版本檢查**：比對 `refs.mainCore`（local main 上 `src/dune_hooks/core.py` 的 SHA-256）與每個 `installed[].folderSha`。`refs.worktreeCore` 與 `refs.mainCore` 不同也是漂移。
 4. **PATH 與實際執行檔一致性**：`path.duneCommands` 應恰好一個來源，且 `path.scriptsOnPath=true`。`dune` 不在 PATH 時，以 `python -m dune_hooks.cli --version`（需 `PYTHONPATH=src`）作為替代，並記錄為 PATH 漂移。
 5. **Skills 與 Adapters 同步**：Skills 來源是 repo `skills/`，以「同一 commit 且工作樹乾淨」判定同步；Adapters（`.dune-hook.json`）以各專案 `git status` 與 `dune policy inspect` 確認。
-6. **專案配置及相容性檢查**：`-Deep` 會執行只讀的 `dune_hooks.cli policy compat --home <DuneHome>`。輸出 `writes: none`、`approvalGranted: false` 才算正常。
+6. **專案配置及相容性檢查**：`-Deep` 會對 `installation.json` 中每個註冊專案執行只讀的 `policy compat`。只有 `deep[].status=PASS` 才算通過（exit 0、JSON 有效、`writes=none`、`approvalGranted=false`、已登記的 Core 為 `verified`）。其他狀態一律列為漂移。
 7. **Single Writer / Lease 核對**：見 §5。
 8. **Smoke Test**：見 §7。
 9. 只有在 1–8 皆通過、且 HH 授權本次切換後，才進行安裝或更新（`tools/Install-Dune.ps1`、`dune update`）。安裝後重跑 §7。
 
 ---
+
+### 3.1 輸出欄位契約（`-Json`，與實際輸出一致）
+
+`Invoke-WeeklySwitch.ps1 -Json` 保留檢查腳本的完整輸出，只額外加上 `escalated`、`writes`、`wrapper`。驗收時以下欄位必須存在；`tests/test_cross_machine_deploy.py` 會比對本節與實際輸出。
+
+| 欄位 | 意義 |
+| --- | --- |
+| `verdict` | `OK`、`DRIFT`、`BLOCKED` |
+| `refs.head`、`refs.localMain`、`refs.originMain`、`refs.worktreeDirty` | 工作樹與 Git 各 ref，分別列出；`originMain` 未找到時為說明字串（不 fetch） |
+| `refs.worktreeCore`、`refs.mainCore` | 工作樹與 local main 的 `core.py` SHA-256 |
+| `installed[].folderSha`、`installed[].intact`、`installed[].matchesMainCore` | 已安裝 Core：目錄名、hash 驗證、是否與 main 相同 |
+| `smoke.exit`、`smoke.version` | 只對 `intact=true` 的 Core 執行 `--version` |
+| `path.duneCommands`、`path.scriptsOnPath` | PATH 解析與使用者 Scripts 目錄 |
+| `lease.decision`、`lease.local`、`lease.remote` | Lease 僅為觀察；`decision` 為 `INVALID-EVIDENCE`、`HELD-BY-OTHER`、`HELD-BY-THIS`、`UNVERIFIED`、`UNCONFIGURED`、`NO-OWNERSHIP-SOURCE` |
+| `lease.eligibleForWrite` | 恆為 `false`。沒有任何維護者寫入 `deploy-lease.json`，缺檔或 RELEASED 都不代表可寫入 |
+| `remote.state`、`remote.evidence` | `UNCONFIGURED`、`UNREACHABLE`（evidence `NOT-RUN`）、`OK`；evidence 為 `VALID` 或 `INVALID` |
+| `deep[].project`、`deep[].status` | 僅 `-Deep`。`PASS` 才是通過；其餘為 `NOT-RUN`、`EXIT-NONZERO`、`PARSE-FAILED`、`CONTRACT-VIOLATION`、`CORE-NOT-LISTED`、`CORE-MISMATCH`、`UNREGISTERED`（資訊） |
+| `escalated` | 由 DRIFT 觸發了 `-Deep` 時為 `true` |
+| `writes` | 恆為 `none` |
+
+判定規則：無效證據（`INVALID-EVIDENCE`，包括遠端 HEAD 格式錯誤、Lease 空白、讀取失敗、非普通檔案、回應結構異常）一律 `BLOCKED`，絕不算成功。遠端離線（`UNREACHABLE`）為 `NOT-RUN`，不阻塞。
 
 ## 4. 異常處理及回滾
 
@@ -168,18 +189,14 @@
 
 ## 9. 本機實測紀錄
 
-環境：筆電（本機），基準 commit `af97662`（main），分支 `codex/portable-core`（fast-forward 至 main）。
+環境：筆電（本機）。分支 `codex/portable-core`，PR #24。桌機（5060 Ti）**NOT RUN**。
 
 | 項目 | 結果 | 證據 |
 | --- | --- | --- |
-| `Invoke-CrossMachineCheck.ps1`（只讀，本機、無遠端） | `verdict=DRIFT`、exit 2；`lease=UNVERIFIED`、`remote=NOT-CONFIGURED` | 漂移：工作樹髒（本輪新增檔）、已安裝 Core `9780a0…` 與 main 的 `core.py` 不同、`dune` 不在 PATH、使用者 Scripts 不在 PATH |
-| `-Deep` 的 `policy compat` | exit 0，`writes: none`、`approvalGranted: false` | 但 `installedCores` 為空，與 installation.json 不一致，列為未解釋項（見下） |
-| 已安裝 Core `--version` | exit 0，版本 0.1.0 | smoke |
-| `tests/test_cross_machine_deploy.py` | 18/18 OK | 涵蓋只讀事實、漂移、lease 判定、授權覆寫、對端離線 NOT RUN |
-| 全套回歸 `python -X utf8 -m unittest discover -s tests -p "test_*.py"` | 792 tests OK | 首次執行 53 失敗，原因為 `tests/parsers` 未安裝依賴（測試本身要求 `npm ci --ignore-scripts`）；安裝後全數通過 |
-| 桌機（5060 Ti）連線驗證 | **NOT RUN**（桌機斷電） | 見 §8 |
+| 跨機測試模組 `tests.test_cross_machine_deploy` | 42/42 OK | 含 fake ssh 負向控制、compat 狀態、欄位契約、回滾演練 |
+| 完整 regression `python -X utf8 -m unittest discover -s tests -p "test_*.py"` | 816 tests OK | 本機執行 |
+| 回滾演練 `tools/deploy/rollback_rehearsal.py` | passed，8 項檢查全數為真；正式 Dune home 前後未改變 | `.local/rehearsal-final/rehearsal.json` |
+| 唯讀檢查 `Invoke-WeeklySwitch.ps1`（本機，無對端） | DRIFT（exit 2）；lease 觀察為 `NO-OWNERSHIP-SOURCE`；remote NOT-RUN | 漂移：工作樹髒、HEAD 與 local main 不同、local main 與 origin/main 不同、已安裝 Core 與 main 不同、`dune` 不在 PATH |
+| 已安裝 Core 的 `policy compat`（`--project` 逐一註冊） | `D:\PUB-tool` 為 PASS | `deep[].status` |
 
-**已解釋：`policy compat` 為何列不出已安裝 Core。** 原因是 `installed_cores` 只檢查 `--project` 指定（或工作目錄）對應的 `claudeProjects` 項目。先前以 repo 為工作目錄執行，repo 沒有對應項目，因此回傳空清單。改為逐一對 `installation.json` 中登記的每個專案執行後，`D:\PUB-tool` 回報 `integrity=verified`、`predictedApproval=current`。
-不在 PATH 的 `dune` 與未安裝的 `dune-agent-hooks` 是真實漂移，本輪未修改 PATH。
-`origin/main` 與本機 `main` 不同（本機 `af97662`，origin 為 `8b8ed60`）；已列入漂移，本輪未 fetch、未更新任何分支。
-第二版修正後的測試為 24/24 OK（見 PR #24 的 CI）。
+未解決項目：local main 落後於 origin/main；已安裝 Core 與 main 不同；`dune` 不在 PATH；桌機 NOT RUN。

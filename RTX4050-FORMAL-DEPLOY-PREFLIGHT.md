@@ -36,7 +36,7 @@ Go / No-Go 條件：
 | 條件 | Go | No-Go |
 | --- | --- | --- |
 | 目標 Core 的 hash | 與其 release 目錄名一致 | 任一不符（`intact=false`）即停止 |
-| Lease | `FREE` 或 `HELD-BY-THIS` | `HELD-BY-OTHER`、`UNREADABLE`；`UNVERIFIED` 需 HH 明確決定 |
+| Lease（僅觀察，`lease.eligibleForWrite=false` 恆成立） | `HELD-BY-THIS`，或 `UNCONFIGURED`／`NO-OWNERSHIP-SOURCE`（需 HH 確認已接受「無寫入來源」的現況） | `HELD-BY-OTHER`、`INVALID-EVIDENCE`（BLOCKED）；`UNVERIFIED`（對端離線）需 HH 明確決定 |
 | PATH 解析 | 唯一來源，且與安裝位置一致 | 多個來源無法解釋 |
 | 目標 commit | 已確定（HH 指定 local main 或 origin/main 的哪一個） | 未確定 |
 | 授權 | HH 本次逐次授權 | 無授權 |
@@ -50,8 +50,8 @@ Go / No-Go 條件：
 5. **安裝 Core**：以既有安裝指令安裝目標 Core。安裝後，該 Core 的 release 目錄名必須等於其檔案 SHA-256，否則立即回滾（§4）。
 6. **安裝後驗證**：
    - 重新執行 `Invoke-WeeklySwitch.ps1 -Json`，`installed[].intact=true`，`smoke.exit=0`。
-   - `deep` 中每個註冊專案 `policy compat` 的 `exit=0`、`writes=none`、`approvalGranted=false`。
-   - Lease 判定不為 `BLOCKED`。
+   - `deep[].status` 對每個註冊專案皆為 `PASS`（`writes=none`、`approvalGranted=false`）。
+   - `verdict` 不為 `BLOCKED`；`remote.evidence` 不為 `INVALID`。
 7. **Smoke Test**：依 SOP §7 執行，保存輸出。
 8. **不做的事**：不執行 `dune approve`（需要人工互動）；不修改 Hook 設定；不碰 OB-SF。
 
@@ -73,6 +73,24 @@ Go / No-Go 條件：
 - 若無備份可用：不得手動刪除 `releases/`；保留現場並停止。
 - 回滾本身屬於寫入，需 HH 授權。
 
+## 4.1 回滾演練證據（隔離 fixture，已實際執行）
+
+執行：`python -X utf8 tools/deploy/rollback_rehearsal.py --evidence-dir <目錄>`。腳本在臨時目錄中以 repo 內的 Core 執行安裝、移除、還原，並在第一個正式寫入後注入失敗，再依日誌還原。正式 Dune home 只讀取 `installation.json` 的存在性與 SHA-256，前後比對。
+
+本機結果（`.local/rehearsal-final/rehearsal.json`，`passed: true`）：
+
+| 檢查 | 結果 |
+| --- | --- |
+| A 安裝改變狀態 | true |
+| B 移除改變狀態 | true |
+| C 還原移除後回到 S1 | true |
+| D 注入失敗（第一個正式寫入之後） | 失敗已發生，且已改變正式狀態 |
+| D 失敗嘗試留有日誌 | true |
+| E 依日誌還原後回到失敗前狀態 | true |
+| 正式 Dune home 前後未改變 | true（`liveHomeBefore` 與 `liveHomeAfter` 相同） |
+
+注意：各階段摘要值（`stateDigest`）每次執行都不同，因為清單中記錄的是臨時目錄的絕對路徑；可重現的比對是「同一次執行內」的 S1 與 C、S2 與 E 等相等關係。
+
 ## 5. 驗收
 
 - 本機：Go 條件全部成立、Smoke Test 通過、回滾演練（於隔離 fixture 中）已通過。
@@ -83,3 +101,32 @@ Go / No-Go 條件：
 - 安裝指令與回滾指令在真實 Dune home 的完整行為（目前只有 fixture 與唯讀檢查）。
 - `policy compat` 在 origin/main 版本下的結果（目前 local main 落後）。
 - 桌機 lease 檔的實際路徑（WSL 或 Windows 側）。
+
+## 7. 正式部署建議（供 HH 決策，本文件不執行）
+
+建議：**有條件通過本機預檢，尚未授權正式部署。** 條件：
+
+1. HH 確定目標 commit（local main 落後於 origin/main，需先決定是否 fast-forward；本 PR 不動分支）。
+2. HH 接受 Lease 現況為 `NO-OWNERSHIP-SOURCE`（目前沒有任何寫入來源），或另案建立 Lease 機制。本 PR 不建立該機制。
+3. 目前已登記的 Core（`9780a0…`）與 main 不同。是否升級由 HH 決定；升級前後都要通過 §2 與 §3 的檢查。
+4. 桌機 NOT RUN 項目（SOP §8）不得宣稱為已驗證；若要求雙機一致，需先完成桌機驗證。
+
+### 可整批授權的操作清單（一次授權，依序執行，任一步失敗即回滾）
+
+| 序號 | 操作 | 性質 | 是否寫入 |
+| --- | --- | --- | --- |
+| 1 | `Invoke-WeeklySwitch.ps1 -Json` 存檔為快照 | 唯讀 | 否 |
+| 2 | 備份 `installation.json` 與 `releases/` 清單（只做副本，存於 `.local`） | 唯讀副本 | 否（僅 .local） |
+| 3 | `tools/Install-Dune.ps1 -CheckOnly` | 唯讀 | 否 |
+| 4 | 指定 commit 的 Core 安裝（既有 `core.py install`） | 寫入 Dune home | 是（有備份） |
+| 5 | 安裝後 `Invoke-WeeklySwitch.ps1 -Json`，確認 `installed[].intact=true`、`deep[].status=PASS` | 唯讀 | 否 |
+| 6 | Smoke Test（SOP §7） | 唯讀 | 否 |
+| 7 | PATH 修改（僅在 HH 另外點名授權時執行，與第 4 步分開） | 寫入使用者 PATH | 是 |
+
+不在批次授權內，需另行授權：`dune approve`、任何 Hook 設定變更、OB-SF 或其他專案工作樹、Legacy Relay、Merge、推送 main。
+
+### 失敗時的回滾順序
+
+依 §4：停止寫入 → 以備份還原 → 還原 PATH 片段 → 重跑唯讀檢查 → 回報 HH。
+已在隔離 fixture 中演練（§4.1）；正式回滾未執行。
+
