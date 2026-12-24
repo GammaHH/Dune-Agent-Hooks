@@ -55,15 +55,17 @@
 完整逐步清單見 [Checklist](CROSS-MACHINE-WEEKLY-CHECKLIST.md)。摘要：
 
 1. **GitHub main 版本確認**：`git fetch origin main`（需網路；離線則跳過並標記 NOT RUN），比對 `main` 與 `origin/main`。
-2. **差異檢查（只讀）**：
+2. **差異檢查（只讀，自動化入口）**：
 
    ```powershell
-   pwsh -NoProfile -File tools/deploy/Invoke-CrossMachineCheck.ps1 -RemoteAlias <桌機別名> -RemoteRepo <桌機 repo 路徑>
+   pwsh -NoProfile -File tools/deploy/Invoke-WeeklySwitch.ps1 -RemoteAlias <桌機別名> -RemoteRepo <桌機 repo 路徑>
    ```
 
+   此入口先執行一次差異檢查；只有 `DRIFT`（exit 2）才自動加上 `-Deep` 重跑。`BLOCKED`（exit 3）不升級，直接停止。整個流程不寫入任何檔案。
+
    - `verdict=OK`（exit 0）：可進行 §3 第 5 步。
-   - `verdict=DRIFT`（exit 2）：進入 §4.2 深入盤點，不直接部署。
-   - `verdict=BLOCKED`（exit 3）：Lease 被他機持有或無法解讀，停止；見 §5。
+   - `verdict=DRIFT`（exit 2）：已附深入盤點結果，依 §4.2 處理，不直接部署。
+   - `verdict=BLOCKED`（exit 3）：本機 lease 記錄為他機持有或無法解讀，停止，回報 HH。
 3. **Dune Core 版本檢查**：比對 `repo.coreSha256`（main 上 `src/dune_hooks/core.py` 的 SHA-256）與 `installed[].folderSha`。兩者不同即為漂移。
 4. **PATH 與實際執行檔一致性**：`path.duneCommands` 應恰好一個來源，且 `path.scriptsOnPath=true`。`dune` 不在 PATH 時，以 `python -m dune_hooks.cli --version`（需 `PYTHONPATH=src`）作為替代，並記錄為 PATH 漂移。
 5. **Skills 與 Adapters 同步**：Skills 來源是 repo `skills/`，以「同一 commit 且工作樹乾淨」判定同步；Adapters（`.dune-hook.json`）以各專案 `git status` 與 `dune policy inspect` 確認。
@@ -80,7 +82,7 @@
 
 - 本機仍可執行 §3 的 1–4、6–8（只讀與本機寫入）。
 - 桌機項目（`remote.*`、`lease.remote`）標記 **NOT RUN**，不得寫成通過。
-- Lease 狀態為 `UNVERIFIED`：不得視為 `FREE`。取得 Lease 需 HH 以 `-Override -AuthorizedBy <HH 標記>` 明確授權，且授權內容要寫入本機紀錄。
+- Lease 狀態為 `UNVERIFIED`：不得視為 `FREE`。本 PR 不提供取得或釋放 Lease 的寫入指令；是否接管由 HH 另行決定。
 - 詳細步驟見 §6。
 
 ### 4.2 版本或配置漂移
@@ -105,23 +107,23 @@
 
 ---
 
-## 5. Single Writer 與 Lease
+## 5. Single Writer 與 Lease（唯讀查詢）
 
-- 同一時間只有一台主機可以寫入部署（安裝、`dune update`、`dune approve`）。
-- 每台主機的 lease 記錄在本機 `DuneHome\deploy-lease.json`。取得與釋放只由 `-Action AcquireLease` / `ReleaseLease` 寫入**本機**檔案，不跨機寫入。
+- Lease 的目的：防止兩個 Agent 同時寫入**同一資源**（例如同一個 Dune home 或同一次安裝），不是限制整個專案只能有一個 Agent 工作。
+- 本 PR 只做唯讀查詢：腳本讀取本機 `DuneHome\deploy-lease.json`，以及（若有 `-RemoteAlias`）對端的同名檔案，並判定狀態。**不提供**取得、釋放或覆寫 Lease 的指令。Agent Ownership 與 Legacy Relay 由其他工作另行處理，不在本 SOP 內。
 - 狀態（由腳本判定）：
 
 | 狀態 | 意義 | 結果 |
 | --- | --- | --- |
-| `FREE` | 本機與對端皆已釋放或不存在 | 可取得 |
-| `HELD-BY-THIS` | 本機或對端記錄由本機持有 | 可續作 |
-| `HELD-BY-OTHER` | 任一端記錄由他機持有 | **BLOCKED**，拒絕取得；只有 HH 以 `-Override` 授權才能接管 |
-| `UNREADABLE` | 記錄存在但無法解讀 | **BLOCKED**，不得猜測 |
-| `UNVERIFIED` | 對端離線或未設定，本機無法證明狀態 | 只讀檢查不阻塞；取得需 HH 授權的 `-Override` |
+| `FREE` | 兩端皆可讀，且皆為 ABSENT 或 RELEASED | 可進行部署前置作業 |
+| `HELD-BY-THIS` | 任一端記錄由本機持有 | 可續作 |
+| `HELD-BY-OTHER` | 任一端記錄由他機持有 | **BLOCKED**（exit 3） |
+| `UNREADABLE` | 記錄存在但無法解讀 | **BLOCKED**（exit 3），不得猜測 |
+| `UNVERIFIED` | 對端離線、未設定、或回應不完整，無法證明狀態 | 不阻塞唯讀檢查；不得視為 `FREE`，部署前需 HH 決定 |
 
-- 釋放：只有持有者本機可釋放；他機釋放需 HH 授權的 `-Override`。
-- **來源主機離線時，不得推定其 lease 已釋放。** 離線那台若持有 lease，只能由 HH 決定接管。
-- 取得與釋放後，在本機紀錄 `actionResult` 與時間。
+- **遠端回應不完整（缺少結束標記）時，判為 `INCOMPLETE`，不得判為 `ABSENT`。** 只有完整回應（含 `---END---`）且內容為 `__ABSENT__` 才是 `ABSENT`。
+- **來源主機離線時，不得推定其 Lease 已釋放。**
+- 若需要寫入或接管 Lease，須另案、另獲 HH 授權，不屬於本 PR。
 
 ---
 
@@ -131,16 +133,9 @@
 
 1. 執行 `Invoke-CrossMachineCheck.ps1`（不帶 `-RemoteAlias`，或帶入但回報 UNREACHABLE）。
 2. 確認本機 `verdict` 不是 `BLOCKED`；遠端項目保持 NOT RUN。
-3. 請 HH 明確決定是否接受 `UNVERIFIED` 的 lease 並授權接管。未獲授權：只能做只讀與本機不寫入的工作，不取得 lease。
-4. 獲授權後：
-
-   ```powershell
-   pwsh -NoProfile -File tools/deploy/Invoke-CrossMachineCheck.ps1 -Action AcquireLease -Override -AuthorizedBy "<HH 授權摘要>"
-   ```
-
-5. 完成本機部署與 §7 Smoke Test。
-6. 釋放 lease（同一台）。桌機下次上線時，須先在桌機執行 §3 差異檢查，它會看到本機的釋放或持有記錄後才可寫入。
-7. 所有桌機項目保留為 **NOT RUN**，列入 §8。
+3. Lease 為 `UNVERIFIED` 時，請 HH 明確決定是否在此情況下部署。本 PR 不提供接管或取得 Lease 的指令；若 HH 決定部署，需另行授權的流程處理 Lease 記錄。
+4. 本機部署與 §7 Smoke Test 完成後，在桌機上線時先執行 §3 差異檢查。
+5. 所有桌機項目保留為 **NOT RUN**，列入 §8。
 
 ---
 
@@ -184,5 +179,7 @@
 | 全套回歸 `python -X utf8 -m unittest discover -s tests -p "test_*.py"` | 792 tests OK | 首次執行 53 失敗，原因為 `tests/parsers` 未安裝依賴（測試本身要求 `npm ci --ignore-scripts`）；安裝後全數通過 |
 | 桌機（5060 Ti）連線驗證 | **NOT RUN**（桌機斷電） | 見 §8 |
 
-未解釋項：`dune policy compat --home` 回報 `installedCores: []`，但 `installation.json` 記有 Core 路徑。需在雙機驗證時確認是否需要 `--project` 或 Core 讀取路徑問題。
-不在 PATH 的 `dune` 與 `pip` 未安裝的 `dune-agent-hooks` 同時存在，屬於 §3 第 4 步要處理的漂移，本輪未修改 PATH。
+**已解釋：`policy compat` 為何列不出已安裝 Core。** 原因是 `installed_cores` 只檢查 `--project` 指定（或工作目錄）對應的 `claudeProjects` 項目。先前以 repo 為工作目錄執行，repo 沒有對應項目，因此回傳空清單。改為逐一對 `installation.json` 中登記的每個專案執行後，`D:\PUB-tool` 回報 `integrity=verified`、`predictedApproval=current`。
+不在 PATH 的 `dune` 與未安裝的 `dune-agent-hooks` 是真實漂移，本輪未修改 PATH。
+`origin/main` 與本機 `main` 不同（本機 `af97662`，origin 為 `8b8ed60`）；已列入漂移，本輪未 fetch、未更新任何分支。
+第二版修正後的測試為 24/24 OK（見 PR #24 的 CI）。
