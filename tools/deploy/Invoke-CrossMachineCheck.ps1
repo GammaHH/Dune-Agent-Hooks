@@ -153,6 +153,8 @@ function Export-TrustedSource([string]$WorkRoot) {
 
 # One lease observation: a single JSON object with exactly one of holder (a valid name) or released (the boolean true).
 function ConvertTo-LeaseState([string]$Text) {
+    # A JSON array is never a lease: PowerShell would unroll a one-element array into its element (L-01).
+    if ($Text.TrimStart().StartsWith('[')) { return 'INVALID-LEASE' }
     try { $o = ConvertFrom-Json -InputObject $Text -ErrorAction Stop } catch { return 'INVALID-LEASE' }
     if ($o -isnot [System.Management.Automation.PSCustomObject]) { return 'INVALID-LEASE' }
     $names = @($o.PSObject.Properties.Name)
@@ -368,6 +370,7 @@ function Compare-Snapshot($Before, $After) {
 # ---------------------------------------------------------------- main
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('dune-check-' + [guid]::NewGuid().ToString('N'))
 $result = $null
+$deepValue = $null
 try {
     New-Item -ItemType Directory -Path $tempRoot | Out-Null
 
@@ -491,6 +494,7 @@ try {
     if ($ownership -eq 'HELD-BY-THIS') { $script:Drift.Add('deploy lease observation names this machine: HH must confirm before any write') }
 
     # ---- deep: policy compatibility of each registered Claude project, from the exported trusted source
+    # An if-expression would unroll a one-row array into an object (W-03), so the array is assigned explicitly.
     $deepRows = [System.Collections.Generic.List[object]]::new()
     $exported = $null
     $incompatible = $false
@@ -553,6 +557,7 @@ try {
         }
     }
 
+    if ($Deep) { $deepValue = [object[]]$deepRows.ToArray() }
     $after = Get-ProtectedSnapshot $projects
     $changed = Compare-Snapshot $before $after
     if ($changed.Count -gt 0) { $script:Drift.Add("read-only boundary changed: $($changed.Count) protected path(s)") }
@@ -605,7 +610,7 @@ try {
         }
         coverage  = [ordered]@{ claude = 'policy compat via -Deep (PASS requires predictedApproval=current)'
                                 codex  = 'NOT-COVERED by -Deep (Claude-only coverage): listed in deep[] with status NOT-COVERED (drift)' }
-        deep      = if ($Deep) { [object[]]$deepRows.ToArray() } else { $null }
+        deep      = $deepValue
         drift     = [string[]]$script:Drift.ToArray()
         verdict   = $verdict
         exitCode  = $exitCode

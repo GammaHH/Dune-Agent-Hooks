@@ -212,6 +212,13 @@ class LeaseObservationTests(Fixture):
         self.assertEqual(code, 3)
         self.assertEqual(data["lease"]["local"], "NOT-REGULAR")
 
+    def test_lease_written_as_a_one_element_array_is_invalid_not_released(self):
+        # L-01: PowerShell would unroll [{"released": true}] into the object; the array form is never a lease.
+        (self.home / "deploy-lease.json").write_text('[{"released": true}]', encoding="utf-8")
+        code, data, _ = self.check()
+        self.assertEqual(data["lease"]["local"], "INVALID-LEASE")
+        self.assertEqual(code, 3)
+
     def test_local_lease_with_non_json_is_invalid_and_blocks(self):
         (self.home / "deploy-lease.json").write_text("not json", encoding="utf-8")
         code, data, _ = self.check()
@@ -501,6 +508,19 @@ class CompatValidationTests(Fixture):
         # W-02: one element must not unroll into a bare object.
         code, data, _ = self.check("-Deep")
         self.assertIsInstance(data["deep"], list)
+
+    def test_deep_with_no_registered_claude_project_is_still_a_one_row_list(self):
+        # W-03: with no Claude project the only row is the repository root; it must stay in an array, in the check
+        # and in the wrapper's final output.
+        (self.home / "installation.json").write_text(
+            json.dumps({"schemaVersion": 1, "agents": {}, "claudeProjects": {}}), encoding="utf-8")
+        code, data, _ = self.check("-Deep")
+        self.assertIsInstance(data["deep"], list, data["deep"])
+        self.assertEqual(len(data["deep"]), 1)
+        self.assertEqual(data["deep"][0]["status"], "UNREGISTERED")
+        wcode, wdata, _ = self.wrapper()
+        self.assertIsInstance(wdata["deep"], list, wdata["deep"])
+        self.assertEqual(len(wdata["deep"]), 1)
 
 
 @NEEDS_WINDOWS
