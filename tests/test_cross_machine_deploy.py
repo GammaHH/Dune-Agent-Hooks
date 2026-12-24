@@ -618,6 +618,13 @@ class MutationKillerTests(Fixture):
         self.assertEqual(code, 2, data)
         self.assertEqual(data["verdict"], "DRIFT")
 
+    def test_the_wrapper_never_exits_zero_without_a_parseable_first_check(self):  # M25, the early exit
+        # An invalid alias is a usage error: the check exits 4 before it writes any JSON, so the first check has no
+        # parseable result. The wrapper must report that exit code, not 0.
+        code, data, _ = self.wrapper(alias="bad alias!")
+        self.assertEqual(code, 4, data)
+        self.assertNotEqual(code, 0)
+
     def test_a_self_held_lease_never_grants_write_eligibility(self):  # M01
         (self.home / "deploy-lease.json").write_text(json.dumps({"holder": "testbox"}), encoding="utf-8")
         code, data, _ = self.check()
@@ -639,7 +646,10 @@ class MutationKillerTests(Fixture):
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "fixture change")
         code, data, _ = self.check()
-        self.assertTrue(any("differs from local main core" in d for d in data["drift"]), data["drift"])
+        # Anchored on the installed-Core message: "worktree core.py differs from local main core.py" also contains
+        # the words "differs from local main core" and must not satisfy this test.
+        self.assertTrue(any(d.startswith("installed Core ") and "differs from local main core" in d for d in data["drift"]),
+                        data["drift"])
         self.assertEqual(code, 2)
 
     def test_a_missing_dune_command_is_drift(self):  # M16
