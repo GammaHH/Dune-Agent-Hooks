@@ -110,7 +110,10 @@
 | `CORE-MISMATCH` | 列出但 `integrity` 不是 `verified` | 漂移 |
 | `EXIT-NONZERO`、`PARSE-FAILED`、`CONTRACT-VIOLATION` | 執行失敗、輸出不是 JSON、或 `writes`／`approvalGranted` 不符 | 漂移 |
 | `NOT-RUN` | 專案資料夾不存在，或可信來源無法匯出 | 漂移 |
+| `NOT-COVERED` | 已登記的 Codex 專案（`guidance` 中的 `AGENTS.md`）。`-Deep` 的相容性檢查只涵蓋 Claude 專案 | 漂移；需以 `dune policy inspect` 另行確認 |
 | `UNREGISTERED` | 倉庫根目錄未登記 | 僅資訊 |
+
+輸出的 `coverage` 欄位明確記載此範圍：Claude 為 `policy compat`，Codex 為 `NOT-COVERED`。
 
 相容性一律在從 `refs/heads/main` 匯出的程式碼上執行，工作樹中的程式不會被執行。
 

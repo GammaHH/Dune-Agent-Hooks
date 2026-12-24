@@ -382,6 +382,14 @@ class ManifestTests(Fixture):
         self.assertTrue(any("records no installed Core" in d for d in data["drift"]))
         self.assertEqual(code, 2)
 
+    def test_guidance_that_is_not_an_object_is_invalid_and_blocks(self):
+        data = json.loads((self.home / "installation.json").read_text(encoding="utf-8"))
+        data["guidance"] = []
+        self._write_manifest(data)
+        code, out, _ = self.check()
+        self.assertEqual(out["manifest"]["state"], "INVALID")
+        self.assertEqual(code, 3)
+
     def test_valid_manifest_with_real_registration_is_valid(self):
         code, data, _ = self.check()
         self.assertEqual(data["manifest"]["state"], "VALID")
@@ -473,6 +481,21 @@ class CompatValidationTests(Fixture):
                           "'predictedApproval': 'current'}]")
         code, data, row = self._deep_row()
         self.assertEqual(row["status"], "CORE-MISMATCH")
+
+    def test_registered_codex_project_gets_a_not_covered_row_and_is_drift(self):
+        # C-06: a Codex project recorded under guidance is listed, never silently absent from the result.
+        manifest = self.home / "installation.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        codex_root = self.base / "codex-project"
+        data["guidance"] = {str(codex_root / "AGENTS.md"): {}}
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        code, out, _ = self.check("-Deep")
+        rows = [r for r in out["deep"] if r.get("agent") == "codex"]
+        self.assertEqual(len(rows), 1, out["deep"])
+        self.assertEqual(rows[0]["status"], "NOT-COVERED")
+        self.assertTrue(any("NOT-COVERED" in d for d in out["drift"]))
+        self.assertIn("Claude-only", out["coverage"]["codex"])
+        self.assertEqual(code, 2)
 
     def test_deep_rows_stay_a_list_when_there_is_one_registered_project(self):
         # W-02: one element must not unroll into a bare object.

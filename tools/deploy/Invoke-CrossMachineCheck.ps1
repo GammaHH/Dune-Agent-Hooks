@@ -288,6 +288,17 @@ function Read-Manifest([string]$Path) {
     if ($names -contains 'claudeProjects' -and $o.claudeProjects -isnot [System.Management.Automation.PSCustomObject]) {
         $out.Problems.Add('claudeProjects must be an object'); return $out
     }
+    # Codex projects are recorded under guidance (AGENTS.md paths). -Deep does not check them (C-06): they are listed.
+    if ($names -contains 'guidance' -and $o.guidance -isnot [System.Management.Automation.PSCustomObject]) {
+        $out.Problems.Add('guidance must be an object'); return $out
+    }
+    $codexRoots = [System.Collections.Generic.List[string]]::new()
+    if ($names -contains 'guidance') {
+        foreach ($g in $o.guidance.PSObject.Properties.Name) {
+            if ([System.IO.Path]::GetFileName($g) -ceq 'AGENTS.md') { $codexRoots.Add([System.IO.Path]::GetDirectoryName($g)) }
+        }
+    }
+    $out | Add-Member -NotePropertyName CodexRoots -NotePropertyValue @($codexRoots) -Force
     foreach ($p in $o.agents.PSObject.Properties) {
         if ($p.Value -isnot [System.Management.Automation.PSCustomObject] -or $p.Value.core -isnot [string] -or $p.Value.core -eq '') {
             $out.Problems.Add("agent '$($p.Name)' has no string core"); continue
@@ -529,6 +540,10 @@ try {
             }
             $deepRows.Add([pscustomobject]$row)
         }
+        foreach ($codexRoot in @($manifest.CodexRoots)) {
+            $deepRows.Add([pscustomobject][ordered]@{ project = $codexRoot; registered = $true; agent = 'codex'; status = 'NOT-COVERED'
+                reason = 'Codex projects are outside -Deep coverage (Claude-only); check with dune policy inspect' })
+        }
         if (-not ($registeredProjects | Where-Object { $_ -ieq $RepoRoot })) {
             $deepRows.Add([pscustomobject][ordered]@{ project = $RepoRoot; registered = $false; status = 'UNREGISTERED'
                 reason = 'repository root has no installation entry (informational)' })
@@ -588,6 +603,8 @@ try {
                                  'temporary trusted-source export under %TEMP% (removed before exit)')
             unmeasured       = @('ssh control sockets and state on the peer side', 'OS and shell caches outside the protected scopes')
         }
+        coverage  = [ordered]@{ claude = 'policy compat via -Deep (PASS requires predictedApproval=current)'
+                                codex  = 'NOT-COVERED by -Deep (Claude-only coverage): listed in deep[] with status NOT-COVERED (drift)' }
         deep      = if ($Deep) { [object[]]$deepRows.ToArray() } else { $null }
         drift     = [string[]]$script:Drift.ToArray()
         verdict   = $verdict
