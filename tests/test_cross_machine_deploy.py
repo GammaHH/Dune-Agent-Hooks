@@ -61,6 +61,9 @@ class Fixture(unittest.TestCase):
         (self.project / "README.md").write_text("fixture\n", encoding="utf-8")
         _git(self.project, "add", "-A")
         _git(self.project, "commit", "-q", "-m", "fixture")
+        # Register the path git itself reports: on CI short temp names expand, and the manifest must match.
+        top = subprocess.run(["git", "-C", str(self.project), "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip()
+        self.project = Path(top)
         self._install_core(self.core_bytes)
         self.lease = self.home / "deploy-lease.json"
         self.env = os.environ.copy()
@@ -549,4 +552,5 @@ class DocumentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 

@@ -106,8 +106,8 @@ Go / No-Go 條件：
 
 建議：**有條件通過本機預檢，尚未授權正式部署。** 條件：
 
-1. HH 確定目標 commit（local main 落後於 origin/main，需先決定是否 fast-forward；本 PR 不動分支）。
-2. HH 接受 Lease 現況為 `NO-OWNERSHIP-SOURCE`（目前沒有任何寫入來源），或另案建立 Lease 機制。本 PR 不建立該機制。
+1. 目標 GitHub main：`8b8ed60c6ba00c8f3b483890dbc32502bd6f2926`（CTO 指定）。本機 main（`af97662`）落後，部署前需 HH 授權同步；本 PR 不動分支。
+2. `NO-OWNERSHIP-SOURCE` 為資訊性狀態，不單獨阻塞本機部署規劃；它不代表取得其他工程的寫入權，也不建立 Deployment Lease。本 PR 不建立任何 Lease 寫入機制。
 3. 目前已登記的 Core（`9780a0…`）與 main 不同。是否升級由 HH 決定；升級前後都要通過 §2 與 §3 的檢查。
 4. 桌機 NOT RUN 項目（SOP §8）不得宣稱為已驗證；若要求雙機一致，需先完成桌機驗證。
 
@@ -129,4 +129,5 @@ Go / No-Go 條件：
 
 依 §4：停止寫入 → 以備份還原 → 還原 PATH 片段 → 重跑唯讀檢查 → 回報 HH。
 已在隔離 fixture 中演練（§4.1）；正式回滾未執行。
+
 
