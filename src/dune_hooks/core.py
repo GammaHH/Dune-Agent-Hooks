@@ -1194,6 +1194,13 @@ def exchange(command, request, workdir, environment, timeout):
                     return
         except (OSError, ValueError):
             return
+        finally:
+            # The reader owns its pipe: close it when reading ends, even if a descendant kept it open past the grace
+            # period. release() cannot close a pipe a live reader still holds, so without this the pipe is left for GC.
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
 
     def feed():
         try:
