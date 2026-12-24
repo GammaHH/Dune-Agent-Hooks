@@ -29,7 +29,7 @@ Exit codes: 0 OK, 2 DRIFT, 3 BLOCKED, 4 usage error. An unreadable Dune home end
 [CmdletBinding()]
 param(
     [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
-    [string]$DuneHome = (Join-Path $env:USERPROFILE '.dune-hooks'),
+    [string]$DuneHome = '',
     [string]$Machine = $env:COMPUTERNAME,
     [string]$RemoteAlias = '',
     [string]$RemoteRepo = '~/Dune-Agent-Hooks',
@@ -55,6 +55,9 @@ function Exit-Usage([string]$Message) {
 }
 
 if (-not $IsWindows) { Exit-Usage 'supported on Windows PowerShell 7 only (SOP section 0)' }
+# The default is resolved here, after the platform gate: on other systems $env:USERPROFILE is null and a parameter
+# default would fail before the gate runs (exit 1 instead of the documented usage exit 4).
+if (-not $DuneHome) { $DuneHome = Join-Path $env:USERPROFILE '.dune-hooks' }
 
 # Values reach a remote shell command, so only a conservative character set is accepted. \z, not $: $ also matches
 # before a trailing newline in .NET (R-06).
