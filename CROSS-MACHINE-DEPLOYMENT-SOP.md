@@ -1,0 +1,188 @@
+# Dune 跨機部署 SOP（RTX 4050 筆電 ↔ RTX 5060 Ti 桌機）
+
+適用：Dune Core 0.1.0 與其 Skills、Adapters 在兩台主機之間每週切換主要工作機時的部署、核對、異常恢復。
+配套文件：[每週切換 Checklist](CROSS-MACHINE-WEEKLY-CHECKLIST.md)。可執行工具：[tools/deploy/Invoke-CrossMachineCheck.ps1](tools/deploy/Invoke-CrossMachineCheck.ps1)。
+
+原則（與既有授權一致）：
+
+- Non-blocking Development / Blocking Acceptance：一台離線時，另一台仍可完成可安全執行的工作；離線那台的驗證標記 **NOT RUN**，不得算作通過。
+- 不因 SSH 無法連線推定配置失效；不得擅自重建 SSH 金鑰或修改網路配置。
+- 不得因來源主機離線而推定既有 Lease 已釋放。
+- 日常切換只做差異檢查；只有發現版本或配置漂移時才做深入盤點（`-Deep`）。
+- 會改動使用者 hook 設定、已安裝 Core、OB-SF 或其他專案工作樹的步驟，逐次需 HH 授權（見 [AGENTS.md](AGENTS.md)）。
+
+---
+
+## 1. 主機環境與 SSH 配置
+
+| 項目 | RTX 4050 筆電（本機） | RTX 5060 Ti 桌機 |
+| --- | --- | --- |
+| GPU | NVIDIA GeForce RTX 4050 Laptop GPU（另有 Intel UHD 核顯） | RTX 5060 Ti |
+| CPU / 記憶體 | Intel Core i7-13620H，約 48 GB | 依該機盤點填寫 |
+| 作業系統 | Windows 11 Home 10.0.26100 | Windows 主機，Dune 工作在 WSL（Ubuntu-24.04）內 |
+| PowerShell | 7.7.1（`pwsh`） | 依該機盤點填寫（WSL 內需另確認 `pwsh` 是否安裝） |
+| Python | 3.12.10（`C:\Users\<user>\AppData\Local\Programs\Python\Python312\python.exe`） | 依該機盤點填寫 |
+| Git | 2.51.0.windows.1 | 依該機盤點填寫 |
+| OpenSSH | OpenSSH_for_Windows_10.4p1（`C:\Program Files\OpenSSH\ssh.exe`） | 依該機盤點填寫 |
+| Repo 位置 | `D:\Dune-Agent-Hooks` | 依該機盤點填寫（WSL 內路徑與 Windows 側路徑不同） |
+| Dune home | `%USERPROFILE%\.dune-hooks`（已有 `installation.json`、`releases/`、`backups/`、`approvals.json`） | 依該機盤點填寫 |
+| `dune` 指令 | **不在 PATH**（`dune-agent-hooks` 未以 pip 安裝；使用者 Scripts 目錄不在 PATH） | 依該機盤點填寫 |
+
+### SSH 配置（僅記錄結構，不記錄位址與金鑰路徑）
+
+- 筆電的 SSH 設定檔含 `github.com`（經 443 埠的 `ssh.github.com`）與一個指向桌機 WSL 的 Host 別名。該別名以 ProxyCommand 經桌機 Windows 端的 OpenSSH 跳到 WSL 的 `nc`，再連到 WSL 的 sshd。
+- 桌機位址、金鑰檔名與使用者名稱只保存在操作者的本機筆記，**不寫入本 repo**（由 `tests/test_cross_machine_deploy.py` 檢查）。
+- 目前狀態：桌機已斷電，**無法連線**。這不代表 SSH 配置失效。在桌機開機並由 HH 確認前，所有遠端項目標記 **NOT RUN**。
+- 已知待確認：桌機 Dune home 位於 WSL 還是 Windows 側，決定遠端 lease 檔的路徑。預設值為 `~/.dune-hooks/deploy-lease.json`（Linux 側），需在雙機驗證時以 `-RemoteLeasePath` 校正。
+
+---
+
+## 2. 一次性初始化（每台主機各做一次）
+
+1. 確認 `main` 為部署來源：`git -C <repo> rev-parse main` 與 `origin/main` 一致；工作樹乾淨。
+2. 確認 PowerShell 7、Python 3.11+、Git、OpenSSH 皆可於 `pwsh` 中呼叫（只讀）。
+3. 以 `tools/Install-Dune.ps1 -CheckOnly` 查看 Python、Scripts 目錄與 PATH 狀態（只讀，不改 PATH）。
+4. 若要讓 `dune` 指令可用：先取得 HH 授權，再執行
+   `tools/Install-Dune.ps1 -AddToPath`（只寫使用者 PATH，開新終端後生效）。未授權前不執行。
+5. 建立本機 Dune home（若不存在）：由既有安裝流程建立，不手動建立 `releases/`。
+6. 執行一次完整盤點：`pwsh -File tools/deploy/Invoke-CrossMachineCheck.ps1 -Deep -Json`，把輸出存為本機實測紀錄（不要把路徑與位址放進 repo）。
+7. 確認雙機 lease 檔路徑（見 §5），記錄到本機筆記。
+
+---
+
+## 3. 每週例行切換（日常只做差異檢查）
+
+完整逐步清單見 [Checklist](CROSS-MACHINE-WEEKLY-CHECKLIST.md)。摘要：
+
+1. **GitHub main 版本確認**：`git fetch origin main`（需網路；離線則跳過並標記 NOT RUN），比對 `main` 與 `origin/main`。
+2. **差異檢查（只讀）**：
+
+   ```powershell
+   pwsh -NoProfile -File tools/deploy/Invoke-CrossMachineCheck.ps1 -RemoteAlias <桌機別名> -RemoteRepo <桌機 repo 路徑>
+   ```
+
+   - `verdict=OK`（exit 0）：可進行 §3 第 5 步。
+   - `verdict=DRIFT`（exit 2）：進入 §4.2 深入盤點，不直接部署。
+   - `verdict=BLOCKED`（exit 3）：Lease 被他機持有或無法解讀，停止；見 §5。
+3. **Dune Core 版本檢查**：比對 `repo.coreSha256`（main 上 `src/dune_hooks/core.py` 的 SHA-256）與 `installed[].folderSha`。兩者不同即為漂移。
+4. **PATH 與實際執行檔一致性**：`path.duneCommands` 應恰好一個來源，且 `path.scriptsOnPath=true`。`dune` 不在 PATH 時，以 `python -m dune_hooks.cli --version`（需 `PYTHONPATH=src`）作為替代，並記錄為 PATH 漂移。
+5. **Skills 與 Adapters 同步**：Skills 來源是 repo `skills/`，以「同一 commit 且工作樹乾淨」判定同步；Adapters（`.dune-hook.json`）以各專案 `git status` 與 `dune policy inspect` 確認。
+6. **專案配置及相容性檢查**：`-Deep` 會執行只讀的 `dune_hooks.cli policy compat --home <DuneHome>`。輸出 `writes: none`、`approvalGranted: false` 才算正常。
+7. **Single Writer / Lease 核對**：見 §5。
+8. **Smoke Test**：見 §7。
+9. 只有在 1–8 皆通過、且 HH 授權本次切換後，才進行安裝或更新（`tools/Install-Dune.ps1`、`dune update`）。安裝後重跑 §7。
+
+---
+
+## 4. 異常處理及回滾
+
+### 4.1 來源主機離線
+
+- 本機仍可執行 §3 的 1–4、6–8（只讀與本機寫入）。
+- 桌機項目（`remote.*`、`lease.remote`）標記 **NOT RUN**，不得寫成通過。
+- Lease 狀態為 `UNVERIFIED`：不得視為 `FREE`。取得 Lease 需 HH 以 `-Override -AuthorizedBy <HH 標記>` 明確授權，且授權內容要寫入本機紀錄。
+- 詳細步驟見 §6。
+
+### 4.2 版本或配置漂移
+
+1. 停止部署，保留 `-Json` 輸出（失敗證據不可刪）。
+2. 執行深入盤點：`pwsh -File tools/deploy/Invoke-CrossMachineCheck.ps1 -Deep -Json`。
+3. 逐項記錄漂移來源：工作樹髒（`git status --porcelain`）、HEAD 非 main、已安裝 Core 與 main 不同、PATH 解析數不為 1。
+4. 只修正可證明的漂移：`git` 漂移先回到 main（需 HH 授權）；不手動改 `releases/` 內容。
+5. 漂移處理完成後重跑 §3 第 2 步；仍有漂移則不部署，寫入待辦。
+
+### 4.3 回滾
+
+- 安裝前的 Dune home 備份存在於 `backups/<時間戳>/`。以既有 `dune restore` 回到上一個備份（先以 `dune restore --help` 確認參數；必須 HH 授權）。
+- 若安裝失敗且無備份：不得手動刪除 `releases/`；保留現場，停止並回報。
+- 回滾後重跑 §7 Smoke Test，並以 `-Json` 保存結果。
+- 回滾不會更動 lease；lease 另依 §5 處理。
+
+### 4.4 Lease 或 PATH 出錯
+
+- Lease 解讀失敗（`UNREADABLE`）：不要刪檔猜測。保留檔案，回報 HH。
+- PATH 解析為多個 `dune`：以 `Get-Command dune -All` 列出來源，決定保留哪一個前不得部署。
+
+---
+
+## 5. Single Writer 與 Lease
+
+- 同一時間只有一台主機可以寫入部署（安裝、`dune update`、`dune approve`）。
+- 每台主機的 lease 記錄在本機 `DuneHome\deploy-lease.json`。取得與釋放只由 `-Action AcquireLease` / `ReleaseLease` 寫入**本機**檔案，不跨機寫入。
+- 狀態（由腳本判定）：
+
+| 狀態 | 意義 | 結果 |
+| --- | --- | --- |
+| `FREE` | 本機與對端皆已釋放或不存在 | 可取得 |
+| `HELD-BY-THIS` | 本機或對端記錄由本機持有 | 可續作 |
+| `HELD-BY-OTHER` | 任一端記錄由他機持有 | **BLOCKED**，拒絕取得；只有 HH 以 `-Override` 授權才能接管 |
+| `UNREADABLE` | 記錄存在但無法解讀 | **BLOCKED**，不得猜測 |
+| `UNVERIFIED` | 對端離線或未設定，本機無法證明狀態 | 只讀檢查不阻塞；取得需 HH 授權的 `-Override` |
+
+- 釋放：只有持有者本機可釋放；他機釋放需 HH 授權的 `-Override`。
+- **來源主機離線時，不得推定其 lease 已釋放。** 離線那台若持有 lease，只能由 HH 決定接管。
+- 取得與釋放後，在本機紀錄 `actionResult` 與時間。
+
+---
+
+## 6. 來源主機離線時的獨立部署
+
+適用：桌機未開機、無法 SSH，但 HH 要求本週仍部署。
+
+1. 執行 `Invoke-CrossMachineCheck.ps1`（不帶 `-RemoteAlias`，或帶入但回報 UNREACHABLE）。
+2. 確認本機 `verdict` 不是 `BLOCKED`；遠端項目保持 NOT RUN。
+3. 請 HH 明確決定是否接受 `UNVERIFIED` 的 lease 並授權接管。未獲授權：只能做只讀與本機不寫入的工作，不取得 lease。
+4. 獲授權後：
+
+   ```powershell
+   pwsh -NoProfile -File tools/deploy/Invoke-CrossMachineCheck.ps1 -Action AcquireLease -Override -AuthorizedBy "<HH 授權摘要>"
+   ```
+
+5. 完成本機部署與 §7 Smoke Test。
+6. 釋放 lease（同一台）。桌機下次上線時，須先在桌機執行 §3 差異檢查，它會看到本機的釋放或持有記錄後才可寫入。
+7. 所有桌機項目保留為 **NOT RUN**，列入 §8。
+
+---
+
+## 7. Smoke Test
+
+依序執行，每步記錄 exit code 與關鍵輸出：
+
+1. `git -C <repo> status --porcelain` 為空。
+2. `pwsh -NoProfile -File tools/deploy/Invoke-CrossMachineCheck.ps1 -Json`：`smoke.exit=0`、`smoke.version` 為目前 Core 版本（0.1.0）。
+3. 已安裝 Core 只讀執行：`python -I -X utf8 <installed core.py> --version`。
+4. 本 repo 測試（只讀）：`python -X utf8 -m unittest discover -s tests -p "test_*.py"`，至少包含 `tests/test_cross_machine_deploy.py`。
+5. 遠端 smoke：桌機可達時重跑 1–4；不可達時標記 NOT RUN。
+
+---
+
+## 8. 待雙機連線驗證項目
+
+下列項目在本機已有腳本與測試，但需要桌機上線後才能驗收（目前全部 **NOT RUN**）：
+
+- [ ] 桌機 `-RemoteAlias` 連線成功，`remote.state=OK`，且可讀到桌機 HEAD。
+- [ ] 桌機 lease 檔的實際路徑（WSL 或 Windows 側）確定，`-RemoteLeasePath` 校正。
+- [ ] 桌機 `repo` 與本機 `main` 同 SHA；桌機 Core SHA 與本機一致。
+- [ ] 桌機 `dune` 指令 PATH 與 Scripts 目錄一致性（只讀檢查）。
+- [ ] 雙向 lease 互斥：本機取得後，桌機檢查結果為 `HELD-BY-OTHER`（BLOCKED），反之亦然。
+- [ ] 桌機離線情境下，本機 `UNVERIFIED` 行為與 §6 一致。
+- [ ] 桌機 WSL 內的 `pwsh` 與 Python 版本（若要在 WSL 執行腳本）。
+- [ ] 桌機 `-Deep` 盤點，與 `dune policy compat` 結果。
+
+---
+
+## 9. 本機實測紀錄
+
+環境：筆電（本機），基準 commit `af97662`（main），分支 `codex/portable-core`（fast-forward 至 main）。
+
+| 項目 | 結果 | 證據 |
+| --- | --- | --- |
+| `Invoke-CrossMachineCheck.ps1`（只讀，本機、無遠端） | `verdict=DRIFT`、exit 2；`lease=UNVERIFIED`、`remote=NOT-CONFIGURED` | 漂移：工作樹髒（本輪新增檔）、已安裝 Core `9780a0…` 與 main 的 `core.py` 不同、`dune` 不在 PATH、使用者 Scripts 不在 PATH |
+| `-Deep` 的 `policy compat` | exit 0，`writes: none`、`approvalGranted: false` | 但 `installedCores` 為空，與 installation.json 不一致，列為未解釋項（見下） |
+| 已安裝 Core `--version` | exit 0，版本 0.1.0 | smoke |
+| `tests/test_cross_machine_deploy.py` | 18/18 OK | 涵蓋只讀事實、漂移、lease 判定、授權覆寫、對端離線 NOT RUN |
+| 全套回歸 `python -X utf8 -m unittest discover -s tests -p "test_*.py"` | 792 tests OK | 首次執行 53 失敗，原因為 `tests/parsers` 未安裝依賴（測試本身要求 `npm ci --ignore-scripts`）；安裝後全數通過 |
+| 桌機（5060 Ti）連線驗證 | **NOT RUN**（桌機斷電） | 見 §8 |
+
+未解釋項：`dune policy compat --home` 回報 `installedCores: []`，但 `installation.json` 記有 Core 路徑。需在雙機驗證時確認是否需要 `--project` 或 Core 讀取路徑問題。
+不在 PATH 的 `dune` 與 `pip` 未安裝的 `dune-agent-hooks` 同時存在，屬於 §3 第 4 步要處理的漂移，本輪未修改 PATH。
