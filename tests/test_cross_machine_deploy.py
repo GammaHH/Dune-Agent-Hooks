@@ -200,6 +200,7 @@ class LeaseObservationTests(Fixture):
             finally:
                 holder.kill()
                 holder.wait()
+                holder.stdout.close()
         else:
             self.lease.chmod(0)
             try:
@@ -548,3 +549,4 @@ class DocumentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
