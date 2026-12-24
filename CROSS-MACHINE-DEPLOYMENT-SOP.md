@@ -1,7 +1,8 @@
 # Dune 跨機部署 SOP（RTX 4050 筆電 ↔ RTX 5060 Ti 桌機）
 
-適用：Dune Core 0.1.0 與其 Skills、Adapters 在兩台主機之間每週切換主要工作機時的部署、核對、異常恢復。
-配套文件：[每週切換 Checklist](CROSS-MACHINE-WEEKLY-CHECKLIST.md)。可執行工具：[tools/deploy/Invoke-CrossMachineCheck.ps1](tools/deploy/Invoke-CrossMachineCheck.ps1)。
+適用：Dune Core 與其 Skills、Adapters 在兩台主機之間每週切換主要工作機時的部署、核對、異常恢復。
+配套文件：[每週切換 Checklist](CROSS-MACHINE-WEEKLY-CHECKLIST.md)、[正式部署預檢與回滾](RTX4050-FORMAL-DEPLOY-PREFLIGHT.md)。
+可執行工具：[tools/deploy/Invoke-WeeklySwitch.ps1](tools/deploy/Invoke-WeeklySwitch.ps1)（入口）與 [tools/deploy/Invoke-CrossMachineCheck.ps1](tools/deploy/Invoke-CrossMachineCheck.ps1)（檢查）。
 
 原則（與既有授權一致）：
 
@@ -13,40 +14,45 @@
 
 ---
 
+## 0. 平台與適用範圍
+
+- **僅支援 Windows + PowerShell 7（`pwsh`）。** 工具在非 Windows 上以 exit 4 拒絕執行，不會給出部分結果。
+- 桌機若要以 WSL 執行，需另案設計並另行驗證；本 SOP 不涵蓋 WSL 內執行。
+- Python 只用於 Core 與 `rollback_rehearsal.py`，以 `-I -B -X utf8` 執行，不讀取工作目錄中的程式。
+
+---
+
 ## 1. 主機環境與 SSH 配置
 
 | 項目 | RTX 4050 筆電（本機） | RTX 5060 Ti 桌機 |
 | --- | --- | --- |
 | GPU | NVIDIA GeForce RTX 4050 Laptop GPU（另有 Intel UHD 核顯） | RTX 5060 Ti |
-| CPU / 記憶體 | Intel Core i7-13620H，約 48 GB | 依該機盤點填寫 |
-| 作業系統 | Windows 11 Home 10.0.26100 | Windows 主機，Dune 工作在 WSL（Ubuntu-24.04）內 |
-| PowerShell | 7.7.1（`pwsh`） | 依該機盤點填寫（WSL 內需另確認 `pwsh` 是否安裝） |
-| Python | 3.12.10（`C:\Users\<user>\AppData\Local\Programs\Python\Python312\python.exe`） | 依該機盤點填寫 |
+| 作業系統 | Windows 11 Home 10.0.26100 | 依該機盤點填寫 |
+| PowerShell | 7.7.1（`pwsh`） | 依該機盤點填寫 |
+| Python | 3.12.10 | 依該機盤點填寫 |
 | Git | 2.51.0.windows.1 | 依該機盤點填寫 |
-| OpenSSH | OpenSSH_for_Windows_10.4p1（`C:\Program Files\OpenSSH\ssh.exe`） | 依該機盤點填寫 |
-| Repo 位置 | `D:\Dune-Agent-Hooks` | 依該機盤點填寫（WSL 內路徑與 Windows 側路徑不同） |
-| Dune home | `%USERPROFILE%\.dune-hooks`（已有 `installation.json`、`releases/`、`backups/`、`approvals.json`） | 依該機盤點填寫 |
-| `dune` 指令 | **不在 PATH**（`dune-agent-hooks` 未以 pip 安裝；使用者 Scripts 目錄不在 PATH） | 依該機盤點填寫 |
+| OpenSSH | 系統 `ssh.exe`（必須是 `.exe`，不接受 `.cmd` 或 shim） | 依該機盤點填寫 |
+| Repo 位置 | `D:\Dune-Agent-Hooks` | 依該機盤點填寫 |
+| Dune home | `%USERPROFILE%\.dune-hooks` | 依該機盤點填寫 |
+| `dune` 指令 | 目前**不在 PATH** | 依該機盤點填寫 |
 
-### SSH 配置（僅記錄結構，不記錄位址與金鑰路徑）
+### SSH 配置（只記錄結構，不記錄位址與金鑰路徑）
 
-- 筆電的 SSH 設定檔含 `github.com`（經 443 埠的 `ssh.github.com`）與一個指向桌機 WSL 的 Host 別名。該別名以 ProxyCommand 經桌機 Windows 端的 OpenSSH 跳到 WSL 的 `nc`，再連到 WSL 的 sshd。
 - 桌機位址、金鑰檔名與使用者名稱只保存在操作者的本機筆記，**不寫入本 repo**（由 `tests/test_cross_machine_deploy.py` 檢查）。
+- 檢查腳本對遠端使用固定的安全選項：`BatchMode=yes`、`StrictHostKeyChecking=yes`、`UpdateHostKeys=no`、`ControlMaster=no`、`ControlPath=none`、`PermitLocalCommand=no`、`ForwardAgent=no`，並設定連線逾時與 `ServerAlive*`。
+- 首次連線的主機金鑰信任是一次性的人工初始化步驟（由 HH 在終端機完成），腳本不會接受未知主機金鑰。
 - 目前狀態：桌機已斷電，**無法連線**。這不代表 SSH 配置失效。在桌機開機並由 HH 確認前，所有遠端項目標記 **NOT RUN**。
-- 已知待確認：桌機 Dune home 位於 WSL 還是 Windows 側，決定遠端 lease 檔的路徑。預設值為 `~/.dune-hooks/deploy-lease.json`（Linux 側），需在雙機驗證時以 `-RemoteLeasePath` 校正。
+- 桌機 Dune home 位於 WSL 還是 Windows 側尚未確定；預設 `-RemoteLeasePath` 為 `~/.dune-hooks/deploy-lease.json`，雙機驗證時必須以實際路徑校正。
 
 ---
 
-## 2. 一次性初始化（每台主機各做一次）
+## 2. 一次性初始化（每台主機各做一次，需 HH 在終端機完成）
 
-1. 確認 `main` 為部署來源：`git -C <repo> rev-parse main` 與 `origin/main` 一致；工作樹乾淨。
-2. 確認 PowerShell 7、Python 3.11+、Git、OpenSSH 皆可於 `pwsh` 中呼叫（只讀）。
-3. 以 `tools/Install-Dune.ps1 -CheckOnly` 查看 Python、Scripts 目錄與 PATH 狀態（只讀，不改 PATH）。
-4. 若要讓 `dune` 指令可用：先取得 HH 授權，再執行
-   `tools/Install-Dune.ps1 -AddToPath`（只寫使用者 PATH，開新終端後生效）。未授權前不執行。
-5. 建立本機 Dune home（若不存在）：由既有安裝流程建立，不手動建立 `releases/`。
-6. 執行一次完整盤點：`pwsh -File tools/deploy/Invoke-CrossMachineCheck.ps1 -Deep -Json`，把輸出存為本機實測紀錄（不要把路徑與位址放進 repo）。
-7. 確認雙機 lease 檔路徑（見 §5），記錄到本機筆記。
+1. 確認 `main` 為部署來源，工作樹乾淨。
+2. 由 HH 在終端機以 `ssh -o StrictHostKeyChecking=ask` 完成一次主機金鑰確認（腳本與 Agent 不執行此步）。
+3. 確認 PowerShell 7、Python 3.11+、Git、`ssh.exe` 皆可由 `pwsh` 找到。
+4. 執行一次完整盤點：`pwsh -NoProfile -File tools/deploy/Invoke-WeeklySwitch.ps1 -Json`，保存為本機紀錄（不放入 repo）。
+5. 確認雙機 lease 檔路徑（見 §5），記錄到本機筆記。
 
 ---
 
@@ -54,149 +60,207 @@
 
 完整逐步清單見 [Checklist](CROSS-MACHINE-WEEKLY-CHECKLIST.md)。摘要：
 
-1. **GitHub main 版本確認**：`git fetch origin main`（需網路；離線則跳過並標記 NOT RUN），比對 `main` 與 `origin/main`。
+1. **main 與 origin/main**：本工具不執行 `git fetch`，只讀取既有的 `refs/remotes/origin/main`。缺少時列為漂移並說明，不推定相同。需要最新值時由 HH 先在終端機 fetch。
 2. **差異檢查（只讀，自動化入口）**：
 
    ```powershell
    pwsh -NoProfile -File tools/deploy/Invoke-WeeklySwitch.ps1 -RemoteAlias <桌機別名> -RemoteRepo <桌機 repo 路徑>
    ```
 
-   此入口先執行一次差異檢查；只有 `DRIFT`（exit 2）才自動加上 `-Deep` 重跑。`BLOCKED`（exit 3）不升級，直接停止。整個流程不寫入任何檔案。
+   入口先執行一次檢查；只有第一次為 `DRIFT`（exit 2）才自動加上 `-Deep` 重跑。`BLOCKED`（exit 3）不升級，直接停止。第一次的結果永遠保留在 `firstCheck`，不會被第二次覆蓋。最終 exit code 取兩次中最嚴重者。
 
-   - `verdict=OK`（exit 0）：可進行 §3 第 5 步。
-   - `verdict=DRIFT`（exit 2）：已附深入盤點結果，依 §4.2 處理，不直接部署。
-   - `verdict=BLOCKED`（exit 3）：本機 lease 記錄為他機持有或無法解讀，停止，回報 HH。
-3. **Dune Core 版本檢查**：比對 `refs.mainCore`（local main 上 `src/dune_hooks/core.py` 的 SHA-256）與每個 `installed[].folderSha`。`refs.worktreeCore` 與 `refs.mainCore` 不同也是漂移。
-4. **PATH 與實際執行檔一致性**：`path.duneCommands` 應恰好一個來源，且 `path.scriptsOnPath=true`。`dune` 不在 PATH 時，以 `python -m dune_hooks.cli --version`（需 `PYTHONPATH=src`）作為替代，並記錄為 PATH 漂移。
-5. **Skills 與 Adapters 同步**：Skills 來源是 repo `skills/`，以「同一 commit 且工作樹乾淨」判定同步；Adapters（`.dune-hook.json`）以各專案 `git status` 與 `dune policy inspect` 確認。
-6. **專案配置及相容性檢查**：`-Deep` 會對 `installation.json` 中每個註冊專案執行只讀的 `policy compat`。只有 `deep[].status=PASS` 才算通過（exit 0、JSON 有效、`writes=none`、`approvalGranted=false`、已登記的 Core 為 `verified`）。其他狀態一律列為漂移。
-7. **Single Writer / Lease 核對**：見 §5。
-8. **Smoke Test**：見 §7。
-9. 只有在 1–8 皆通過、且 HH 授權本次切換後，才進行安裝或更新（`tools/Install-Dune.ps1`、`dune update`）。安裝後重跑 §7。
+   - `verdict=OK`（exit 0）：可進行第 3 步。
+   - `verdict=DRIFT`（exit 2）：已附深入盤點，依 §4.2 處理，不直接部署。
+   - `verdict=BLOCKED`（exit 3）：有無效證據、他機持有 Lease、Manifest 無效、只讀邊界被改動、或 Core 相容性為 INCOMPATIBLE。停止，回報 HH。
+3. **Core 版本**：比對 `refs.mainCore` 與每個 `installed[].folderSha`。已安裝 Core 與 main 不同是**升級前的預期漂移**（不是部署前提），必須由 §7 的升級流程處理。
+4. **PATH**：`path.duneCommands` 應恰好一個來源，且 `path.scriptsOnPath=true`。不在 PATH 時記為漂移，不以改寫 PATH 代替。
+5. **Skills 與 Adapters**：Skills 以同一 commit 且工作樹乾淨判定同步；Adapters（`.dune-hook.json`）以各專案 `git status` 確認。
+6. **相容性**：`-Deep` 對每個註冊專案執行 `policy compat`，只讀。只有 `deep[].status=PASS` 才算通過（見 §3.2）。
+7. **Lease 觀察**：見 §5。
+8. **Smoke Test**：見 §8。
 
----
+### 3.1 輸出欄位（`-Json`，與實際輸出一致）
 
-### 3.1 輸出欄位契約（`-Json`，與實際輸出一致）
-
-`Invoke-WeeklySwitch.ps1 -Json` 保留檢查腳本的完整輸出，只額外加上 `escalated`、`writes`、`wrapper`。驗收時以下欄位必須存在；`tests/test_cross_machine_deploy.py` 會比對本節與實際輸出。
+`Invoke-WeeklySwitch.ps1 -Json` 的最終物件包含檢查腳本的所有欄位，另加 `escalated`、`finalBasis`、`firstCheck`、`transitions`、`wrapper`（`dune-weekly-switch/3`）。
 
 | 欄位 | 意義 |
 | --- | --- |
-| `verdict` | `OK`、`DRIFT`、`BLOCKED` |
-| `refs.head`、`refs.localMain`、`refs.originMain`、`refs.worktreeDirty` | 工作樹與 Git 各 ref，分別列出；`originMain` 未找到時為說明字串（不 fetch） |
+| `verdict`、`exitCode`、`drift` | `OK`、`DRIFT`、`BLOCKED`；drift 為兩次檢查的聯集 |
+| `refs.head`、`refs.localMain`、`refs.originMain`、`refs.worktreeDirty` | 各 ref 分別列出；`originMain` 未找到時為說明字串 |
 | `refs.worktreeCore`、`refs.mainCore` | 工作樹與 local main 的 `core.py` SHA-256 |
-| `installed[].folderSha`、`installed[].intact`、`installed[].matchesMainCore` | 已安裝 Core：目錄名、hash 驗證、是否與 main 相同 |
-| `smoke.exit`、`smoke.version` | 只對 `intact=true` 的 Core 執行 `--version` |
-| `path.duneCommands`、`path.scriptsOnPath` | PATH 解析與使用者 Scripts 目錄 |
-| `lease.decision`、`lease.local`、`lease.remote` | Lease 僅為觀察；`decision` 為 `INVALID-EVIDENCE`、`HELD-BY-OTHER`、`HELD-BY-THIS`、`UNVERIFIED`、`UNCONFIGURED`、`NO-OWNERSHIP-SOURCE` |
-| `lease.eligibleForWrite` | 恆為 `false`。沒有任何維護者寫入 `deploy-lease.json`，缺檔或 RELEASED 都不代表可寫入 |
-| `remote.state`、`remote.evidence` | `UNCONFIGURED`、`UNREACHABLE`（evidence `NOT-RUN`）、`OK`；evidence 為 `VALID` 或 `INVALID` |
-| `deep[].project`、`deep[].status` | 僅 `-Deep`。`PASS` 才是通過；其餘為 `NOT-RUN`、`EXIT-NONZERO`、`PARSE-FAILED`、`CONTRACT-VIOLATION`、`CORE-NOT-LISTED`、`CORE-MISMATCH`、`UNREGISTERED`（資訊） |
-| `escalated` | 由 DRIFT 觸發了 `-Deep` 時為 `true` |
-| `writes` | 恆為 `none` |
+| `trustSource` | 執行的程式只來自 `refs/heads/main`（`git archive` 匯出） |
+| `installed[]` | 每個已安裝 Core：`intact`（目錄名等於檔案 SHA-256）、`matchesMainCore`、`trustedToExecute`、`trustReason` |
+| `smoke[]` | 只對 `trustedToExecute=true` 的 Core 執行 `--version` |
+| `manifest.state` | `VALID`、`EMPTY`、`INVALID`、`READ-FAILED`、`ABSENT` |
+| `path` | `duneCommands`、`userScripts`、`scriptsOnPath` |
+| `lease.decision`、`lease.local`、`lease.remote`、`lease.eligibleForWrite` | 觀察結果；`eligibleForWrite` 恆為 `false` |
+| `remote.state`、`remote.evidence` | `UNCONFIGURED`、`OK`、`UNREACHABLE`、`TIMED-OUT`、`SSH-UNAVAILABLE`、`SSH-REFUSED`、`INVALID-RESPONSE`；evidence 為 `VALID`、`INVALID` 或 `NOT-RUN` |
+| `readOnlyBoundary` | 只讀邊界的範圍、量測檔案數、`changed`、`unchanged`、排除項與無法量測項（見 §3.3） |
+| `deep[]` | 僅 `-Deep`，每個註冊專案一列，附 `status` 與 `reason` |
 
-判定規則：無效證據（`INVALID-EVIDENCE`，包括遠端 HEAD 格式錯誤、Lease 空白、讀取失敗、非普通檔案、回應結構異常）一律 `BLOCKED`，絕不算成功。遠端離線（`UNREACHABLE`）為 `NOT-RUN`，不阻塞。
+### 3.2 相容性狀態（`deep[].status`）
 
-## 4. 異常處理及回滾
+| 狀態 | 條件 | 判定 |
+| --- | --- | --- |
+| `PASS` | exit 0、JSON 有效、`writes=none`、`approvalGranted=false`、同 scope 與 sha 的 Core 為 `verified`，且 `predictedApproval=current` | 通過 |
+| `REAPPROVAL-REQUIRED` | `predictedApproval` 為 `missing` 或 `stale` | 漂移；需 HH 在終端機執行 `dune approve`（見 §7.4） |
+| `INCOMPATIBLE` | `predictedApproval` 以 `incompatible` 開頭 | **BLOCKED** |
+| `UNVERIFIED` | `predictedApproval` 為 `unknown` 或 `unavailable` | 漂移 |
+| `CORE-NOT-LISTED` | 相容性輸出中沒有同 scope 與同 sha 的 Core | 漂移 |
+| `CORE-MISMATCH` | 列出但 `integrity` 不是 `verified` | 漂移 |
+| `EXIT-NONZERO`、`PARSE-FAILED`、`CONTRACT-VIOLATION` | 執行失敗、輸出不是 JSON、或 `writes`／`approvalGranted` 不符 | 漂移 |
+| `NOT-RUN` | 專案資料夾不存在，或可信來源無法匯出 | 漂移 |
+| `UNREGISTERED` | 倉庫根目錄未登記 | 僅資訊 |
+
+相容性一律在從 `refs/heads/main` 匯出的程式碼上執行，工作樹中的程式不會被執行。
+
+### 3.3 只讀邊界
+
+檢查前後各量測一次：整個 Dune home、倉庫（排除 `.git\objects`、`node_modules` 與 `.agent-bridge`）、每個註冊專案的 `.claude\settings.local.json`、`.claude\settings.json`、`.codex\hooks.json`、`.dune-hook.json`、`.git\index`、`.git\HEAD`，以及使用者 `known_hosts`。任一項改變即 **BLOCKED**，並列出路徑。
+
+- `.agent-bridge\` 是 agent-bridge 執行時的本機資料庫，未被 Git 追蹤，並列於 `.git\info\exclude`；它在工具執行期間由其他程序寫入，因此明確排除並在輸出的 `excludedRuntimeArtifacts` 中揭露。
+- 檢查程序使用 `git --no-optional-locks -c core.fsmonitor=false`，Python 使用 `-B`，不會寫入 `.git`、專案設定或 Dune home。
+- 臨時匯出位於 `%TEMP%` 之下，檢查結束時刪除。PowerShell 啟動快取位於邊界之外。
+- 無法量測的項目列於 `unmeasured`：遠端的 SSH 控制通道與狀態，以及邊界之外的系統快取。
+
+---
+
+## 4. 異常處理
 
 ### 4.1 來源主機離線
 
-- 本機仍可執行 §3 的 1–4、6–8（只讀與本機寫入）。
+- 本機仍可執行 §3 的第 1、3、4、5、7、8 步。
 - 桌機項目（`remote.*`、`lease.remote`）標記 **NOT RUN**，不得寫成通過。
-- Lease 狀態為 `UNVERIFIED`：不得視為 `FREE`。本 PR 不提供取得或釋放 Lease 的寫入指令；是否接管由 HH 另行決定。
-- 詳細步驟見 §6。
+- Lease 為 `UNVERIFIED`：不得視為可寫入。是否在此情況下部署由 HH 決定（見 §6）。
 
 ### 4.2 版本或配置漂移
 
 1. 停止部署，保留 `-Json` 輸出（失敗證據不可刪）。
-2. 執行深入盤點：`pwsh -File tools/deploy/Invoke-CrossMachineCheck.ps1 -Deep -Json`。
-3. 逐項記錄漂移來源：工作樹髒（`git status --porcelain`）、HEAD 非 main、已安裝 Core 與 main 不同、PATH 解析數不為 1。
-4. 只修正可證明的漂移：`git` 漂移先回到 main（需 HH 授權）；不手動改 `releases/` 內容。
-5. 漂移處理完成後重跑 §3 第 2 步；仍有漂移則不部署，寫入待辦。
+2. 逐項記錄漂移來源：工作樹髒（`git status --porcelain`）、HEAD 非 main、已安裝 Core 與 main 不同、PATH 解析數不為 1、相容性狀態非 PASS。
+3. 只修正可證明的漂移：Git 漂移需 HH 授權後才處理；不手動修改 `releases/` 內容。
+4. 重跑 §3 第 2 步。仍有漂移則不部署，寫入待辦。
 
 ### 4.3 回滾
 
-- 安裝前的 Dune home 備份存在於 `backups/<時間戳>/`。以既有 `dune restore` 回到上一個備份（先以 `dune restore --help` 確認參數；必須 HH 授權）。
-- 若安裝失敗且無備份：不得手動刪除 `releases/`；保留現場，停止並回報。
-- 回滾後重跑 §7 Smoke Test，並以 `-Json` 保存結果。
-- 回滾不會更動 lease；lease 另依 §5 處理。
+- 安裝前的 Dune home 備份存在於 `backups/<時間戳>/`（含 `restore.json` 日誌）。
+- `dune restore <備份目錄>` 會還原 `installation.json` 與其他被改動的檔案，**也會移除本次安裝新建立的 `releases/<新 Core sha>/`**（已於隔離演練中實際驗證，見 `rollback_rehearsal.py` 的 `upgrade.newReleaseExistsAfterRollback`）。
+- 因此，回滾前須先把新 release 複製到 `.local`（不入 repo），作為失敗現場的證據。
+- 不得手動刪除 `releases/`；若無備份可用，保留現場並停止。
+- 回滾屬於寫入，需 HH 授權。回滾後重跑 §8 並保存結果。
 
 ### 4.4 Lease 或 PATH 出錯
 
-- Lease 解讀失敗（`UNREADABLE`）：不要刪檔猜測。保留檔案，回報 HH。
+- Lease 無法解讀（`INVALID-LEASE`、`READ-FAILED`、`NOT-REGULAR`、`DIR-UNAVAILABLE`）：不要刪檔猜測。保留檔案，回報 HH。
 - PATH 解析為多個 `dune`：以 `Get-Command dune -All` 列出來源，決定保留哪一個前不得部署。
 
 ---
 
-## 5. Single Writer 與 Lease（唯讀查詢）
+## 5. Single Writer 與 Lease（唯讀觀察）
 
-- Lease 的目的：防止兩個 Agent 同時寫入**同一資源**（例如同一個 Dune home 或同一次安裝），不是限制整個專案只能有一個 Agent 工作。
-- 本 PR 只做唯讀查詢：腳本讀取本機 `DuneHome\deploy-lease.json`，以及（若有 `-RemoteAlias`）對端的同名檔案，並判定狀態。**不提供**取得、釋放或覆寫 Lease 的指令。Agent Ownership 與 Legacy Relay 由其他工作另行處理，不在本 SOP 內。
-- 狀態（由腳本判定）：
+- Lease 的目的：防止兩個 Agent 同時寫入**同一資源**（例如同一個 Dune home 或同一次安裝）。
+- **沒有任何程式維護 `deploy-lease.json`。** 本工具只讀取本機 `DuneHome\deploy-lease.json` 與（若有 `-RemoteAlias`）對端同名檔案，並回報觀察結果。`lease.eligibleForWrite` 恆為 `false`，任何結果都不構成寫入資格。
+- 本 PR 不提供取得、釋放或覆寫 Lease 的指令。Agent Ownership 與 Legacy Relay 不在本 SOP 內。
 
-| 狀態 | 意義 | 結果 |
+### 5.1 觀察狀態（`lease.local`、`lease.remote`）
+
+| 狀態 | 來源與意義 | 結果 |
 | --- | --- | --- |
-| `FREE` | 兩端皆可讀，且皆為 ABSENT 或 RELEASED | 可進行部署前置作業 |
-| `HELD-BY-THIS` | 任一端記錄由本機持有 | 可續作 |
-| `HELD-BY-OTHER` | 任一端記錄由他機持有 | **BLOCKED**（exit 3） |
-| `UNREADABLE` | 記錄存在但無法解讀 | **BLOCKED**（exit 3），不得猜測 |
-| `UNVERIFIED` | 對端離線、未設定、或回應不完整，無法證明狀態 | 不阻塞唯讀檢查；不得視為 `FREE`，部署前需 HH 決定 |
+| `ABSENT` | 檔案不存在（本機），或完整回應中為 `__ABSENT__`（對端） | 單端觀察，不構成資格 |
+| `RELEASED` | 檔案為 `{"released": true}` | 單端觀察，不構成資格 |
+| `HELD:<名稱>` | 檔案為 `{"holder": "<名稱>"}` | 依 §5.2 判定 |
+| `INVALID-LEASE` | JSON 結構錯誤、同時有 `holder` 與 `released`、或名稱不合法 | **INVALID-EVIDENCE**（BLOCKED） |
+| `NOT-REGULAR` | 路徑是目錄或符號連結 | **INVALID-EVIDENCE**（BLOCKED） |
+| `READ-FAILED` | 存在但無法讀取 | **INVALID-EVIDENCE**（BLOCKED） |
+| `DIR-UNAVAILABLE` | 對端 Lease 的目錄不存在或不可進入 | **INVALID-EVIDENCE**（BLOCKED） |
+| `UNCONFIGURED` | 未提供 `-RemoteAlias` | 只觀察 |
+| `NOT-RUN` | 對端未取得有效回應 | 只觀察（見 §5.2） |
 
-- **遠端回應不完整（缺少結束標記）時，判為 `INCOMPLETE`，不得判為 `ABSENT`。** 只有完整回應（含 `---END---`）且內容為 `__ABSENT__` 才是 `ABSENT`。
-- **來源主機離線時，不得推定其 Lease 已釋放。**
-- 若需要寫入或接管 Lease，須另案、另獲 HH 授權，不屬於本 PR。
+### 5.2 `lease.decision` 的判定順序
+
+1. 本機為無效（`INVALID-LEASE`、`NOT-REGULAR`、`READ-FAILED`、`DIR-UNAVAILABLE`）→ **INVALID-EVIDENCE**。
+2. 對端證據為 `INVALID`，或對端為無效狀態 → **INVALID-EVIDENCE**。
+3. 任一端為 `HELD:<非本機>` → **HELD-BY-OTHER**（BLOCKED）。
+4. 任一端為 `HELD:<本機名稱>` → **HELD-BY-THIS**（DRIFT：HH 必須確認後才能續作）。
+5. 對端 `TIMED-OUT`、`UNREACHABLE`、`SSH-UNAVAILABLE` → **UNVERIFIED**（DRIFT，不是成功）。
+6. 對端 `UNCONFIGURED` → **UNCONFIGURED**（只觀察）。
+7. 其餘 → **NO-OWNERSHIP-SOURCE**（資訊性，不阻塞，不代表可寫入，也不建立任何 Lease）。
+
+### 5.3 遠端回應的有效性
+
+- 回應必須恰好一行 HEAD（40 位小寫十六進位）、一個 `---LEASE---`、一個 `---END---`，且 `---END---` 之後無內容。缺少任一者即 **INVALID**。
+- HEAD 行即使為空白也會被檢查（不因空白而跳過）。
+- Lease 內容只接受 `__ABSENT__`、`__NOT-REGULAR__`、`__READ-FAILED__`、`__DIR-UNAVAILABLE__` 或合法 JSON；未知標記即 **INVALID**。
+- 對端 `cat` 失敗時回報 `__READ-FAILED__`，不會把失敗當成內容。
+- 遠端指令有總逾時（`-RemoteTimeoutSeconds`），逾時則終止整個程序樹並記為 `TIMED-OUT`。
 
 ---
 
-## 6. 來源主機離線時的獨立部署
+## 6. 來源主機離線時的部署（需 HH 決定）
 
 適用：桌機未開機、無法 SSH，但 HH 要求本週仍部署。
 
-1. 執行 `Invoke-CrossMachineCheck.ps1`（不帶 `-RemoteAlias`，或帶入但回報 UNREACHABLE）。
+1. 執行 `Invoke-WeeklySwitch.ps1`（不帶 `-RemoteAlias`，或帶入但回報 UNREACHABLE）。
 2. 確認本機 `verdict` 不是 `BLOCKED`；遠端項目保持 NOT RUN。
-3. Lease 為 `UNVERIFIED` 時，請 HH 明確決定是否在此情況下部署。本 PR 不提供接管或取得 Lease 的指令；若 HH 決定部署，需另行授權的流程處理 Lease 記錄。
-4. 本機部署與 §7 Smoke Test 完成後，在桌機上線時先執行 §3 差異檢查。
-5. 所有桌機項目保留為 **NOT RUN**，列入 §8。
+3. Lease 為 `UNVERIFIED` 時，請 HH 明確決定是否在此情況下部署。本 PR 不提供接管或取得 Lease 的流程。
+4. 本機部署與 §8 Smoke Test 完成後，桌機上線時先執行 §3 差異檢查。
+5. 所有桌機項目保留為 **NOT RUN**，列入 §9。
 
 ---
 
-## 7. Smoke Test
+## 7. 升級與安裝（寫入，逐次 HH 授權）
+
+### 7.1 寫入範圍
+
+安裝或升級會寫入下列位置（已於隔離演練中以全樹量測確認；見 `rollback_rehearsal.py` 的 `upgrade.writeSet`）：
+
+| 位置 | 內容 | 授權 |
+| --- | --- | --- |
+| `%USERPROFILE%\.dune-hooks\installation.json` | Core 登記 | 寫入 Dune home，需本次授權 |
+| `%USERPROFILE%\.dune-hooks\releases\<新 sha>\core.py` | 新 Core（新建） | 同上 |
+| `%USERPROFILE%\.dune-hooks\backups\<時間戳>\` | 備份與 `restore.json` 日誌 | 同上 |
+| **每個註冊專案的 `.claude\settings.local.json`** | **hook 定義（會改變）** | **需 Native Hook Trust Review，並由 HH 逐次點名授權** |
+| 使用者 PATH（若 `-AddToPath`） | 指令路徑 | 需 HH 另行點名授權，與安裝分開 |
+
+**注意：** 安裝器會改寫專案 hook 設定，因此不能只寫 Dune home。整批授權必須明確列出專案 hook 設定；未列明的專案不得被寫入。OB-SF、PUB-tool 等正式 hook 設定不在本 SOP 的授權範圍內，除非 HH 另行點名。
+
+### 7.2 安裝前
+
+1. 以 `Invoke-WeeklySwitch.ps1 -Json` 保存快照。
+2. 手動備份安裝器將改寫的檔案（副本存於 `.local`，不入 repo）：`installation.json`、各註冊專案的 `.claude\settings.local.json`、必要時 `CLAUDE.md`。
+3. 確認目標 Core 的 `releases/<sha>` 目錄名等於其檔案 SHA-256。
+
+### 7.3 安裝與驗證
+
+1. 安裝器以自身的交易日誌寫入，並在 `backups/<時間戳>/` 建立備份。
+2. 安裝後重跑 `Invoke-WeeklySwitch.ps1 -Json`：`installed[].intact=true`、`smoke` 正常。`readOnlyBoundary` 會列出本次寫入的路徑；這些變更應與 §7.1 的範圍完全對應，任何超出範圍的變更即停止並回報。
+3. 升級前已登記的 Core（如 `9780a0…`）與 main 不同，是升級前的預期漂移；升級後應與 main 相同。
+
+### 7.4 升級後的核准狀態
+
+- 升級會改變 Core，因此既有的 approval 可能變為 `stale`（已於演練中確認：升級後為 `stale`）。
+- `deep[].status=REAPPROVAL-REQUIRED` 時，**HH 必須在終端機自行執行** `dune approve`，Agent 不代為核准。
+- 核准前 hook 可能不會通過；這是預期的安全行為，不應以繞過代替。
+
+---
+
+## 8. Smoke Test
 
 依序執行，每步記錄 exit code 與關鍵輸出：
 
 1. `git -C <repo> status --porcelain` 為空。
-2. `pwsh -NoProfile -File tools/deploy/Invoke-CrossMachineCheck.ps1 -Json`：`smoke.exit=0`、`smoke.version` 為目前 Core 版本（0.1.0）。
-3. 已安裝 Core 只讀執行：`python -I -X utf8 <installed core.py> --version`。
-4. 本 repo 測試（只讀）：`python -X utf8 -m unittest discover -s tests -p "test_*.py"`，至少包含 `tests/test_cross_machine_deploy.py`。
-5. 遠端 smoke：桌機可達時重跑 1–4；不可達時標記 NOT RUN。
+2. `pwsh -NoProfile -File tools/deploy/Invoke-CrossMachineCheck.ps1 -Json`：`installed[].intact=true`、`smoke.exit=0`。
+3. 本 repo 測試（只讀）：`python -I -B -X utf8 -m unittest discover -s tests -p "test_*.py"`，應包含 `tests/test_cross_machine_deploy.py`。
+4. 桌機可達時重跑 1–3；不可達時標記 NOT RUN。
 
 ---
 
-## 8. 待雙機連線驗證項目
+## 9. 待雙機連線驗證項目
 
-下列項目在本機已有腳本與測試，但需要桌機上線後才能驗收（目前全部 **NOT RUN**）：
+全部目前為 **NOT RUN**：
 
-- [ ] 桌機 `-RemoteAlias` 連線成功，`remote.state=OK`，且可讀到桌機 HEAD。
-- [ ] 桌機 lease 檔的實際路徑（WSL 或 Windows 側）確定，`-RemoteLeasePath` 校正。
-- [ ] 桌機 `repo` 與本機 `main` 同 SHA；桌機 Core SHA 與本機一致。
-- [ ] 桌機 `dune` 指令 PATH 與 Scripts 目錄一致性（只讀檢查）。
-- [ ] 雙向 lease 互斥：本機取得後，桌機檢查結果為 `HELD-BY-OTHER`（BLOCKED），反之亦然。
-- [ ] 桌機離線情境下，本機 `UNVERIFIED` 行為與 §6 一致。
-- [ ] 桌機 WSL 內的 `pwsh` 與 Python 版本（若要在 WSL 執行腳本）。
-- [ ] 桌機 `-Deep` 盤點，與 `dune policy compat` 結果。
-
----
-
-## 9. 本機實測紀錄
-
-環境：筆電（本機）。分支 `codex/portable-core`，PR #24。桌機（5060 Ti）**NOT RUN**。
-
-| 項目 | 結果 | 證據 |
-| --- | --- | --- |
-| 跨機測試模組 `tests.test_cross_machine_deploy` | 42/42 OK | 含 fake ssh 負向控制、compat 狀態、欄位契約、回滾演練 |
-| 完整 regression `python -X utf8 -m unittest discover -s tests -p "test_*.py"` | 816 tests OK | 本機執行 |
-| 回滾演練 `tools/deploy/rollback_rehearsal.py` | passed，8 項檢查全數為真；正式 Dune home 前後未改變 | `.local/rehearsal-final/rehearsal.json` |
-| 唯讀檢查 `Invoke-WeeklySwitch.ps1`（本機，無對端） | DRIFT（exit 2）；lease 觀察為 `NO-OWNERSHIP-SOURCE`；remote NOT-RUN | 漂移：工作樹髒、HEAD 與 local main 不同、local main 與 origin/main 不同、已安裝 Core 與 main 不同、`dune` 不在 PATH |
-| 已安裝 Core 的 `policy compat`（`--project` 逐一註冊） | `D:\PUB-tool` 為 PASS | `deep[].status` |
-
-未解決項目：local main 落後於 origin/main；已安裝 Core 與 main 不同；`dune` 不在 PATH；桌機 NOT RUN。
+- [ ] 桌機 `-RemoteAlias` 連線成功，`remote.evidence=VALID`，且可讀到桌機 HEAD。
+- [ ] 桌機 lease 檔的實際路徑（WSL 或 Windows 側）確定，以 `-RemoteLeasePath` 校正。
+- [ ] 桌機 `repo` 與本機 `main` 同 SHA；桌機已安裝 Core 與本機一致。
+- [ ] 雙向互斥：本機取得後桌機檢查為 `HELD-BY-OTHER`（BLOCKED），反之亦然。（本 PR 不提供寫入 Lease，此項需 HH 另案規劃。）
+- [ ] 桌機離線情境下本機 `UNVERIFIED` 行為與 §6 一致。
+- [ ] 桌機 `-Deep` 盤點與 `policy compat` 結果。
