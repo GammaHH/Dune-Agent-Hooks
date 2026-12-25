@@ -1,6 +1,6 @@
 """Shared Dune core, derived from verified v1 seed; see docs/migration.md."""
 import argparse
-from collections import Counter
+from collections import Counter, deque
 import ast
 import copy
 from contextlib import contextmanager
@@ -1194,6 +1194,13 @@ def exchange(command, request, workdir, environment, timeout):
                     return
         except (OSError, ValueError):
             return
+        finally:
+            # The reader owns its pipe: close it when reading ends, even if a descendant kept it open past the grace
+            # period. release() cannot close a pipe a live reader still holds, so without this the pipe is left for GC.
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
 
     def feed():
         try:
@@ -1568,6 +1575,295 @@ def complexity_findings(current, base, thresholds, ratchet=False):
                           'threshold': limit, 'base': before})
     return sorted(found, key=lambda hit: (hit['line'], COMPLEXITY_METRICS.index(hit['metric'])))
 
+
+DUPLICATION_LIMITS = {'files': 2000, 'bytes': 1 << 20, 'windows': 500000}
+STRUCTURE = {tokenize.INDENT: '\0INDENT', tokenize.DEDENT: '\0DEDENT'}
+FSTRING_START, FSTRING_END = getattr(tokenize, 'FSTRING_START', None), getattr(tokenize, 'FSTRING_END', None)
+
+
+def source_bytes(data):
+    """The bytes a source is judged by: text is UTF-8 encoded, so text and bytes of one source are one source."""
+    if isinstance(data, str):
+        try:
+            return data.encode('utf-8')
+        except UnicodeEncodeError:
+            return None
+    return bytes(data)
+
+
+def source_lines(data):
+    """Decoded source lines with Python's universal newlines: CRLF, CR and LF all end a physical line (a literal
+    newline inside a string is one `\\n`, as the compiler reads it). Explicit `\\r` escape sequences are unchanged."""
+    # The encoding declaration sits on the first or second physical line, and BytesIO.readline ends a line at LF only: with CR-only
+    # or mixed endings the "first line" would be the whole file and a non-UTF-8 byte anywhere in it would be an invalid
+    # declaration. Detection therefore reads a copy whose endings are universal newlines (a CR byte is never part of a character
+    # in an ASCII-compatible source encoding); the original bytes are what is decoded.
+    lines_for_detection = data.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
+    encoding, _ = tokenize.detect_encoding(io.BytesIO(lines_for_detection).readline)
+    text = data.decode(encoding).replace('\r\n', '\n').replace('\r', '\n')
+    *whole, last = text.split('\n')
+    return [line + '\n' for line in whole] + ([last] if last else [])
+
+
+def source_between(lines, start, end):
+    """The exact source text from (row, column) `start` to `end`, rows counted from 1."""
+    if start[0] == end[0]:
+        return lines[start[0] - 1][start[1]:end[1]]
+    return lines[start[0] - 1][start[1]:] + ''.join(lines[start[0]:end[0] - 1]) + lines[end[0] - 1][:end[1]]
+
+
+def malformed_token(token, inside_fstring):
+    """A token no Python source can contain. 3.11 reports a stray character (`$`, `?`, a lone quote) as an error token,
+    3.12 as an ordinary OP or NAME token; both are rejected so one source gets one status on every version. This is a
+    lexical check only: it does not claim the source is valid Python."""
+    if token.type == tokenize.ERRORTOKEN:
+        return True
+    if inside_fstring:
+        return False
+    return (token.type == tokenize.OP and (token.string not in tokenize.EXACT_TOKEN_TYPES or token.string == '!')
+            or token.type == tokenize.NAME and not token.string.isidentifier())
+
+
+def identifier_character(text, first):
+    """True for one character that can begin (`first`) or continue a Python identifier (XID_Start / XID_Continue, as `str.isidentifier`
+    reads them). Lexical only: no normalization, the character is judged as written."""
+    return len(text) == 1 and (text.isidentifier() if first else ('a' + text).isidentifier())
+
+
+def rebuild_numeric_region(token, suffix, start, stream, remainder):
+    """Replace a split token's tail and contiguous numeric candidates exactly once."""
+    fragments = [suffix]
+    stop = token.end
+    while True:
+        part = remainder.popleft() if remainder else next(stream, None)
+        if part is None:
+            break
+        # Legacy boundaries may leave exponent digits in a NAME or a sign in an OP.
+        if part.start != stop or not (part.type in (tokenize.NAME, tokenize.NUMBER)
+                                      or part.type == tokenize.OP and part.string in ('+', '-', '.', '...')):
+            remainder.appendleft(part)
+            break
+        fragments.append(part.string)
+        stop = part.end
+
+    row, column = start
+    rebuilt = []
+    for part in tokenize.generate_tokens(io.StringIO(''.join(fragments)).readline):
+        if part.type not in (tokenize.NEWLINE, tokenize.ENDMARKER):
+            rebuilt.append(part._replace(start=(row, column + part.start[1]),
+                                         end=(row, column + part.end[1]), line=token.line))
+    remainder.extendleft(reversed(rebuilt))
+
+
+def lexical_tokens(tokens):
+    """`tokenize` tokens with every identifier whole, so one source has one token stream on every Python version.
+
+    The 3.11 tokenizer matches a name with `\\w+` and reports each other character, even a valid identifier character such as a
+    combining mark or the middle dot, as its own ERRORTOKEN; 3.12 returns the identifier as one NAME. Directly adjacent NAME and
+    ERRORTOKEN pieces that are identifier characters are joined into one NAME holding the exact source spelling (no NFKC), and
+    the joined text must itself be a valid identifier. Every other ERRORTOKEN is passed on unchanged and is still rejected by
+    `malformed_token`; pieces with any gap between them are never joined.
+
+    3.11 matches `Whitespace + group(..., Name)`, so when the regex fails at a character that is not `\\w` the one character it
+    reports is the first whitespace character before it: `x = \u2118y` gives an ERRORTOKEN for each space, then one for the
+    character. Such a whitespace-only ERRORTOKEN is dropped only when the token directly after it is also an ERRORTOKEN (the
+    character that failed, which is judged on its own); anywhere else it is passed on and rejected."""
+    pending, blanks = None, []
+    stream, remainder = iter(tokens), deque()
+    while True:
+        token = remainder.popleft() if remainder else next(stream, None)
+        if token is None:
+            break
+        blank = token.type == tokenize.ERRORTOKEN and token.string in (' ', '\t', '\f')
+        if blanks:
+            if token.type == tokenize.ERRORTOKEN and token.start == blanks[-1].end:
+                if blank:
+                    blanks.append(token)
+                    continue
+                blanks = []
+            else:
+                yield from blanks
+                blanks = []
+        if blank:
+            if pending is not None:
+                yield pending
+                pending = None
+            blanks.append(token)
+            continue
+        joins = pending is not None and token.start == pending.end
+        if joins and token.type in (tokenize.NUMBER, tokenize.OP):
+            length = 0
+            for character in token.string:
+                if not identifier_character(character, False):
+                    break
+                length += 1
+            if length and (pending.string + token.string[:length]).isidentifier():
+                # A legacy NUMBER can extend past the name into an exponent sign.
+                # Its suffix may also begin a literal spanning several old tokens.
+                end = (token.start[0], token.start[1] + length)
+                suffix = token.string[length:]
+                if suffix:
+                    rebuild_numeric_region(token, suffix, end, stream, remainder)
+                token = token._replace(type=tokenize.NAME, string=token.string[:length], end=end)
+        piece = token.type == tokenize.NAME or (token.type == tokenize.ERRORTOKEN and identifier_character(token.string, not joins))
+        if piece and joins:
+            pending = pending._replace(string=pending.string + token.string, end=token.end, type=tokenize.NAME)
+            continue
+        if pending is not None:
+            yield pending
+            pending = None
+        if piece:
+            pending = token if token.type == tokenize.NAME else token._replace(type=tokenize.NAME)
+        else:
+            yield token
+    if pending is not None:
+        yield pending
+    yield from blanks
+
+
+def duplication_items(data):
+    """The ordered logical lines of one Python source, as comparable items, for Type-1 (exact) duplication.
+
+    Comments, blank lines, line breaks inside brackets, spacing, the width of indentation and the kind of physical line
+    ending are dropped. Every other token is kept exactly: identifiers, literals (their source text, so quotes, prefixes
+    and escape sequences stay), keywords, operators and their order. A formatted string is one literal token holding its
+    source text on every Python version (3.12 tokenizes its parts; they are put back together). Block structure is kept
+    as INDENT/DEDENT items. Each item is `{'tokens': (...), 'start': line, 'end': line, 'structure': bool}`.
+    Status is `ok` only for a source that tokenizes cleanly; it does not claim the source is valid Python.
+    """
+    data = source_bytes(data)
+    if data is None:
+        return {'status': 'parse-error', 'message': 'not encodable as UTF-8', 'items': []}
+    if b'\0' in data:
+        return {'status': 'parse-error', 'message': 'source contains a NUL byte', 'items': []}
+    items, line, first, depth, opened = [], [], None, 0, None
+    try:
+        lines = source_lines(data)
+        for token in lexical_tokens(tokenize.generate_tokens(iter(lines).__next__)):
+            if malformed_token(token, depth > 0):
+                raise tokenize.TokenError(f'malformed token {token.string!r} on line {token.start[0]}', token.start)
+            if FSTRING_START is not None and token.type == FSTRING_START:
+                opened = token.start if depth == 0 else opened
+                depth += 1
+            elif FSTRING_END is not None and token.type == FSTRING_END:
+                depth -= 1
+                if depth == 0:
+                    first = opened[0] if first is None else first
+                    line.append(source_between(lines, opened, token.end))
+            elif depth > 0:
+                continue
+            elif token.type in STRUCTURE:
+                items.append({'tokens': (STRUCTURE[token.type],), 'start': token.start[0], 'end': token.start[0], 'structure': True})
+            elif token.type == tokenize.NEWLINE:
+                if line:
+                    items.append({'tokens': tuple(line), 'start': first, 'end': token.start[0], 'structure': False})
+                line, first = [], None
+            elif token.type not in (tokenize.COMMENT, tokenize.NL, tokenize.ENCODING, tokenize.ENDMARKER):
+                first = token.start[0] if first is None else first
+                line.append(token.string)
+        if line:
+            items.append({'tokens': tuple(line), 'start': first, 'end': first, 'structure': False})
+    except (tokenize.TokenError, SyntaxError, ValueError, UnicodeDecodeError, LookupError, StopIteration) as error:
+        return {'status': 'parse-error', 'message': str(error), 'items': []}
+    return {'status': 'ok', 'items': items}
+
+
+def duplication_parameters(window, tokens):
+    """Explicit minimum size of a duplicate, in logical lines and in tokens; there is no default."""
+    if any(type(value) is not int or value < 1 for value in (window, tokens)):
+        raise ValueError('duplication needs integer window (logical lines) and tokens limits of 1 or more')
+    return window, tokens
+
+
+def duplication_index(files, window, tokens):
+    """Every window of `window` consecutive logical lines with at least `tokens` tokens, by SHA-256 fingerprint.
+
+    `files` maps project paths to source bytes or text. The size limit applies to the actual bytes (text is UTF-8
+    encoded first), so a text and its bytes always get the same decision. The result keeps a per-file status, so an
+    unparsable or oversized file is never treated as free of duplicates, and a `limit` status when the corpus is too
+    large to index.
+    """
+    duplication_parameters(window, tokens)
+    if len(files) > DUPLICATION_LIMITS['files']:
+        return {'status': 'limit', 'message': f"more than {DUPLICATION_LIMITS['files']} files", 'files': {}, 'groups': {}}
+    statuses, groups, windows = {}, {}, 0
+    for name in sorted(files):
+        data = source_bytes(files[name])
+        if data is None:
+            statuses[name] = 'parse-error'
+            continue
+        if len(data) > DUPLICATION_LIMITS['bytes']:
+            statuses[name] = 'limit'
+            continue
+        parsed = duplication_items(data)
+        statuses[name] = parsed['status']
+        items = parsed['items']
+        lines = [index for index, item in enumerate(items) if not item['structure']]
+        for position in range(len(lines) - window + 1):
+            # `window` consecutive logical lines, with the INDENT/DEDENT markers between them but not around them
+            block = items[lines[position]:lines[position + window - 1] + 1]
+            real = [item for item in block if not item['structure']]
+            index = lines[position]
+            if sum(len(item['tokens']) for item in real) < tokens:
+                continue
+            windows += 1
+            if windows > DUPLICATION_LIMITS['windows']:
+                return {'status': 'limit', 'message': f"more than {DUPLICATION_LIMITS['windows']} windows", 'files': statuses, 'groups': {}}
+            fingerprint = hashlib.sha256(json.dumps([item['tokens'] for item in block], ensure_ascii=False,
+                                                    separators=(',', ':')).encode('utf-8')).hexdigest()
+            groups.setdefault(fingerprint, []).append((name, min(item['start'] for item in real), max(item['end'] for item in real), index))
+    return {'status': 'ok', 'files': statuses, 'groups': groups}
+
+
+def duplication_findings(current, base, window, tokens):
+    """Duplicated blocks that are new relative to the approved base, with the completeness of the evaluation.
+
+    A block (fingerprint) is new when it occurs more often in the current corpus than in the base corpus. Occurrences
+    in files unchanged since the base cannot add to the count, so the extra ones are in changed files, and every
+    occurrence in a changed file is reported as `{fingerprint, file, line, end, current, base}`, where `current` and
+    `base` are that one fingerprint's occurrence counts: which copy is the new one is not decidable from the text. A
+    block that occurs once is never a duplicate. `current` and `base` map paths to source; a path missing from `base` is
+    a new file.
+
+    The result says whether it is complete. `status` is `ok` only when every file of both sides was evaluated;
+    `incomplete` when some file was unparsable or over the size limit (its path and status are in `incomplete`, and the
+    per-side file statuses in `files` and `baseFiles`); `limit` when a corpus limit stopped the evaluation. An
+    incomplete or limited result is never a pass: an absent finding proves nothing about a file that was not evaluated. A
+    base file that could not be evaluated contributes nothing and tolerates nothing.
+    """
+    now, before = duplication_index(current, window, tokens), duplication_index(base, window, tokens)
+    unevaluated = [{'side': side, 'file': name, 'status': state}
+                   for side, index in (('current', now), ('base', before))
+                   for name, state in sorted(index['files'].items()) if state != 'ok']
+    outcome = {'files': now['files'], 'baseFiles': before['files'], 'incomplete': unevaluated}
+    if now['status'] != 'ok' or before['status'] != 'ok':
+        corpus = [{'side': side, 'file': None, 'status': 'limit', 'message': index['message']}
+                  for side, index in (('current', now), ('base', before)) if index['status'] != 'ok']
+        return {'status': 'limit', 'complete': False, 'message': '; '.join(f"{item['side']}: {item['message']}" for item in corpus),
+                'findings': [], 'regions': [], **outcome, 'incomplete': corpus + unevaluated}
+    changed = {name for name in current if name not in base or source_bytes(current[name]) != source_bytes(base[name])}
+    found = []
+    for fingerprint, places in now['groups'].items():
+        earlier = len(before['groups'].get(fingerprint, ()))
+        if len(places) < 2 or len(places) <= earlier:
+            continue
+        for name, line, end, _ in sorted(places):
+            if name in changed:
+                found.append({'fingerprint': fingerprint, 'file': name, 'line': line, 'end': end,
+                              'current': len(places), 'base': earlier})
+    found.sort(key=lambda hit: (hit['file'], hit['line'], hit['end'], hit['fingerprint']))
+    regions = []
+    for hit in found:
+        if regions and regions[-1]['file'] == hit['file'] and hit['line'] <= regions[-1]['end']:
+            region = regions[-1]
+            region['end'], region['windows'] = max(region['end'], hit['end']), region['windows'] + 1
+            region['maxCurrent'], region['minBase'] = max(region['maxCurrent'], hit['current']), min(region['minBase'], hit['base'])
+            region['members'].append(hit)
+        else:
+            regions.append({'file': hit['file'], 'line': hit['line'], 'end': hit['end'], 'windows': 1,
+                            'maxCurrent': hit['current'], 'minBase': hit['base'], 'members': [hit]})
+    return {'status': 'incomplete' if unevaluated else 'ok', 'complete': not unevaluated,
+            'findings': found, 'regions': regions, **outcome}
 
 JS_RESOLVE = ('.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.json')
 JS_SWAPS = {'.js': ('.ts', '.tsx'), '.jsx': ('.tsx',), '.mjs': ('.mts',), '.cjs': ('.cts',)}

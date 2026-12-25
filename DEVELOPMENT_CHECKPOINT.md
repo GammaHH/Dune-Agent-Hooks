@@ -1,4 +1,4 @@
-﻿# Development checkpoint
+# Development checkpoint
 
 Status: **P1-P3 isolated functionality and cross-platform CI acceptance complete for the published SHA**.
 Latest cycle: main synchronized; development-only native lab increment prepared.
@@ -1482,3 +1482,337 @@ Non-blocking debt register (carried unchanged; nothing is fixed or extended in t
 
 Status: READY_FOR_TARGETED_DELTA_REVIEW. PR #19 stays a Draft; nothing is merged, published or deployed; Stage 8B is not
 integrated; Stage 9 stays frozen.
+
+## Stage 8B Type-1 duplication evaluator (PROVISIONAL, 2026-12-19)
+
+Branch `claude/stage8b-duplication` (worktree `D:\Dune-Stage8B`), stacked on `claude/stage8a-complexity` @ `52bea21`.
+Evaluator only: `duplication_items`, `duplication_parameters`, `duplication_index`, `duplication_findings` in `core.py`;
+`docs/duplication.md`; `tests/test_duplication.py` (23 tests) with hand-derived golden fixtures
+`tests/golden/duplication.json` (5 cases); 15 controls `duplication-*` (all detected in an isolated run).
+CONDITIONAL: rule integration, adapter schema, approval contract, JavaScript and cross-language duplication.
+Full regression (`.local/regression-20261218T1924594699678Z`): **657 tests OK, 329/329 controls detected, sourceRestored=true, liveSettingsUnchanged=true**, Core SHA-256 `ce980586460cdb72a89a5975e02ba28310973ba5b0f0a6b392f443a9b7455cb2`. CI pending until the PR runs; not accepted.
+
+### Stage 8B independent review remediation (2026-12-19)
+
+Reviewed head `3a6a7c7` (REQUEST_CHANGES by dot, report `Dune-Stage-8B-Independent-Review-3a6a7c7.md`). Remediation on the
+same branch, no rebase. H-1 line endings, H-2 byte limit and result completeness (`status`/`complete`, `baseFiles`,
+`incomplete`), H-3 lexical errors (including 3.12 OP/NAME tokens for stray characters), M-1 f-string as one literal token,
+L-1 region aggregates (`maxCurrent`/`minBase`, `members`): IMPLEMENTED and VERIFIED on Python 3.12 locally.
+Before evidence: `.local/stage8b-remediation/` (probe log, new suite on the reviewed head: 63 failures + 14 errors,
+the three original survivors reproduced on the reviewed head). Python 3.11 locally: NOT RUN (not installed); verified
+by CI only. Full regression (`.local/regression-20261219T0341470382568Z`, Python 3.12.10, Windows): **688 tests OK,
+347/347 controls detected, sourceRestored=true, liveSettingsUnchanged=true**, Core SHA-256
+`971e847f2a82894517a40be67dca85c49fe63b90ac5325ec7e08fb4f7a660246`. CI and the new head SHA are recorded in PR #20.
+Awaiting Delta Review; not accepted.
+
+### Stage 8B non-blocking remediation and evidence reconciliation (2026-12-19)
+
+Authority: "Stage 8B Non-blocking Remediation / Evidence Reconciliation" addendum; scope PR #20 / claude/stage8b-duplication only.
+Starting point verified: remote head aaf3673d7285e69ebfff778896c9bc0b9ada43ff, reviewed head 3a6a7c7 is its ancestor, worktree clean,
+PR #20 draft. CI of aaf3673 (run 50440960033): ubuntu 3.11, ubuntu 3.12, windows 3.11, windows 3.12 all success. New commit on
+the same branch, no rebase, no force-push. Label: **REMEDIATION CANDIDATE - AWAITING INDEPENDENT DELTA REVIEW** (not accepted).
+
+Finding audit (status at aaf3673 -> action in this commit):
+* H-1 line endings: FIX_ALREADY_PRESENT; no change.
+* H-2 byte limit and completeness: FIX_ALREADY_PRESENT; NEEDS_FIX in evidence only: added the true-limit boundary tests (2,000 and
+  2,001 files per side; 500,000 and 500,001 qualifying windows unpatched, windows below the token minimum do not count; 1 MiB - 1,
+  1 MiB and 1 MiB + 1 bytes for ASCII text, multibyte text and bytes, on both sides). One real defect found while writing them:
+  a corpus-level limit lost which side hit it; the result now carries corpus-level `incomplete` entries
+  (`side`, `file: null`, `status: limit`) and a side-prefixed message.
+* H-3 lexical errors: FIX_ALREADY_PRESENT; no change (3.12 OP/NAME stray characters via `malformed_token`).
+* M-1 f-string as one exact-source literal token: FIX_ALREADY_PRESENT; added both-version evidence: token threshold at 3, 4 and 5
+  tokens for every spacing, a nested f-string with a different quote is one literal, and the PEP 701 same-quote nesting limitation
+  is characterized per interpreter version (>= 3.12 one literal, < 3.12 not). BLOCKED_DECISION: whether the literal-token model
+  or a normalization of f-string internals is wanted is a reversible candidate decision for the CTO/HH.
+* L-1 region aggregates (`maxCurrent`, `minBase`, `members`): FIX_ALREADY_PRESENT; no change.
+* Six dot mutants: durable (controls in tests/negative_controls.py, detected).
+* Purity: new static call-site scan of the eight evaluator functions for forbidden callees plus dynamic sentinels on eval, exec,
+  compile, open, io.open, os.system, popen, exec*, subprocess Popen/run, tempfile.mkdtemp, Path.open/read_text/read_bytes with a
+  hostile source.
+* E3 net-count behavior: characterized by tests (moved copy and remove-plus-add of equal multiplicity are not reported; the second
+  and third copies are; existing duplicates, comment edits and renamed identifiers are not findings; a malformed base tolerates
+  nothing and the result is incomplete). BLOCKED_DECISION: net count versus occurrence identity is recorded in docs/duplication.md
+  as a decision awaiting the CTO/HH; it is not changed here.
+* Resource risk: 500,000 qualifying windows is bounded by count, not by CPU or memory time; documented, not changed.
+* dot's Unicode vector 39907252c0ae094c27da29815641fa2f718eb68ddde8690a2d00206b20e80edf: **NOT REPRODUCIBLE from the supplied
+  evidence** (the input text is not in the evidence; 212 candidate constructions were tried, none hashed to it). Hand-written
+  vectors remain the oracle. Needs the original input from dot.
+* Local Python 3.11: **NOT RUN** (not installed locally); 3.11 evidence comes from CI only.
+
+Evidence (local Windows 11, Python 3.12.10): tests/test_duplication.py 68 tests OK; 42 duplication controls detected on 3.12 (33
+earlier + 9 new; 41 are expected on 3.11, where three f-string/operator controls do not exist and two lexical-error controls do).
+Full regression .local/regression-20261219T0534435949198Z: 702 permanent tests passed (688 retained + 14 new), 356/356 mutation
+controls detected on Windows with Python 3.12 (347 retained + 9 new), sourceRestored=true, liveSettingsUnchanged=true, Core
+SHA-256 7ae1cde4c37255f9d05652939e5a6f102e942a3e11c97918b87d7bb874da9e40. Counts differ per platform and interpreter; the CI of the
+pushed head is recorded in PR #20. Earlier evidence kept: .local/stage8b-remediation/ (before-reviewed-head, survivors, new suite
+on 3a6a7c7: 63 failures + 14 errors; controls-subset-py312-reconcile.log). Decisions awaiting the CTO/HH: f-string token model,
+net count versus occurrence identity. No scope leakage: no other branch, no rule/CLI/Stop/adapter/approval integration, no
+Type-2/3/4, no live settings, approval store, OB-SF or npm use.
+
+## Stage 8B final integration and closure (2026-12-20)
+
+Authority: "Dune V2 - Stage 8B Final Integration & Closure". Identity gate (Phase 0) passed before any change: PR #19 verified MERGED
+(merge commit af97662d59857e07075e2d2a2a667acc676cc1b1; the approved Stage 8A head 0a50e2efbb719db6e52026742e4873ce9c908bb5 is an
+ancestor of main); origin/main af97662d59857e07075e2d2a2a667acc676cc1b1; PR #20 head 2a0bd71841075e68c06c584cecd9755ba1648adf, tree
+a81ac8356fc7a14343d0da4768f5b6fb4fc669de, worktree clean, PR a Draft. Stage 8B stays evaluator-only: no Complexity or Duplication
+Hook Rule is enabled and no Governance or Approval Contract behavior is changed. Nothing is merged and no acceptance is claimed.
+
+Integration (Phase 1). `git merge --no-ff origin/main`: merge commit 21b4bb327d720230e28c994e52c199d74c2f8985, tree
+f835670781734e72c6d63bb7b659038881e68089, parents 2a0bd71 (the reviewed Stage 8B head) and af97662 (main). No rebase, no force-push.
+Two textual conflicts, both resolved by keeping both sides whole (nothing dropped); src/dune_hooks/core.py and
+tests/negative_controls.py merged without conflict.
+| File | Side from main | Side from PR #20 (Stage 8B) | Resolution |
+|---|---|---|---|
+| CHANGELOG.md | Track C section and Stage 8A section | Stage 8B section | Stage 8B, Track C, Stage 8A, Stage 7 (main's order kept) |
+| DEVELOPMENT_CHECKPOINT.md | Stage 8A final integration and closure sections | Stage 8B sections | main's sections first, then the Stage 8B sections |
+| src/dune_hooks/core.py, tests/negative_controls.py | Track C (tests), Stage 6/7, 8A fix | Stage 8B evaluator and controls | automatic, no conflict; 419 controls, 0 bad anchors |
+Against main the tree of the merge commit differs only by the seven Stage 8B files (CHANGELOG.md, DEVELOPMENT_CHECKPOINT.md,
+docs/duplication.md, src/dune_hooks/core.py (+187 lines), tests/golden/duplication.json, tests/negative_controls.py,
+tests/test_duplication.py). Reviewed source identity: the duplication section of core.py (from `DUPLICATION_LIMITS` to
+`JS_RESOLVE`, 11383 characters) is byte-identical to the reviewed head; tests/test_duplication.py, tests/golden/duplication.json and
+docs/duplication.md are byte-identical to the reviewed head. The accepted Stage 8A evaluator is present with its recursion fix
+(`too deeply nested to measure`), and Stage 4, 6, 7, Track C and 8A implementations, tests and controls come from main unchanged.
+
+Documentation debt closure (Phase 2, Duet D-01), commit d51e8dfcaf6e31d62032d9ca432a432d1a06e6b9: docs/complexity.md section "Known
+limits and technical debt" records 8A-R1 (the depth limit depends on the caller's stack), 8A-R2 (SyntaxWarning and `-W error` change
+parsing), 8A-R3 (Python version syntax differences), 8A-R4 (default values and decorators of nested definitions are counted for
+neither the parent nor the nested function), G8 (warning handling) and G9 (Python version syntax compatibility), and keeps G4 as the
+item that blocks enabling the Complexity rule. Each statement was measured first (R2: `-W error` turns an invalid escape sequence into
+`parse-error`; R4: `def g(x=(1 if a else 2))` and `@d(1 if a else 2)` leave both functions at cyclomatic 1, a lambda default counts for
+the parent) and is pinned by tests/test_complexity_limits_documented.py (14 tests; R3 asserts both interpreter versions, never
+skips); four controls (`complexity-nested-defaults-counted`, `complexity-warnings-silenced`, `docs-complexity-limits-g4`,
+`docs-complexity-limits-warnings`), all detected. R3 on Python 3.11 is asserted by the test but was not run locally (3.11 is not
+installed); CI covers it. No evaluator code changed, TC-01, 8A-T1 and the other non-blocking items stay in the register.
+
+Finding disposition matrix (Stage 8B, all carried unchanged from the reviewed head and re-verified by the retained tests/controls):
+| Item | Disposition on this integration | Evidence |
+|---|---|---|
+| H-1 line endings | preserved | tests LineEndings, Normalization |
+| H-2 byte limit and completeness | preserved | tests Limits, TrueLimits, Completeness |
+| H-3 lexical errors | preserved | tests LexicalErrors |
+| M-1 f-string as one literal token | preserved; DECISION still pending with the CTO/HH, contract unchanged | tests FormattedStrings |
+| L-1 region aggregates | preserved | tests OverlapsAndRegions |
+| True-limit boundary, purity, net-count, f-string threshold, corpus diagnostics | preserved | tests TrueLimits, Purity, NetCountCharacterization, FormattedStrings, Completeness |
+| E3 net count vs occurrence identity | DECISION still pending with the CTO/HH, behavior unchanged | docs/duplication.md |
+| dot's Unicode vector 39907252c0ae094c27da29815641fa2f718eb68ddde8690a2d00206b20e80edf | EVIDENCE GAP, unchanged: the original input is not in the evidence; no new guessing | previous reconciliation |
+| Duet D-01 (8A-R1..R4, G8, G9) | CLOSED as documentation, pinned by tests | Phase 2 above |
+
+Results (Windows 11, Python 3.12.10; Python 3.11 not installed locally; no full local regression, by instruction):
+- Targeted: tests test_duplication + test_complexity + test_complexity_closure + test_complexity_limits_documented + test_invariants: 142
+  tests OK. The 42 Stage 8B duplication controls: 42/42 detected in isolation (`.local/controls-8b-targeted-windows-py312.log`); the four
+  new D-01 controls detected; anchor check 423 controls, 0 bad anchors (377 on main, 42 from Stage 8B, 4 new). The control set is
+  complete: no control of main or of Stage 8B was removed or changed.
+- npm compatibility: the npm tree and the acceptance guard are byte-identical to main; the Core changes (the duplication evaluator),
+  which the revised guard (Core verified against the exact candidate revision) accepts; the `npm distribution` workflow on the exact
+  head is the gate and its run is recorded in PR #20.
+- The full-suite counts per platform and interpreter come from the exact-head CI run and are recorded in the PR comment, not predicted here.
+
+Consolidated technical debt register (nothing below is fixed or extended in this closure):
+- Stage 8B: M-1 f-string token model and E3 net-count decision (CTO/HH); dot's Unicode vector EVIDENCE GAP; the 500,000-window limit is
+  bounded by count, not by time or memory; no JavaScript or cross-language duplication; rule integration conditional.
+- Stage 8A: G1 rule/adapter/proposal schema; G2 approval contract number; G3 scope, snapshot, base and rename handling; **G4 failure
+  mapping (blocking for enabling the Complexity rule)**; G5 byte versus `str` limit; G6 JavaScript family; G7 no time budget; G8 warning
+  handling; G9 Python version syntax compatibility; 8A-R1..R4 (documented, D-01); TC-01 and 8A-T1 (cited by identifier, Duet's package not
+  available in this session).
+- Track C: INV-07, INV-09 and INV-10 have no dedicated mutation control.
+- Core bytes of this PR differ from main's, so an installed approval needs the normal re-approval after the merge.
+- Stage 9 stays frozen; PUB-tool, deployment and npm publication are outside this work.
+
+Status: READY_FOR_STAGE8B_FINAL_DELTA_REVIEW. PR #20 stays a Draft. The work stops here.
+
+## Stage 8B CI correction on the final integration head (2026-12-20)
+
+The exact-head CI of d9d6fb066f65c2a3874a871907739423315401a8 is preserved as failed evidence: `Portable regression` run 50638956080
+failed on both Python 3.11 jobs (ubuntu and windows) and passed on both 3.12 jobs; `npm distribution` run 50638956032 passed 6/6.
+Each failing job ran 856 tests with exactly one failure and nothing else (`.local/ci-evidence/portable-50638956080-ubuntu-3.11-failed.log`,
+`.local/ci-evidence/portable-50638956080-windows-3.11-failed.log`): `test_complexity_limits_documented.Warnings.
+test_the_evaluator_does_not_install_a_warning_filter_of_its_own`, a test added in this closure. It assumed the warning raised by an
+invalid escape sequence is a `SyntaxWarning`; before Python 3.12 it is a `DeprecationWarning`, so the assertion was wrong on 3.11
+(the local interpreter is 3.12 and 3.11 is not installed, which is why only CI could show it). It is a defect of the new test, not of
+the evaluator, the merge or any reviewed code. Fix in a new commit (no rebase, no force-push): the test accepts either category,
+and docs/complexity.md 8A-R2 now states the category difference and that the default filters ignore it on 3.11; the documentation
+test pins that sentence. The R2 behavior itself is unchanged and was already correct on 3.11 (warnings-as-errors still gives
+`parse-error`; that test passed on both 3.11 jobs). The final head and its CI run IDs are recorded in PR #20.
+
+## Stage 8B final targeted remediation: H-1 encoding with universal newlines, H-3 Unicode identifiers (2026-12-21)
+
+Request: independent reviewer dot, REQUEST_CHANGES (Evaluator-only) on `9efa10f8ab6707086301cbc9e8a83f0f750668fc`; CTO scope is exactly two
+confirmed evaluator correctness defects. No new Stage, no refactor of the Governance Core, no Complexity or Duplication Hook Rule enabled, no
+Approval Contract change, Stage 9 stays frozen. Accepted scope is untouched: M-1 (one exact-source literal token per f-string), E3 (corpus-wide
+net-count baseline), H-2, L-1 and D-01 closed; the historical Unicode vector `39907252...0edf` stays NOT REPRODUCIBLE FROM ORIGINAL EVIDENCE.
+
+Evidence gap, stated plainly: dot's original reproduction inputs were not available in this session (not in the repository, the checkpoint
+or the Downloads folder). The reproductions below are built from the two defect classes as reported and judged by Python's own parser; they
+are not dot's bytes and are not claimed to be. Python 3.11 is not installed locally (3.12.10 only), so H-3 cannot show on the real 3.11
+tokenizer here: the 3.11 token shape is rebuilt from the real stream in the tests (`legacy_tokens`) and applied on every interpreter, and the
+real 3.11 behavior is confirmed only by the exact-head CI jobs.
+
+### H-1 root cause and fix
+`source_lines()` called `tokenize.detect_encoding(io.BytesIO(data).readline)`. `BytesIO.readline` ends a line at LF only, so with CR-only or
+mixed endings the "first two lines" were the whole file (or a line that began long after the declaration), and any non-ASCII byte in them
+made the declaration invalid. Fix (core.py, `source_lines`): detection reads a copy whose endings are universal newlines
+(`data.replace(b'\r\n', b'\n').replace(b'\r', b'\n')`); the ORIGINAL bytes are still what is decoded, the byte limit still counts the original
+bytes, the UTF-8 BOM and a PEP 263 cookie behave as before, string contents and explicit escape sequences are untouched, and an unknown or
+contradictory cookie or bytes invalid for the declared encoding are still `parse-error`.
+Before (`9efa10f`, probe `.local/dot-final/before-fix-probe-9efa10f.log`): parser accepts, evaluator `parse-error` for Latin-1 cookie on line 1
+with CR-only, cookie on line 2 with CR-only, cp1252 cookie with CR-only. After (`.local/dot-final/after-fix-probe.log`): zero rows where the
+parser accepts and the evaluator does not; zero rows where the parser rejects and the evaluator accepts.
+
+### H-3 root cause and fix
+The 3.11 tokenizer matches a name with `\w+` and reports every other character, including valid identifier characters such as a combining
+mark (Mn/Mc) or U+00B7, as its own ERRORTOKEN, so a legal identifier arrived as NAME + ERRORTOKEN pieces and `malformed_token` rejected it.
+Fix: new `identifier_character()` and `lexical_tokens()` in core.py. Directly adjacent NAME and ERRORTOKEN pieces whose characters can begin or
+continue an identifier are joined into one NAME holding the exact source spelling (no NFKC; fingerprint contract unchanged); the joined text
+must itself pass `str.isidentifier()` in `malformed_token`, unchanged. Every other ERRORTOKEN, any gap between pieces, a mark that begins an
+identifier, and a joined text that is not an identifier remain `parse-error`. `malformed_token` itself is NOT modified, so the original
+illegal-character checks are not loosened. Lexical only and pure (no execution, import, compile, `ast` or `unicodedata` in the new code).
+Exhaustive check (`.local/dot-final/exhaustive-codepoints-after-fix.log`): every code point U+0080..U+10FFFF (surrogates excluded) in the
+middle and at the start of an identifier, on the real tokenizer and on the rebuilt 3.11 shape: 4,447,744 decisions, 551,340 accepted by the
+parser, 2 mismatches, both U+FEFF at the start of a `str` (a BOM once the `str` is treated as its UTF-8 bytes, documented, not an identifier
+rule, not changed). Defense in depth: the character filter in `lexical_tokens` is redundant with the final `isidentifier()` check for the
+verdict (a non-identifier error token would be rejected either way); it is pinned directly by a unit test on the token types so it is not
+dead, and it keeps a stray error token an error token.
+
+### New permanent tests and mutation controls
+`tests/test_duplication_final.py`: 23 tests (CookieWithUniversalNewlines 9, UnicodeIdentifiers 8, Contract 5, Documentation 1).
+Against the reviewed source (`9efa10f` src + the new file, `.local/dot-final/before-fix-new-suite-9efa10f.log`): 13 of the 23 tests fail (62 assertion
+failures, plus 6 AttributeError because lexical_tokens and identifier_character do not exist there); the other 10 pass on both sides because they pin what
+must not change (illegal sources stay parse-error, string contents, byte limit, fingerprints). After the fix: 23/23 OK. Existing `test_duplication.py` (68 tests) is byte-identical and passes; with the complexity-limits
+tests 105 targeted tests pass. Controls: 11 new, all detected on Windows 3.12 (`.local/dot-final/controls-h1-h3-windows-py312.log`):
+`duplication-cookie-read-from-raw-bytes`, `-cookie-cr-not-a-line-end`, `-cookie-crlf-not-a-line-end`, `-identifier-pieces-not-joined`,
+`-identifier-join-across-a-gap`, `-identifier-any-error-token`, `-identifier-spelling-altered`, `-joined-name-must-be-identifier`,
+`-identifier-character-always`, `docs-duplication-cookie-newlines`, `docs-duplication-identifier-join`. All 51 `duplication-*` controls
+(the original 42 plus 9) detected, none weakened (`controls-all-duplication-windows-py312.log`). Anchor check: 434 controls, 0 bad anchors.
+First run of the new controls had three NOT DETECTED (two pointed at a test that could not see the redundancy above, one needed an
+upper-case joined identifier); fixed by adding the direct `lexical_tokens` test and the identifier `A\u0301B\u00b7C`, not by weakening anything.
+
+### Finding disposition
+| Finding | Disposition |
+|---|---|
+| H-1 encoding / universal newlines | fixed, tests + controls, docs |
+| H-3 Unicode identifiers (3.11 ERRORTOKEN) | fixed, tests + controls, docs; real-3.11 confirmation by CI only |
+| M-1 f-string token model | accepted scope, unchanged |
+| E3 net-count baseline | accepted scope, unchanged |
+| H-2, L-1, D-01 | closed, unchanged |
+| Historical Unicode vector | NOT REPRODUCIBLE FROM ORIGINAL EVIDENCE, not guessed |
+| Windows 3.11 ResourceWarning flake (`test_remediation` CLI subprocess stderr) | technical debt, not in this round |
+
+Changed files: `src/dune_hooks/core.py`, `docs/duplication.md`, `tests/test_duplication_final.py` (new), `tests/negative_controls.py`,
+`DEVELOPMENT_CHECKPOINT.md`. Full regression was deliberately not run locally; the exact-head CI is the gate and is recorded in PR #20.
+Core bytes changed again, so an installed approval needs the normal re-approval after the merge (unchanged consequence of this PR).
+
+Status: READY_FOR_TARGETED_FINAL_REVIEW once the exact-head CI is 10/10. PR #20 stays a Draft. The work stops here.
+
+## Stage 8B final targeted remediation: CI correction on 26dbbc0 (2026-12-21)
+
+The exact-head CI of `26dbbc0096e1be86b3c9e7bed8633187ab6f4c8c` is preserved as failed evidence: `npm distribution` run 50659214208 passed 6/6;
+`Portable regression` run 50659214080 failed on both Python 3.11 jobs (ubuntu and windows; 879 tests, 2 failures each, nothing else) and the
+3.12 jobs passed (`.local/ci-evidence/portable-50659214080-failed.log`). The failing test was my own new
+`UnicodeIdentifiers.test_every_valid_identifier_is_accepted_and_spelled_exactly_by_both_tokenizer_shapes`, subtests `Other_ID_Start` and
+`Other_ID_Start alone` (`\u2118x`, `\u2118`) on the REAL 3.11 tokenizer: status `parse-error`.
+
+Root cause (a defect of the H-3 fix, not of the reviewed code, and the exact risk stated above that the 3.11 shape was rebuilt, not observed):
+CPython 3.11's tokenizer matches `Whitespace + group(..., Name)`. When the regex fails at a character that is not `\w`, the one character it
+reports as ERRORTOKEN is the first WHITESPACE character before it, so `x = \u2118y` gives an ERRORTOKEN `' '` (one per whitespace character),
+then an ERRORTOKEN `\u2118`, then NAME `y`. My `lexical_tokens` joined only the identifier pieces, so the whitespace error token still
+reached `malformed_token` and the legal identifier was rejected. It only affects an identifier whose FIRST character is not `\w` (Other_ID_Start
+such as U+2118, U+212E, U+309B) after whitespace; identifiers that start with a `\w` character and combining marks inside a name were
+correct. I read the 3.11 `Lib/tokenize.py` source (text only) to confirm this; I did not run a 3.11 interpreter (one was fetched to the
+scratchpad and its run was denied by the permission classifier; it was not retried, and nothing from it is evidence here).
+
+Fix (new commit, no rebase): `lexical_tokens` drops a whitespace-only ERRORTOKEN (` `, tab, form feed) only when the token directly after
+it is an adjacent ERRORTOKEN (the character that failed, judged on its own, so a stray `$` or `\u00d7` still rejects the source); a whitespace
+error token anywhere else is passed on and rejected. A "first character" is now "not adjacent to a pending piece". The test shape
+`legacy_tokens` now reproduces the whitespace tokens. Reproduced before the fix, locally on 3.12: the same 2 failures as CI
+(`.local/ci-evidence/local-legacy-shape-with-whitespace-before-fix-26dbbc0.log`); after: 27/27.
+New tests (4): whitespace before a non-`\w` identifier start (space, tab, form feed, runs; parser-checked and identical on both shapes), the
+same whitespace before a character that is NOT an identifier stays `parse-error`, two names in a row stay lexically fine, and a unit test of
+the drop rule with its negatives (non-adjacent, not followed by an error token, alone). New controls (4, all detected):
+`duplication-whitespace-error-token-kept`, `-dropped-anywhere`, `-drop-needs-adjacency`, `-kinds`. Three earlier controls were re-anchored
+to the new code (`-identifier-pieces-not-joined`, `-join-across-a-gap`, `-any-error-token`); their detection was re-run, not assumed. One
+candidate control ("treat every error token as whitespace") was removed because it is an equivalent mutant (the stray character is rejected
+either way); an unkillable mutation is not claimed as a control.
+Exhaustive re-check, now also with `x = <ch>b` and `x =<TAB><ch>` forms, on the real tokenizer and the rebuilt 3.11 shape: 8,895,488
+decisions, 1,096,420 accepted by the parser, 2 mismatches, the same two U+FEFF at the start of a `str` (documented, unchanged)
+(`.local/dot-final/exhaustive-codepoints-after-fix.log`). Totals now: `tests/test_duplication_final.py` 27 tests; 55 `duplication-*` controls
+(42 + 13 new) and 2 `docs-duplication-*` on Windows 3.12, all 57 detected (`.local/dot-final/controls-all-duplication-windows-py312.log`); anchor
+check 438 controls, 0 bad anchors. The counts in the previous section (23 tests, 11 controls) describe `26dbbc0` and are superseded here.
+Lesson recorded: a shape reproduced from reading a tokenizer is a hypothesis; only the real 3.11 CI job is the oracle, and it caught what the
+reconstruction missed. The final head and its CI run IDs are recorded in PR #20.
+
+## Desktop H3-B final boundary remediation (2026-12-22)
+
+HH accepted the Desktop migration and explicitly assigned Desktop as the sole
+Stage 8B development node; Laptop stopped writing and retains historical evidence.
+Receipt verification remains 1111 package files / 1117 mappings / 1117 restored
+files PASS. Independent migration records are D:/Dune8B-Acceptance-A73F95.
+Manual ownership handoff is not an OS-enforced cross-machine lock.
+
+Base HEAD 6b4115d2a55a49050464f9e4f06341bb499c2c7e, tree
+09504e0b3e58e086ab6e0c32c05fb0b988902067, branch claude/stage8b-duplication,
+accepted main af97662d59857e07075e2d2a2a667acc676cc1b1 were verified clean
+against GitHub. HH's Dune-Stage8B-H3B-Final-Boundary-Remediation.md is the CTO
+reconstructed scope, not dot's original Markdown. Dot's evidence ZIP with digest
+2ce2db33491ddf3a5a974948c6898fada968af3173039a1ecde51c4c4c5b7c90 was not
+received or verified. These are independent Desktop reproductions.
+
+Before evidence uses real CPython 3.11.9 and 3.12.10, including raw token types,
+spelling and positions, ast.parse oracle, items and complete findings at thresholds
+3/4. The six new tests fail with 9 assertions on original 3.11; original 3.12
+passes. The seven identifier examples and exponent-sign boundary reproduce the
+reviewed defect. Existing exploratory cp950 output failure was retained; UTF-8
+invocations use fresh files and do not change system settings.
+
+The minimal evaluator fix joins an adjacent NUMBER/OP's longest valid identifier
+prefix only when the whole resulting identifier is valid. Any unconsumed suffix
+is lexically retokenized at original source columns. Thus ℘1e+2 becomes ℘1e,+,2
+instead of swallowing a numeric exponent. Spelling, gaps, normal numbers, literals
+and illegal characters retain their treatment. No AST, source execution, file,
+network or subprocess access is added to evaluation. M-1/E3 and Approval/Governance
+contracts are unchanged. H-1/H-2/L-1/D-01 remain closed.
+
+Native 3.11 and 3.12 each passed all 102 duplication tests (95 existing plus seven
+new). After matrices have identical items and full threshold/findings results.
+Five new controls cover numeric splitting, Unicode digit OP, operator suffix,
+discarded suffix and gaps. All 443 permanent mutation anchors are valid.
+The first 3.11 control run exposed a test indexing an empty result on mutation;
+an explicit status assertion now catches that defect. Failure evidence retained.
+The 3.12 control run also established that native complete NAME tokens do not exercise the legacy repair branch; an explicit legacy-fragment unit stream now supplements the native evidence on both runtimes. Final native control totals and exact-head ten-job CI are recorded in the
+independent delta package after verification. No full local regression requested;
+formal CI executes full regression and npm acceptance.
+
+Final targeted native runs both completed with exitCode=0: 102/102 tests each,
+61/61 duplication/docs controls on Python 3.11 and 62/62 on Python 3.12,
+sourceRestored=true and liveSettingsUnchanged=true. All controls use disposable
+copies. Full baseline CI will include the five new controls and seven tests.
+The supplied global AGENTS.md and Desktop global file have identical SHA-256
+F4AE97D03A5514FBE5530D6385504E0320889763FFE0DE24197886EE2EF0C067; although
+the supplied timestamp is newer, no content replacement was necessary.
+
+Evidence is under .local/h3b-desktop/. Native acceptance/adoption remain on their
+separate historical baseline and are not certified by this evaluator work.
+H1-B non-UTF-8 comment probing and Windows ResourceWarning remain nonblocking debt.
+Historical Unicode vector 39907252...0edf remains NOT REPRODUCIBLE FROM ORIGINAL
+EVIDENCE. H3-B awaits independent closure review. Stage 9 stays frozen.
+
+## Stage 8B numeric token reconstruction — PR #20
+
+Reviewed base 74ae000f6224aa2d04b78f2198c981e544ddcf10. Independent review
+closed the seven H3-B identifiers. The remaining evaluator defect was the
+artificial end of input after a split NUMBER. Rebuild the contiguous source
+from the identifier boundary, stopping at gaps and nonnumeric barriers.
+No hook, approval, CI matrix or Stage 9 changes.
+
+Native Windows 3.11.9 improved from 48/208 to 208/208 on dot's generated
+expressions. 3.12.10 stayed at 208/208. Both passed all 254 reviewer rows
+and matched the prior seven identifiers and one operator example. All 208
+spaced pairs agree after repair, including two findings at three tokens and
+none at four. Duplication tests passed 105/105 on each interpreter. Isolated
+controls detected 64/64 and 65/65 respectively, including suffix truncation,
+gap crossing and replay. Local evidence lives in .local/numeric-20261222T190457/.
+
+Previous runs 51008580010 (4/4) and 51008580016 (4/6, both macOS cancelled)
+are historical only. Exact candidate CI is pending at commit time. Consult
+the independent review receipt in that evidence directory for final SHA, tree,
+runs and gate. Require all ten jobs and verified execution of new tests.
+Keep Stage 9 frozen and leave merge to the user.

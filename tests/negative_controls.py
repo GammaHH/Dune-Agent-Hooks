@@ -249,7 +249,9 @@ LIFE = 'test_lifecycle.'
 AZ = 'test_analyzers.'
 RM = 'test_remediation.'
 DOCUMENTS = {'docs-boundary-resolver-limits': 'docs/boundaries.md', 'docs-npm-core-identity': 'docs/npm.md',
-             'docs-complexity-measure-limit': 'docs/complexity.md',
+             'docs-complexity-measure-limit': 'docs/complexity.md', 'docs-complexity-limits-g4': 'docs/complexity.md',
+             'docs-complexity-limits-warnings': 'docs/complexity.md',
+             'docs-duplication-cookie-newlines': 'docs/duplication.md', 'docs-duplication-identifier-join': 'docs/duplication.md',
              'docs-analyzer-entries': 'docs/analyzers.md', 'docs-lifecycle-analyzers': 'docs/lifecycle.md',
              'docs-analyzer-contract-three': 'docs/analyzers.md', 'docs-node-trust-assumption': 'docs/analyzers.md',
              'docs-approval-compatibility-evidence': 'docs/analyzers.md', 'docs-approval-snapshot': 'docs/contracts.md',
@@ -548,6 +550,110 @@ MUTATIONS += [
      AZ + 'Documentation.test_every_document_that_describes_analyzers_agrees_on_the_entries_and_the_proof'),
 ]
 
+DP = 'test_duplication.'
+MUTATIONS += [
+    ('duplication-comments-dropped', 'elif token.type not in (tokenize.COMMENT, tokenize.NL, tokenize.ENCODING, tokenize.ENDMARKER):',
+     'elif token.type not in (tokenize.NL, tokenize.ENCODING, tokenize.ENDMARKER):', DP + 'Golden.test_every_golden_case_matches_its_hand_derived_items'),
+    ('duplication-structure-kept', 'if token.type in STRUCTURE:', 'if False:', DP + 'Golden.test_every_golden_case_matches_its_hand_derived_items'),
+    ('duplication-literals-kept', 'line.append(token.string)', "line.append('' if token.type in (tokenize.NUMBER, tokenize.STRING) else token.string)",
+     DP + 'Normalization.test_identifiers_literals_operators_and_statement_order_are_kept'),
+    ('duplication-identifiers-kept', 'line.append(token.string)', "line.append('' if token.type == tokenize.NAME else token.string)",
+     DP + 'Normalization.test_identifiers_literals_operators_and_statement_order_are_kept'),
+    ('duplication-min-tokens', "if sum(len(item['tokens']) for item in real) < tokens:", 'if False:',
+     DP + 'Windows.test_window_counts_logical_lines_and_the_minimum_is_inclusive'),
+    ('duplication-window-count', 'for position in range(len(lines) - window + 1):', 'for position in range(len(lines) - window):',
+     DP + 'Windows.test_window_counts_logical_lines_and_the_minimum_is_inclusive'),
+    ('duplication-baseline-count', "if len(places) < 2 or len(places) <= earlier:", 'if len(places) < 2:',
+     DP + 'NewDuplication.test_a_duplicate_that_already_existed_is_baseline_and_moves_do_not_change_counts'),
+    ('duplication-single-occurrence', "if len(places) < 2 or len(places) <= earlier:", 'if len(places) <= earlier:',
+     DP + 'NewDuplication.test_a_block_that_occurs_once_is_never_a_duplicate'),
+    ('duplication-changed-files-only', 'if name in changed:', 'if True:',
+     DP + 'NewDuplication.test_unchanged_files_never_carry_findings'),
+    ('duplication-limit-files', "if len(files) > DUPLICATION_LIMITS['files']:", 'if False:', DP + 'Limits.test_too_many_files_or_windows_is_a_limit_never_a_pass'),
+    ('duplication-limit-windows', "if windows > DUPLICATION_LIMITS['windows']:", 'if False:', DP + 'Limits.test_too_many_files_or_windows_is_a_limit_never_a_pass'),
+    ('duplication-limit-bytes', "if len(data) > DUPLICATION_LIMITS['bytes']:", 'if False:',
+     DP + 'Limits.test_an_oversized_file_is_a_limit_for_that_file_only'),
+    ('duplication-limit-base', "if now['status'] != 'ok' or before['status'] != 'ok':", "if now['status'] != 'ok':",
+     DP + 'Limits.test_a_limit_in_the_base_is_reported_even_when_the_current_corpus_is_small'),
+    ('duplication-explicit-parameters', 'if any(type(value) is not int or value < 1 for value in (window, tokens)):', 'if False:',
+     DP + 'Windows.test_parameters_are_explicit_integers_of_one_or_more'),
+    ('duplication-region-merge', "if regions and regions[-1]['file'] == hit['file'] and hit['line'] <= regions[-1]['end']:", 'if False:',
+     DP + 'NewDuplication.test_overlapping_windows_merge_into_one_region'),
+]
+# Stage 8B independent review remediation. The first six were designed by the reviewer; the first three survived the
+# original suite on the reviewed head. Controls that only change behavior on one Python version are registered for that
+# version only: the tokenizers of 3.11 and 3.12 differ, which is what the cross-version tests exist for.
+MUTATIONS += [
+    ('duplication-canonical-json-whitespace', "separators=(',', ':'))", "separators=(', ', ': '))",
+     DP + 'HandWrittenFingerprints.test_canonical_json_has_no_spaces'),
+    ('duplication-canonical-json-escaping', "for item in block], ensure_ascii=False,", "for item in block], ensure_ascii=True,",
+     DP + 'HandWrittenFingerprints.test_non_ascii_text_is_kept_and_not_escaped'),
+    ('duplication-adjacency-not-overlap', "hit['line'] <= regions[-1]['end']:", "hit['line'] <= regions[-1]['end'] + 1:",
+     DP + 'OverlapsAndRegions.test_adjacent_ranges_are_separate_regions'),
+    ('duplication-overlap-end-exclusive', "hit['line'] <= regions[-1]['end']:", "hit['line'] < regions[-1]['end']:",
+     DP + 'OverlapsAndRegions.test_ranges_that_share_a_line_are_one_region'),
+    ('duplication-window-misses-first', 'for position in range(len(lines) - window + 1):', 'for position in range(1, len(lines) - window + 1):',
+     DP + 'OverlapsAndRegions.test_the_first_window_of_a_file_is_always_indexed'),
+    ('duplication-structure-counted-as-source-token', "if sum(len(item['tokens']) for item in real) < tokens:",
+     "if sum(len(item['tokens']) for item in block) < tokens:", DP + 'OverlapsAndRegions.test_structure_markers_are_never_counted_as_source_tokens'),
+    ('duplication-crlf-not-normalized', ".replace('\\r\\n', '\\n').replace('\\r', '\\n')", ".replace('\\r', '\\n')",
+     DP + 'LineEndings.test_every_golden_case_is_identical_under_lf_crlf_and_cr'),
+    ('duplication-cr-not-normalized', ".replace('\\r\\n', '\\n').replace('\\r', '\\n')", ".replace('\\r\\n', '\\n')",
+     DP + 'LineEndings.test_fingerprints_and_physical_ranges_agree_for_every_window_size'),
+    ('duplication-limit-counts-characters', "if len(data) > DUPLICATION_LIMITS['bytes']:", "if len(files[name]) > DUPLICATION_LIMITS['bytes']:",
+     DP + 'Completeness.test_the_limit_applies_to_the_actual_bytes_of_text_and_bytes_alike'),
+    ('duplication-base-statuses-lost', "'baseFiles': before['files']", "'baseFiles': {}",
+     DP + 'Completeness.test_both_sides_keep_their_own_statuses'),
+    ('duplication-incomplete-reported-ok', "'status': 'incomplete' if unevaluated else 'ok'", "'status': 'ok'",
+     DP + 'Completeness.test_ok_means_complete_and_nothing_else_does'),
+    ('duplication-complete-flag', "'complete': not unevaluated,", "'complete': True,",
+     DP + 'Completeness.test_both_sides_keep_their_own_statuses'),
+    ('duplication-unencodable-text', "        except UnicodeEncodeError:\n            return None", "        except UnicodeEncodeError:\n            return b'x = 1\\n'",
+     DP + 'Completeness.test_text_that_is_not_encodable_is_a_parse_error_not_a_crash'),
+    ('duplication-region-members', "region['members'].append(hit)", 'pass',
+     DP + 'OverlapsAndRegions.test_a_region_names_its_aggregate_values_and_keeps_every_window_count'),
+    ('duplication-region-aggregate-max', "region['maxCurrent'], region['minBase'] = max(region['maxCurrent'], hit['current']), min(region['minBase'], hit['base'])",
+     "region['maxCurrent'], region['minBase'] = hit['current'], hit['base']",
+     DP + 'OverlapsAndRegions.test_a_region_names_its_aggregate_values_and_keeps_every_window_count'),
+]
+if sys.version_info < (3, 12):
+    MUTATIONS += [
+        ('duplication-nul-byte', "if b'\\0' in data:\n        return {'status': 'parse-error'", "if False:\n        return {'status': 'parse-error'",
+         DP + 'LexicalErrors.test_every_malformed_source_is_a_parse_error_with_no_items'),
+        ('duplication-error-token', "    if token.type == tokenize.ERRORTOKEN:\n        return True\n", '',
+         DP + 'LexicalErrors.test_every_malformed_source_is_a_parse_error_with_no_items'),
+    ]
+else:
+    MUTATIONS += [
+        ('duplication-operator-and-name-check', "    return (token.type == tokenize.OP and (token.string not in tokenize.EXACT_TOKEN_TYPES or token.string == '!')\n"
+         "            or token.type == tokenize.NAME and not token.string.isidentifier())", '    return False',
+         DP + 'LexicalErrors.test_every_malformed_source_is_a_parse_error_with_no_items'),
+        ('duplication-fstring-reassembly', 'line.append(source_between(lines, opened, token.end))', 'pass',
+         DP + 'FormattedStrings.test_the_fingerprint_of_a_formatted_assignment_is_a_hand_written_vector'),
+        ('duplication-fstring-start', 'opened = token.start if depth == 0 else opened', 'opened = token.start',
+         DP + 'Golden.test_every_golden_case_matches_its_hand_derived_items'),
+    ]
+# Stage 8B non-blocking reconciliation: the real limits at their boundaries, purity, and the net-count candidate contract.
+MUTATIONS += [
+    ('duplication-files-limit-inclusive', "if len(files) > DUPLICATION_LIMITS['files']:", "if len(files) >= DUPLICATION_LIMITS['files']:",
+     DP + 'TrueLimits.test_two_thousand_files_are_indexed_and_two_thousand_and_one_are_a_limit'),
+    ('duplication-windows-limit-inclusive', "if windows > DUPLICATION_LIMITS['windows']:", "if windows >= DUPLICATION_LIMITS['windows']:",
+     DP + 'TrueLimits.test_five_hundred_thousand_qualifying_windows_are_indexed_and_one_more_is_a_limit'),
+    ('duplication-bytes-limit-inclusive', "if len(data) > DUPLICATION_LIMITS['bytes']:", "if len(data) >= DUPLICATION_LIMITS['bytes']:",
+     DP + 'TrueLimits.test_the_byte_boundary_holds_for_ascii_and_multibyte_text_and_bytes_on_both_sides'),
+    ('duplication-corpus-limit-side-lost', "**outcome, 'incomplete': corpus + unevaluated}", '**outcome}',
+     DP + 'TrueLimits.test_two_thousand_files_are_indexed_and_two_thousand_and_one_are_a_limit'),
+    ('duplication-purity-eval', "    duplication_parameters(window, tokens)\n    if len(files) >", "    duplication_parameters(window, tokens)\n    eval('0')\n    if len(files) >",
+     DP + 'Purity.test_no_function_of_the_evaluator_calls_anything_that_executes_or_does_io'),
+    ('duplication-purity-open', "        parsed = duplication_items(data)\n", "        open(name)\n        parsed = duplication_items(data)\n",
+     DP + 'Purity.test_no_function_of_the_evaluator_calls_anything_that_executes_or_does_io'),
+    ('duplication-net-count-reports-moves', "if len(places) < 2 or len(places) <= earlier:", 'if len(places) < 2:',
+     DP + 'NetCountCharacterization.test_a_moved_copy_and_a_removal_plus_a_new_copy_of_equal_multiplicity_look_the_same'),
+    ('duplication-third-copy-ignored', "if len(places) < 2 or len(places) <= earlier:", 'if len(places) < 3 or len(places) <= earlier:',
+     DP + 'NetCountCharacterization.test_a_second_copy_in_the_same_file_or_another_file_and_a_third_copy_are_findings'),
+    ('duplication-token-threshold-structure', "if sum(len(item['tokens']) for item in real) < tokens:", "if sum(len(item['tokens']) for item in real) < tokens - 1:",
+     DP + 'FormattedStrings.test_the_token_minimum_treats_every_spacing_of_an_assignment_alike'),
+]
 CX = 'test_complexity.'
 MUTATIONS += [
     ('complexity-bool-operands', 'return len(node.values) - 1', 'return 1', CX + 'Metrics.test_cyclomatic_counts_each_decision_and_nothing_else'),
@@ -623,6 +729,63 @@ MUTATIONS += [
      IV + 'Snapshots.test_inv05_inventory_ignores_every_base_for_both_rules'),
     ('inv-pin-conflict-shared', 'if comment_pins[name] != boundary_pins[name]:', 'if False:',
      IV + 'Authority.test_inv02_two_pins_for_one_analyzer_are_refused_before_any_analyzer_starts'),
+]
+CL = 'test_complexity_limits_documented.'
+MUTATIONS += [
+    ('complexity-nested-defaults-counted',
+     "if isinstance(node, DEFINITIONS):\n            continue\n        cyclomatic +=",
+     "if isinstance(node, DEFINITIONS):\n            cyclomatic += 0 if isinstance(node, ast.ClassDef) else sum(\n"
+     "                decision_points(part) for tree in [*node.decorator_list, *node.args.defaults] for part in ast.walk(tree))\n"
+     "            continue\n        cyclomatic +=",
+     CL + 'NestedDefinitions.test_default_values_of_a_nested_function_are_counted_for_neither_function'),
+    ('complexity-warnings-silenced', "        tree = ast.parse(data)\n",
+     "        import warnings\n        with warnings.catch_warnings():\n            warnings.simplefilter('ignore')\n            tree = ast.parse(data)\n",
+     CL + 'Warnings.test_warnings_as_errors_turn_the_same_source_into_a_parse_error'),
+    ('docs-complexity-limits-g4', 'blocking for enabling the rule', 'to be decided later',
+     CL + 'Documentation.test_the_blocking_item_is_not_downgraded'),
+    ('docs-complexity-limits-warnings', 'treats warnings as errors', 'is configured',
+     CL + 'Documentation.test_the_documentation_states_each_measured_behavior'),
+]
+# Stage 8B final targeted remediation (dot): the encoding cookie under universal newlines (H-1) and Unicode identifiers (H-3).
+DF = 'test_duplication_final.'
+MUTATIONS += [
+    ('duplication-cookie-read-from-raw-bytes', 'io.BytesIO(lines_for_detection).readline', 'io.BytesIO(data).readline',
+     DF + 'CookieWithUniversalNewlines.test_every_line_ending_gives_the_same_items_and_the_parser_agrees'),
+    ('duplication-cookie-cr-not-a-line-end', "lines_for_detection = data.replace(b'\\r\\n', b'\\n').replace(b'\\r', b'\\n')",
+     "lines_for_detection = data.replace(b'\\r\\n', b'\\n')",
+     DF + 'CookieWithUniversalNewlines.test_the_cookie_may_be_on_the_second_line_after_a_shebang_or_comment'),
+    ('duplication-cookie-crlf-not-a-line-end', "lines_for_detection = data.replace(b'\\r\\n', b'\\n').replace(b'\\r', b'\\n')",
+     "lines_for_detection = data.replace(b'\\r', b'\\n')",
+     DF + 'CookieWithUniversalNewlines.test_the_cookie_may_be_on_the_second_line_after_a_shebang_or_comment'),
+    ('duplication-identifier-pieces-not-joined', 'if piece and joins:', 'if False:',
+     DF + 'UnicodeIdentifiers.test_every_valid_identifier_is_accepted_and_spelled_exactly_by_both_tokenizer_shapes'),
+    ('duplication-identifier-join-across-a-gap', 'joins = pending is not None and token.start == pending.end',
+     'joins = pending is not None and token.start[0] == pending.end[0]',
+     DF + 'Contract.test_pieces_with_a_gap_between_them_are_never_joined'),
+    ('duplication-identifier-any-error-token', 'token.type == tokenize.ERRORTOKEN and identifier_character(token.string, not joins))',
+     'token.type == tokenize.ERRORTOKEN)',
+     DF + 'Contract.test_lexical_tokens_passes_every_non_identifier_error_token_through_unchanged'),
+    ('duplication-identifier-spelling-altered', 'string=pending.string + token.string,', 'string=(pending.string + token.string).lower(),',
+     DF + 'UnicodeIdentifiers.test_every_valid_identifier_is_accepted_and_spelled_exactly_by_both_tokenizer_shapes'),
+    ('duplication-joined-name-must-be-identifier', 'and not token.string.isidentifier())', 'and False)',
+     DF + 'UnicodeIdentifiers.test_every_invalid_identifier_is_still_a_parse_error_on_both_shapes'),
+    ('duplication-identifier-character-always', 'return len(text) == 1 and (text.isidentifier() if first else (\'a\' + text).isidentifier())',
+     'return len(text) == 1',
+     DF + 'Contract.test_lexical_tokens_passes_every_non_identifier_error_token_through_unchanged'),
+    ('duplication-whitespace-error-token-kept', '                blanks = []\n            else:\n                yield from blanks\n',
+     '                yield from blanks\n                blanks = []\n            else:\n                yield from blanks\n',
+     DF + 'UnicodeIdentifiers.test_whitespace_before_an_identifier_that_starts_with_a_non_word_character'),
+    ('duplication-whitespace-error-token-dropped-anywhere', '            else:\n                yield from blanks\n                blanks = []\n', '            else:\n                blanks = []\n',
+     DF + 'Contract.test_a_whitespace_error_token_is_dropped_only_before_an_adjacent_error_token'),
+    ('duplication-whitespace-drop-needs-adjacency', 'if token.type == tokenize.ERRORTOKEN and token.start == blanks[-1].end:',
+     'if token.type == tokenize.ERRORTOKEN:',
+     DF + 'Contract.test_a_whitespace_error_token_is_dropped_only_before_an_adjacent_error_token'),
+    ('duplication-whitespace-kinds', "token.string in (' ', '\\t', '\\f')", "token.string in (' ',)",
+     DF + 'UnicodeIdentifiers.test_whitespace_before_an_identifier_that_starts_with_a_non_word_character'),
+    ('docs-duplication-cookie-newlines', 'The size limit still counts the original bytes', 'The size limit counts something else',
+     DF + 'Documentation.test_the_encoding_and_identifier_contracts_are_documented'),
+    ('docs-duplication-identifier-join', 'must itself be a valid identifier', 'is accepted as it is',
+     DF + 'Documentation.test_the_encoding_and_identifier_contracts_are_documented'),
 ]
 RS = 'test_stage7_remediation.'
 MUTATIONS += [
@@ -912,6 +1075,27 @@ if os.name == 'nt':
                       "    return [find_program(root, command[0]) or (str(root / command[0]) if pathlike else command[0]), *command[1:]]",
                       "    return command",
                       'test_dune_cli.Entrypoints.test_evidence_command_resolves_like_a_shell_would'))
+
+
+MUTATIONS += [
+    ('duplication-numeric-suffix-only', 'if part.start != stop or not (part.type',
+     'if True or not (part.type', 'test_duplication_h3b.DigitBoundary.test_legacy_numeric_region'),
+    ('duplication-numeric-gap', 'if part.start != stop or not (part.type',
+     'if not (part.type', 'test_duplication_h3b.DigitBoundary.test_legacy_numeric_region'),
+    ('duplication-numeric-replay', 'fragments.append(part.string)',
+     'fragments.extend([part.string] * 2)', 'test_duplication_h3b.DigitBoundary.test_legacy_numeric_region'),
+    ('duplication-h3b-number', 'token.type in (tokenize.NUMBER, tokenize.OP)',
+     'token.type in (tokenize.OP,)', 'test_duplication_h3b.DigitBoundary.test_legacy_fragments_on_every_runtime'),
+    ('duplication-h3b-unicode-digit', 'token.type in (tokenize.NUMBER, tokenize.OP)',
+     'token.type in (tokenize.NUMBER,)', 'test_duplication_h3b.DigitBoundary.test_legacy_fragments_on_every_runtime'),
+    ('duplication-h3b-swallow-operator', 'if not identifier_character(character, False):',
+     'if False:', 'test_duplication_h3b.DigitBoundary.test_legacy_fragments_on_every_runtime'),
+    ('duplication-h3b-discard-suffix', 'suffix = token.string[length:]', "suffix = ''",
+     'test_duplication_h3b.DigitBoundary.test_legacy_fragments_on_every_runtime'),
+    ('duplication-h3b-join-gap', 'if joins and token.type in (tokenize.NUMBER, tokenize.OP):',
+     'if pending is not None and token.type in (tokenize.NUMBER, tokenize.OP):',
+     'test_duplication_h3b.DigitBoundary.test_numbers_and_whitespace'),
+]
 
 
 def main():
