@@ -26,7 +26,7 @@ import tokenize
 import tomllib
 from typing import NamedTuple, Optional
 
-VERSION = '0.2.0'
+VERSION = '0.2.1'
 EVENTS = ('Stop', 'SubagentStop')
 AGENTS = ('codex', 'claude')
 BEGIN, END = '<!-- dune-hooks:begin -->', '<!-- dune-hooks:end -->'
@@ -273,9 +273,18 @@ def transaction(home, changes, expected=None):
     return {'changed': True, 'backup': str(directory)}
 
 
-def project_root(cwd):
-    result = subprocess.run(['git', '-C', str(cwd), 'rev-parse', '--show-toplevel'],
-                            capture_output=True, text=True, encoding='utf-8', timeout=5)
+def read_git(root, *args, timeout=15, **options):
+    """Local plumbing only. Do not ask the repository to refresh, sign, prompt or fetch."""
+    env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': '', 'GIT_TERMINAL_PROMPT': '0'}
+    command = ['git', '--no-pager', '--no-optional-locks', '--no-replace-objects',
+               '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-C', str(root), *args]
+    return subprocess.run(command, capture_output=True, env=env, timeout=timeout, **options)
+
+
+def project_root(cwd, *, required=False):
+    result = read_git(cwd, 'rev-parse', '--show-toplevel', text=True, encoding='utf-8', timeout=5)
+    if required:
+        result.check_returncode()
     return Path(result.stdout.strip()).resolve() if result.returncode == 0 else None
 
 
@@ -456,9 +465,7 @@ def validate_rules(rules):
 
 
 def git_output(root, *args):
-    result = subprocess.run(['git', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', str(root), *args],
-                            capture_output=True, timeout=15, check=True)
-    return result.stdout
+    return read_git(root, *args, check=True).stdout
 
 
 def git_names(root, *args):
@@ -2990,8 +2997,7 @@ def local_root(project, action):
         raise ValueError('Local scope requires the exact Git/worktree root: ' + str(root))
     if action != 'remove':
         # Tracked files report as not ignored; machine-absolute paths must stay uncommitted.
-        ignored = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', str(root), 'check-ignore', '-q',
-                                  '.claude/settings.local.json'], capture_output=True, timeout=5)
+        ignored = read_git(root, 'check-ignore', '-q', '.claude/settings.local.json', timeout=5)
         if ignored.returncode:
             raise ValueError('.claude/settings.local.json must be untracked and Git-ignored: ' + str(root))
     return root

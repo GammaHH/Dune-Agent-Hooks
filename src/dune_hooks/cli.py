@@ -199,8 +199,10 @@ def gitignore_update(root):
     path = root / '.gitignore'
     before = path.read_bytes() if path.is_file() else b''
     probe = f'{RECORDS}/probe.json'
-    ignored = subprocess.run(['git', '-C', str(root), 'check-ignore', '-q', '--', probe]).returncode == 0
-    if ignored:
+    ignored = core.read_git(root, 'check-ignore', '-q', '--', probe)
+    if ignored.returncode not in (0, 1):
+        raise ValueError('Evidence ignore status unknown: ' + ignored.stderr.decode('utf-8', 'replace').strip())
+    if ignored.returncode == 0:
         return None
     newline = '\r\n' if b'\r\n' in before else '\n'
     text = before.decode('utf-8')
@@ -208,33 +210,54 @@ def gitignore_update(root):
     return (text + lead + RECORDS + '/' + newline).encode('utf-8')
 
 
+class TrackingError(ValueError):
+    """Only the Git facts are unavailable; independent diagnostics remain valid."""
+
+
+def tracking_unknown(reason):
+    return {'adapter': '.dune-hook.json', 'tracked': None, 'ignored': None, 'ignoreRule': None,
+            'committedAtHead': None, 'policyHistoryAvailable': None, 'policyRollbackAvailable': None,
+            'message': 'Adapter tracking unknown: ' + reason.removeprefix('Adapter tracking unknown: ')}
+
+
 def adapter_tracking(root):
     """Whether Git carries the adapter, and the ignore rule that decides it. Read-only; ignore files are never edited."""
     name = '.dune-hook.json'
 
     def git(*args, **options):
-        return subprocess.run(['git', '-C', str(root), *args], capture_output=True, timeout=30, **options)
+        return core.read_git(root, *args, timeout=30, **options)
+
+    def problem(operation, result):
+        detail = result.stderr.decode('utf-8', 'replace').strip()
+        return TrackingError(f'Adapter tracking unknown: git {operation} '
+                             f'failed ({result.returncode}): {detail}')
+
     index = git('ls-files', '--error-unmatch', '--', name)
     if index.returncode not in (0, 1):
-        raise ValueError('Adapter tracking unknown: git ls-files failed')
+        raise problem('ls-files', index)
     tracked = index.returncode == 0
     matched = git('check-ignore', '--no-index', '-v', '-z', '--stdin', input=name.encode() + b'\0')
     if matched.returncode not in (0, 1):
-        raise ValueError('git check-ignore failed: ' + matched.stderr.decode('utf-8', 'replace').strip())
+        raise problem('check-ignore', matched)
     rule = None
     if matched.returncode == 0:
-        source, line, pattern = (part.decode('utf-8', 'replace') for part in matched.stdout.split(b'\0')[:3])
+        fields = matched.stdout.split(b'\0')
+        if len(fields) != 5 or not fields[1].isdigit() or fields[3:] != [name.encode(), b'']:
+            raise TrackingError('Adapter tracking unknown: malformed git check-ignore response')
+        source, line, pattern = (part.decode('utf-8', 'replace') for part in fields[:3])
         if not pattern.startswith('!'):
             rule = {'source': source, 'line': int(line), 'pattern': pattern}
     head = git('rev-parse', '--verify', '--quiet', 'HEAD')
     if head.returncode not in (0, 1):
-        raise ValueError('Adapter history unknown: cannot resolve HEAD')
+        raise problem('rev-parse', head)
     committed = history = False
     if head.returncode == 0:
         tree = git('ls-tree', '--name-only', 'HEAD', '--', name)
-        log = git('log', '-1', '--format=%H', 'HEAD', '--', name)
-        if tree.returncode or log.returncode:
-            raise ValueError('Adapter history unknown: cannot read tree or log')
+        if tree.returncode:
+            raise problem('ls-tree', tree)
+        log = git('log', '--no-ext-diff', '--no-textconv', '-1', '--format=%H', 'HEAD', '--', name)
+        if log.returncode:
+            raise problem('log', log)
         committed = bool(tree.stdout.strip())
         history = bool(log.stdout.strip())
     where = f"{rule['source']}:{rule['line']} `{rule['pattern']}`" if rule else ''
@@ -784,7 +807,11 @@ def deployment(home, root):
     active = sorted(set(state.get('agents', {})) | ({'claude'} if str(root) in state.get('claudeProjects', {}) else set()))
     report = {'root': str(root), 'approval': {a: core.governance(home, root, a)['approval'] for a in core.AGENTS},
               'issues': [], 'next': []}
-    report['tracking'] = adapter_tracking(root)
+    try:
+        report['tracking'] = adapter_tracking(root)
+    except (TrackingError, OSError, subprocess.SubprocessError) as error:
+        report['tracking'] = tracking_unknown(str(error))
+        report['issues'].append(report['tracking']['message'])
     if not core.adapter_present(root):
         report['adapter'] = 'absent'
         return report
@@ -798,7 +825,11 @@ def deployment(home, root):
         return report
     report['adapter'] = 'valid'
     if 'comments' in rules and not core.has_commit(root, rules['comments']['base']):
-        shallow = core.git_output(root, 'rev-parse', '--is-shallow-repository').strip() == b'true'
+        try:
+            shallow = core.git_output(root, 'rev-parse', '--is-shallow-repository').strip() == b'true'
+        except subprocess.SubprocessError as error:
+            shallow = False
+            issues.append('shallow status unknown: ' + str(error))
         issues.append(f"git history: comments base {rules['comments']['base'][:12]} is unavailable"
                       + ('; shallow clone, run `git fetch --unshallow`' if shallow else '; fetch the full history'))
     if 'restrictedApis' in rules and not core.has_commit(root, rules['restrictedApis']['base']):
@@ -824,7 +855,10 @@ def deployment(home, root):
             issues.append(f"dependency missing: {'' if relative == '.' else relative + '/'}node_modules is absent; "
                           'install the project dependencies (e.g. npm ci)')
     if entries:
-        issues += core.check_evidence(root, entries)
+        try:
+            issues += core.check_evidence(root, entries)
+        except subprocess.SubprocessError as error:
+            issues.append('evidence unavailable: ' + str(error))
     for agent in active:
         if report['approval'][agent] in ('missing', 'stale'):
             report['next'].append(f'dune approve --agent {agent}')
@@ -837,11 +871,29 @@ def cmd_diagnose(args, home, ask, tty):
     if args.all:
         result = core.diagnose(home)
     else:
-        root = detect(args.project)
+        start = Path(args.project or '.').resolve()
         codex, claude, claude_projects, _ = core.registered(home)
-        local = [p for p in claude_projects if Path(p) == root]
-        result = core.diagnose(home, codex, claude, root, local)
-        result['deployment'] = deployment(home, root)
+        marker = next((p for p in (start, *start.parents) if (p / '.git').exists()), None)
+        try:
+            if marker is None or not start.is_dir():
+                root = detect(start)
+            else:
+                root = core.project_root(start, required=True)
+                if root != marker:
+                    raise TrackingError('Git resolved a different root from the nearest repository metadata')
+        except (TrackingError, OSError, subprocess.SubprocessError) as error:
+            if marker is None:
+                raise
+            result = core.diagnose(home, codex, claude)
+            detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else str(error)
+            tracking = tracking_unknown(detail.strip() or str(error))
+            result['deployment'] = {'root': str(marker), 'adapter': 'unavailable',
+                                    'approval': {agent: 'unavailable' for agent in core.AGENTS},
+                                    'issues': [tracking['message']], 'tracking': tracking, 'next': []}
+        else:
+            local = [p for p in claude_projects if Path(p) == root]
+            result = core.diagnose(home, codex, claude, root, local)
+            result['deployment'] = deployment(home, root)
     result['cli'] = path_report()
     result['versions'] = versions()
     emit(result)

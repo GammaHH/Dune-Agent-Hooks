@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1 (unreleased candidate) - Diagnostic and deployment hardening
+
+- Restrict shared Git reads to local objects without invoking filesystem monitors. Report unavailable tracking separately from unrelated hook and CLI health.
+- Core bytes changed without a rule, schema or analyzer contract change. Existing installations are not updated by this change.
+
 ## 0.2.0 (unreleased candidate) - Deployment readiness (D01-D04)
 
 - **Changed meaning:** `policy review` sets `enforceable` to false when a selected analyzer has no parser, no Node, a wrong pin or an all-zero pin. The former meaning (a built-in rule contract exists) is now `ruleContractSupported`. The new `readiness` object separates contract, schema, analyzer availability, parser pin, approval and runtime readiness. Review still executes nothing.

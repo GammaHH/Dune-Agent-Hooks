@@ -1135,6 +1135,16 @@ MUTATIONS += [
 ]
 
 
+MUTATIONS += [
+    ('git-monitor-enabled', "'core.fsmonitor=false'", "'core.fsmonitor='",
+     'test_diagnostic_integrity.Diagnostics.test_batch_and_plumbing_share_the_read_only_environment'),
+    ('git-missing-fetch-guard', "'GIT_NO_LAZY_FETCH': '1'", "'GIT_NO_LAZY_FETCH': '0'",
+     'test_diagnostic_integrity.Diagnostics.test_batch_and_plumbing_share_the_read_only_environment'),
+    ('cli-tracking-failure-hidden', "report['issues'].append(report['tracking']['message'])", "pass",
+     'test_diagnostic_integrity.Diagnostics.test_git_failures_preserve_registration_path_and_adapter_diagnostics'),
+]
+
+
 # Independent PR 24 R2 inventory mutations. Keep the original IDs and replacements.
 INV = 'test_deployment_inventory_extra.InventoryGuardTests.'
 WIN = 'test_deployment_inventory_extra.InventoryWindowTests.'
