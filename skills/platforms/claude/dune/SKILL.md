@@ -70,12 +70,12 @@ For "module A must not import module B", propose the built-in `dependencyBoundar
 
 ## Review, verify and obtain approval
 
-Run `dune policy review --project <root> --proposal <file.json>`. Inspect the diff, explicit change reasons, fresh discovery and prospective results. Structural validity does not prove that the model understood the requirement. Confirm that the proposed policy matches the user's intent and the documented rule behavior.
+Run `dune policy review --project <root> --proposal <file.json>`. Inspect the diff, explicit change reasons, fresh discovery and prospective results. Read `enforceable` and `readiness` before presenting the result. `contractValid` says only that the proposal is well formed. When `enforceable` is false, report `readiness.blockers` and never call the rule enforced or ready. `readiness.runtimeEnforcementReady` is always false in a review, because the edit, the approval and native hook trust are still pending. Structural validity does not prove that the model understood the requirement. Confirm that the proposed policy matches the user's intent and the documented rule behavior.
 
 This command writes no policy, grants no approval and executes no fixture. Source/hash prospective checks are normal-mode diagnostics. Evidence commands and custom checkers are not run, and new approval-bound evidence may be needed.
 
 Present the diff and verification to the user. Obtain authorization before editing the adapter. After an authorized edit, repeat all three check modes and diagnose, preserving failures and uncertainty. Use the existing typed `dune approve --agent <agent> --project <root>` review for each agent. A proposal, a passing check or Git publication never substitutes for approval.
 
-For unavailable contracts, review `dune update --check --all` and compatibility first. Core updates and native hook review require their own authorization. Removing the last rules-only policy needs a separate explicit `dune release` review.
+For unavailable contracts, review `dune update --check --all` and compatibility first. Check `cliWarnings`: another `dune` on PATH can be older than the installed Core. Recommend an update only for a scope whose `relation` is `upgrade`, and never suggest `--accept-core` as a way around a refusal. Core updates and native hook review require their own authorization. Removing the last rules-only policy needs a separate explicit `dune release` review.
 
 Stop at the requested review boundary. Keep native lifecycle, deployed version and human interpretation acceptance separate from structural tests. Do not change native trust, live hook settings or approval records directly.

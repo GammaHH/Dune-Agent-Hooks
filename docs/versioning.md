@@ -1,0 +1,57 @@
+# Versions, Core order and duplicate installations
+
+Four identities describe a Dune installation. `dune diagnose` reports all of them.
+
+| Identity | Where | Answers |
+|---|---|---|
+| CLI version and Core SHA-256 | `versions`, `cli.running` | Which code is running, from which absolute path |
+| Installed release | `agents`, `claudeProjects`, `update --check` scopes | Which pinned Core each hook runs |
+| Published distribution | `cli.running.distribution` | Which npm or pip package owns the running files, or `source` |
+| Commands on PATH | `cli.installations`, `cli.duplicates`, `cli.warnings` | What a shell starts when you type `dune` |
+
+`cli.installations` lists every `dune` in PATH order. Dune reads the npm and pip folder layouts and the interpreter line
+of each launcher. It starts none of them. A launcher it cannot trace to one Core is `unresolved` or `ambiguous`, for
+example an editable install.
+
+## Which Core is newer
+
+A different SHA-256 says only that two Cores differ. Dune compares the version and the contracts (adapter schema, rules,
+analyzers) that each Core declares in its source text, without importing it.
+
+| Relation | Meaning | `updateAvailable` | `dune update`, `dune install` |
+|---|---|---|---|
+| `current` | Same bytes | false | No change |
+| `upgrade` | Higher version, or same version with added contracts, and no contract lost | true | Allowed |
+| `downgrade` | Lower version, or same version with only fewer or older contracts | false | Refused, with no override |
+| `divergent` | Version is not lower, but a contract the installed Core has is missing | false | Refused unless named |
+| `unordered` | Nothing declared separates the two, or one cannot be read | false | Refused unless named |
+
+To accept a divergent or unordered Core after reviewing it, name its exact bytes: `--accept-core <sha256>`. To go back to
+an earlier Core, use `dune restore` with a recorded backup.
+
+## What this cannot fix
+
+An older `dune` that is already installed keeps its own code. The 0.1.0 CLIs compare hashes only, so they can still
+offer, and perform, a downgrade of a newer Core. This version detects such a command on PATH and warns about it. It does
+not remove it, block it or change PATH. Until the old command is removed by hand, call the intended one by its full path.
+
+A missing Core is reported as unordered. An authorized install or update can restore the exact
+missing target registered for that scope from the same CLI bytes. A modified immutable target
+remains an error. A new scope has no previous Core to compare, so an older CLI can create a mixed
+installation. Check the running CLI and each scope before adding one.
+
+## Version and release policy
+
+Several different Cores were all called 0.1.0, which is why their order could not be told. From 0.2.0:
+
+1. Any change to the bytes of `core.py` that reaches `main` needs a version that no earlier `main` revision used.
+2. Patch: no contract changes. Minor: a contract is added or raised, or a report field changes meaning. Major: a contract
+   or adapter schema is removed.
+3. Unreleased builds use a pre-release such as `0.3.0-rc.1`. It sorts before `0.3.0`.
+4. `pyproject.toml`, `dune_hooks.__version__`, `core.VERSION` and `npm/package.json` carry the same version. A permanent
+   test checks this.
+5. pip and npm packages of one version are built from one commit. A published version is never rebuilt from other bytes.
+6. Release order: merge, tag the merge commit, build both packages from the tag, verify them, publish, then update each
+   deployment explicitly. Publishing never updates a deployed hook.
+
+Rule 1 is a review rule. No automated check compares a pull request with the versions already on `main`.

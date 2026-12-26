@@ -208,6 +208,22 @@ def examples(value, required):
                 and all(text(v) for v in item.values()) for item in value))
 
 
+def readiness(root, configuration):
+    """Separate the questions one flag cannot answer. Hashes the parser file, executes nothing.
+
+    None means the question does not arise (no analyzer selected) or could not be answered (no parser to compare)."""
+    pins = (configuration.get('analyzers') if isinstance(configuration, dict) else None) or {}
+    analyzers = core.analyzer_readiness(root, pins)
+    valid = [item['pinValid'] for item in analyzers.values()]
+    return {'ruleContractSupported': True, 'proposalSchemaValid': True,
+            'analyzerCapabilityAvailable': all(i['available'] for i in analyzers.values()) if analyzers else None,
+            'parserPinValid': (False if False in valid else None if None in valid else True) if valid else None,
+            'approvalValid': False, 'runtimeEnforcementReady': False,
+            'analyzers': analyzers,
+            'blockers': [f'analyzer {name}: {item["problem"]}' for name, item in analyzers.items() if item['problem']],
+            'pending': ['apply the adapter edit', 'dune approve for each agent', 'native hook trust, which Dune cannot attest']}
+
+
 def review(root, home, proposal):
     version = proposal.get('schemaVersion') if isinstance(proposal, dict) else None
     if type(version) is not int or version not in SCHEMAS:
@@ -273,7 +289,7 @@ def review(root, home, proposal):
             raise ValueError('Describe the unsupported requirement without mislabeling a live rule')
         return {'contractValid': True, 'enforceable': False, 'interpretationVerified': False,
                 'configurationApplied': False, 'approvalGranted': False,
-                'missingCapability': proposal['objective'], 'candidateAnalyzer': proposal['analyzer'],
+                'ruleContractSupported': False, 'readiness': None, 'missingCapability': proposal['objective'], 'candidateAnalyzer': proposal['analyzer'],
                 'diff': '', 'discovery': live, 'historicalApprovalApplies': False,
                 'next': 'Review a deterministic implementation separately'}
     if name not in live['capabilities'] or name not in BEHAVIOR or proposal['analyzer'] != 'builtin':
@@ -346,9 +362,11 @@ def review(root, home, proposal):
     violations, unchecked = core.check_rules(root, prospective, home, 'claude', advisories) if prospective else ([], [])
     if identity(root) != {k: live[k] for k in ('adapterDigest', 'head', 'indexDigest')}:
         raise ValueError('Project changed during proposal review')
+    ready = readiness(root, configuration)
     diff = ''.join(difflib.unified_diff(encoded(before).splitlines(True), encoded(after).splitlines(True),
                                         fromfile='current/.dune-hook.json', tofile='proposed/.dune-hook.json'))
-    return {'contractValid': True, 'enforceable': True, 'interpretationVerified': False,
+    return {'contractValid': True, 'ruleContractSupported': True, 'enforceable': not ready['blockers'],
+            'readiness': ready, 'interpretationVerified': False,
             'configurationApplied': False, 'approvalGranted': False, 'diff': diff,
             'historicalApprovalApplies': False,
             'lifecycle': None if historical is None else {
@@ -361,4 +379,5 @@ def review(root, home, proposal):
                             'notExecuted': ['custom checker', 'evidence commands'],
                             'evidenceStatus': 'requires fresh approval-bound evidence after policy edits' if evidence else 'not selected',
                             'scope': 'normal only; run all three modes after an approved policy edit'},
-            'discovery': live, 'next': 'Review the diff and verification results, authorize the adapter edit, then use dune approve'}
+            'discovery': live, 'next': ('Not enforceable here: ' + '; '.join(ready['blockers']) + '. Fix this before applying the edit; '
+                                        'once approved, every affected file would be blocked') if ready['blockers'] else 'Review the diff and verification results, authorize the adapter edit, then use dune approve'}

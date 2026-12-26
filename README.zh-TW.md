@@ -249,7 +249,7 @@ Go 原始碼若含 NUL 位元組，會回報解析失敗。Java 和 Go 僅做詞
 - Dune 看不到 native trust。Codex 的專案信任，以及兩個 Agent 的 `/hooks` 審閱，都由你自行確認。
 - `dune` 沒有 GUI、常駐服務、遠端自動更新或 session-start hook。舊版 Hook 的遷移只能透過明確的
   `dune-hooks` 介面（[docs/usage.md](docs/usage.md)）。
-- 這是私有的 0.1.0 候選版本。乾淨的 native 生命週期驗證仍屬於
+- 這是私有的 0.2.0 候選版本。乾淨的 native 生命週期驗證仍屬於
   [開發狀態](DEVELOPMENT_CHECKPOINT.md) 的一部分。
 
 ## 更多文件

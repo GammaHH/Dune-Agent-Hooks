@@ -1816,3 +1816,26 @@ are historical only. Exact candidate CI is pending at commit time. Consult
 the independent review receipt in that evidence directory for final SHA, tree,
 runs and gate. Require all ten jobs and verified execution of new tests.
 Keep Stage 9 frozen and leave merge to the user.
+
+## Deployment readiness remediation (D01-D04), branch claude/deployment-remediation
+
+Base main af97662. Independent of Stage 8B (PR #20) and Stage 9; neither is included. The earlier local commit 533b054
+(guidance wording) was checked: it touches only `guidance_block` and one test, overlaps none of D01-D04, and has the open
+review condition IV-01. It is preserved as the local branch claude/guidance-analyzer-scope and is not part of this branch.
+
+- D01 `enforceable` is false for an unusable analyzer; `readiness` separates the six questions. Only repository tests read
+  `enforceable`; three of them had recorded an all-zero pin as enforceable and now assert the opposite.
+- D02 Core order comes from declared versions and contracts, downgrades are refused, duplicate commands are diagnosed. An
+  installed 0.1.0 CLI is not changed by this and can still downgrade.
+- D03 `init` and `diagnose` report Git tracking and the matching ignore rule.
+- D04 redirected output is UTF-8 and JSON is ASCII-only.
+
+No deployment, live hook, approval, PATH entry or other project was changed. Test and CI results are recorded in the pull
+request for its exact HEAD, not here. Status: awaiting independent review; not merged and not published.
+
+## PR #23 R1 integration
+
+The historical D01-D04 entry above describes 35e991e. This integration includes main 6a185e3
+(Stage 8B, #25 pipe lifecycle, #24 read-only checks and inventory). Both histories are preserved.
+Stage 9, guidance commit 533b054 and IV-01 remain separate. No release, deployment or approval.
+Acceptance requires fresh regression evidence, cross-review and independent review of the final revision.

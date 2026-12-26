@@ -23,7 +23,7 @@ function variantPack(version, coreVersion) {
       const c = path.join(d, 'python', 'dune_hooks');
       for (const f of ['core.py', '__init__.py']) {
         const file = path.join(c, f);
-        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/'0\.1\.0'/, `'${coreVersion}'`));
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(`'${h.VERSION}'`, `'${coreVersion}'`));
       }
     }
     fs.writeFileSync(path.join(d, 'MANIFEST.json'), JSON.stringify({ baseline: 'variant', files: compute(d) }, null, 2));
@@ -34,8 +34,8 @@ function variantPack(version, coreVersion) {
 }
 
 const A = h.pack(h.PKG, path.join(out, 'a'));
-const B = variantPack('0.1.1', null); // npm-only change
-const C = variantPack('0.2.0', '0.2.0-poc'); // simulated future Core inside the package
+const B = variantPack('0.2.1', null); // npm-only change
+const C = variantPack('0.3.0', '0.3.0-poc'); // simulated future Core inside the package
 const proj = h.project(sb);
 const dune = (args, opts) => h.shim(sb, 'dune', [...args, '--home', sb.dune], { cwd: proj.dir, ...opts });
 
@@ -104,14 +104,14 @@ test('Core deployment and project approval are explicit, separate steps', () => 
 test('upgrade to a newer npm package leaves deployment, approval and hooks untouched', () => {
   h.installGlobal(sb, B.file);
   assert.equal(h.shim(sb, 'dune', ['--version']).stdout.trim(), h.VERSION);
-  assert.equal(JSON.parse(h.shim(sb, 'dune-npm', ['info']).stdout).packageVersion, '0.1.1');
+  assert.equal(JSON.parse(h.shim(sb, 'dune-npm', ['info']).stdout).packageVersion, '0.2.1');
   assert.equal(snapshot(), baseline.state);
   assert.deepEqual(runHook(), baseline.blocked);
 });
 
 test('upgrade to a package with a newer Core does not update any deployed Core', () => {
   h.installGlobal(sb, C.file);
-  assert.equal(h.shim(sb, 'dune', ['--version']).stdout.trim(), '0.2.0-poc');
+  assert.equal(h.shim(sb, 'dune', ['--version']).stdout.trim(), '0.3.0-poc');
   assert.equal(snapshot(), baseline.state, 'package upgrade must not touch Dune home or agent settings');
   assert.deepEqual(releases(), [baseline.release]);
   assert.deepEqual(runHook(), baseline.blocked, 'the hash-pinned old Core keeps enforcing');

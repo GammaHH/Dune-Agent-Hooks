@@ -8,7 +8,7 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from support import CORE, Fixture
+from support import CORE, Fixture, released
 
 
 class Cli(Fixture):
@@ -16,7 +16,7 @@ class Cli(Fixture):
         self.install()
         before = CORE.read_json(self.home / 'installation.json')
         updated_source = self.directory / 'updated-core.py'
-        updated_source.write_bytes(Path(CORE.__file__).read_bytes() + b'\n# fixture upgrade\n')
+        updated_source.write_bytes(released('9.0.0'))
         result = self.cli('update', '--codex-home', self.codex, '--claude-home', self.claude, core=updated_source)
         backup = json.loads(result.stdout)['backup']
         after = CORE.read_json(self.home / 'installation.json')
@@ -28,7 +28,7 @@ class Cli(Fixture):
     def test_upgrade_cannot_remove_legacy_before_new_native_review(self):
         self.install()
         updated_source = self.directory / 'updated-core.py'
-        updated_source.write_bytes(Path(CORE.__file__).read_bytes() + b'\n# fixture upgrade\n')
+        updated_source.write_bytes(released('9.0.0'))
         before = (self.codex / 'hooks.json').read_bytes()
         result = self.cli('update', '--codex-home', self.codex, '--project', self.repo,
                           '--native-review-confirmed', '--legacy-handler-sha', 'placeholder', core=updated_source, check=False)
@@ -46,7 +46,7 @@ class Cli(Fixture):
         removed = self.cli('remove', '--codex-home', self.codex, '--claude-home', self.claude)
         self.cli('restore', '--backup', json.loads(removed.stdout)['backup'], '--codex-home', self.codex, '--claude-home', self.claude)
         self.cli('restore', '--backup', backup, '--codex-home', self.codex, '--claude-home', self.claude)
-        self.assertEqual(self.cli('--version').stdout.strip(), '0.1.0')
+        self.assertEqual(self.cli('--version').stdout.strip(), '0.2.0')
 
     def test_cli_approval_and_errors(self):
         result = self.cli('approve', '--agent', 'claude', '--project', self.repo,
