@@ -245,11 +245,20 @@ MUTATIONS += [
      'test_deployment_readiness.AnalyzerReadiness.test_unavailable_analyzer_without_node'),
     ('missing-target-no-repair', "if action != 'remove' and not repair:", "if action != 'remove':",
      'test_deployment_readiness.CoreOrder.test_repair_only_the_missing_registered_target'),
-    ('install-invalid-entry', 'if key in store and not (isinstance(previous, dict) and previous):', 'if False:',
+    ('install-invalid-entry', 'if key in store and not valid_registration(previous):', 'if False:',
      'test_deployment_readiness.CoreOrder.test_invalid_entries_cannot_create_an_installation'),
-    ('trust-release-folder', '    if data is None or digest(data) != path.parent.name:',
-     "    if path.parent.name == digest(candidate): return 'current'\n    if data is None or digest(data) != path.parent.name:",
+    ('trust-release-folder', '    path = Path(entry[\'core\'])\n    try:\n        data = path.read_bytes()',
+     "    path = Path(entry['core'])\n    if path.parent.name == digest(candidate): return 'current', 'verified'\n    try:\n        data = path.read_bytes()",
      'test_deployment_readiness.CoreOrder.test_matching_release_directory_does_not_prove_integrity'),
+    ('project-invalid-entry', 'if key in store and not valid_registration(previous):',
+     'if store is not local and key in store and not valid_registration(previous):',
+     'test_deployment_readiness.CoreOrder.test_invalid_project_entry_cannot_be_overwritten'),
+    ('digest-prefix', 'and accepted == sha)', 'and accepted and sha.startswith(accepted[:12]))',
+     'test_deployment_readiness.CoreOrder.test_digest_prefix_is_not_consent'),
+    ('modified-parseable', 'if digest(data) != path.parent.name:', 'if False:',
+     'test_deployment_readiness.CoreOrder.test_modified_parseable_core_is_not_an_upgrade'),
+    ('hooks-host-encoding', 'def main(argv=None):\n    use_utf8()', 'def main(argv=None):',
+     'test_deployment_readiness.Encoding.test_both_console_entry_points_redirect_json_and_errors'),
     ('lifecycle-mixed-update', "and all(info['relationToCli'] in ('current', 'upgrade') for info in cores)", 'and True',
      'test_deployment_readiness.CoreOrder.test_mixed_order_does_not_offer_batch_update'),
     ('cli-index-failure-untracked', 'if index.returncode not in (0, 1):', 'if False:',
@@ -270,9 +279,9 @@ MUTATIONS += [
      'test_deployment_readiness.Tracking.test_root_wildcard_with_its_rule_and_source'),
     ('cli-tracked-reported-ignored', "'ignored': bool(rule) and not tracked", "'ignored': bool(rule)",
      'test_deployment_readiness.Tracking.test_tracked_adapter_that_matches_a_pattern'),
-    ('cli-host-encoding', "stream.reconfigure(encoding='utf-8', errors='backslashreplace')", 'pass',
+    ('output-host-encoding', "stream.reconfigure(encoding='utf-8', errors='backslashreplace')", 'pass',
      'test_deployment_readiness.Encoding.test_text_output_is_utf8_in_every_environment'),
-    ('cli-unescaped-json', 'ensure_ascii=not sys.stdout.isatty()', 'ensure_ascii=False',
+    ('output-unescaped-json', 'ensure_ascii=not sys.stdout.isatty()', 'ensure_ascii=False',
      'test_deployment_readiness.Encoding.test_json_is_ascii_safe_utf8_in_every_environment'),
     ('proposal-rule-contract', "proposal['ruleContract'] != live['capabilities'][name]['contract']", 'False',
      SKILL + 'Proposals.test_unavailable_contract'),
@@ -1206,7 +1215,7 @@ def main():
         for name, old, new, test in MUTATIONS:
             source = isolated / (DOCUMENTS[name] if name in DOCUMENTS
                                  else 'src/dune_hooks/proposals.py' if name.startswith('proposal-')
-                                 else 'tools/deploy/deployment_inventory.py' if name.startswith('inventory-')
+                                 else 'tools/deploy/deployment_inventory.py' if name.startswith('inventory-N')
                                  else 'tools/build_dune_skill.py' if name.startswith('skill-')
                                  else 'tools/native_acceptance_lab.py' if name.startswith('lab-')
                                  else 'src/dune_hooks/lifecycle.py' if name.startswith('lifecycle-')

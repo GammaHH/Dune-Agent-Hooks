@@ -2,7 +2,6 @@
 import argparse
 from collections import Counter
 import importlib.metadata
-import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -13,6 +12,7 @@ import sys
 import sysconfig
 
 from . import core
+from .core import emit, use_utf8
 
 RECORDS = '.dune-evidence'
 MANAGED = {'AGENTS.md', 'CLAUDE.md', '.dune-hook.json', '.gitignore'}
@@ -35,19 +35,6 @@ def default_home():
 def agent_home(agent):
     variable, folder = ('CODEX_HOME', '.codex') if agent == 'codex' else ('CLAUDE_CONFIG_DIR', '.claude')
     return Path(os.environ.get(variable) or Path.home() / folder)
-
-
-def use_utf8():
-    """Redirected output is UTF-8 whatever the host locale, PYTHONUTF8 or PYTHONIOENCODING say; a console keeps its own."""
-    for stream in (sys.stdout, sys.stderr):
-        if isinstance(stream, io.TextIOWrapper) and not stream.isatty():
-            stream.reconfigure(encoding='utf-8', errors='backslashreplace')
-
-
-def emit(value):
-    """One JSON document. Redirected, it is pure ASCII (\\u escapes): valid UTF-8 that survives a reader, such as a
-    PowerShell pipeline, that decodes with the host code page."""
-    print(json.dumps(value, ensure_ascii=not sys.stdout.isatty()))
 
 
 def detect(project):
@@ -578,9 +565,9 @@ def update_check(home, codex, claude, claude_projects, codex_projects):
         if present and (not isinstance(entry, dict) or not isinstance(entry.get('core'), str)
                         or not entry['core']):
             raise ValueError('Invalid installation manifest entry for ' + scope)
-        relation = core.installed_relation(entry, content) if entry else None
+        relation, status = core.installed_assessment(entry, content) if entry else (None, None)
         return {'scope': scope, 'installedCore': Path(entry['core']).parent.name if entry else None,
-                'installedVersion': installed_version(entry), 'relation': relation,
+                'installedVersion': installed_version(entry), 'relation': relation, 'coreStatus': status,
                 'updateAvailable': relation == 'upgrade', 'action': UPDATE_ACTIONS.get(relation)}
     for agent, entry in sorted(state.get('agents', {}).items()):
         if (agent == 'codex' and codex) or (agent == 'claude' and claude):
@@ -924,7 +911,7 @@ def parser():
         item = sub.add_parser(name, parents=[common, where])
         if name != 'remove':
             item.add_argument('--accept-core', metavar='SHA256', help='let exactly this CLI Core replace an installed Core whose '
-                              'order is unknown; never permits a downgrade')
+                              'order is unknown. Blocks known downgrades. Missing or modified bytes cannot be ordered.')
         if name == 'update':
             item.add_argument('--all', action='store_true', help='every scope recorded in this Dune home')
             item.add_argument('--check', action='store_true', help='read-only preview of the update')

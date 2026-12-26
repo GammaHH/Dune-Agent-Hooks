@@ -350,3 +350,11 @@ metadata prevents identification of the root, the adapter and approvals are unav
 An ordinary non-repository or a fatal command error still exits 1 with a diagnostic on stderr.
 Policy discovery treats unknown tracking as an incomplete report. Preview may refuse a draft
 if its inputs cannot be read safely. Fetch or repair history separately with authorization.
+
+### Redirected output
+
+Both Python console entry points (`dune` and `dune-hooks`) emit UTF-8 on redirected streams.
+JSON escapes non-ASCII characters and preserves the decoded path. Usage errors go to stderr
+with exit 2. For diagnostic failures the front end uses stderr with exit 1 and the lower-level
+entry point emits its incomplete JSON on stdout with exit 1. Hook responses retain their
+existing exit and payload rules. See [recovery status](versioning.md#reading-a-recovery-refusal).
