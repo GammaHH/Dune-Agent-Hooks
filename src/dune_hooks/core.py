@@ -290,7 +290,8 @@ GIT_EXECUTABLE = None
 def trusted_git(root, search=None):
     """Select Git without an implicit current-directory search, including before rev-parse."""
     start = Path(root).absolute()
-    project = next((d for d in (start, *start.parents) if (d / '.git').exists()), start)
+    # A non-repository can be the ancestor of the whole Git installation.
+    project = next((d for d in (start, *start.parents) if (d / '.git').exists()), None)
     binary = 'git.exe' if os.name == 'nt' else 'git'
     if GIT_EXECUTABLE is not None:
         explicit = Path(GIT_EXECUTABLE)
@@ -1224,7 +1225,7 @@ def trusted_node(root, search=None):
 
 
 def path_executable(root, names, search, *, exclude_cwd=False):
-    roots = {os.path.realpath(root), os.path.abspath(root)}
+    roots = {os.path.realpath(root), os.path.abspath(root)} if root is not None else set()
     cwd = os.path.normcase(os.path.realpath(os.getcwd())) if exclude_cwd else None
     walked = os.environ.get('PATH', '') if search is None else search
     refused = []

@@ -340,7 +340,10 @@ Evidence commands resolve like a shell would (`npm` finds `npm.cmd` on Windows).
 Dune resolves Git to an absolute executable before invoking it. Empty and relative PATH entries,
 the current directory and the detected project tree are excluded, including resolved link
 targets. A deployment probe can supply its selected absolute Git path. Use trusted tool
-directories outside the project. Local queries disable the filesystem
+directories outside the project. Without a repository marker, Git may live below a
+non-repository working directory, but never directly in it. If a home directory is
+itself a checkout, its entire tree is excluded. Put a trusted Git outside that
+checkout or the hook will report an incomplete check. Local queries disable the filesystem
 monitor, optional locks, replacement objects, signature display, prompting, lazy fetch and
 transport protocols in the child only. They do not run a project checker or request a refresh
 to fill missing history. Use a trusted Git installation and environment. This is not a sandbox

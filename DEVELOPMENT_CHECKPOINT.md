@@ -20,6 +20,13 @@ registration reporting, absolute Git selection, recovery advice and additional c
 remains a limitation for malformed non-Git JSON. Tests close intentionally leaked pipes only
 after the mutation has been measured. The installed Core reader lifecycle is unchanged.
 
+Delta review of 912bd57 confirmed the first corrections and identified H01-06. An
+unrelated non-repository parent must allow a Git installation in a child directory.
+Tests exercise both installed Stop events and keep the repository exclusion. Batch
+validation also has an independent project-only negative control. The full suite on
+912bd57 exposed an in-process rehearsal leaking its Git selection to a later diagnostic.
+The rehearsal now restores the previous selection on every exit from the scenario block.
+
 Full regression, exact-SHA CI and reviewer decisions must be read from the candidate evidence.
 No deployment, PATH change, native approval, real peer test, release or merge is implied.
 

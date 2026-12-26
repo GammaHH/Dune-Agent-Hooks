@@ -1025,6 +1025,9 @@ class RehearsalTests(unittest.TestCase):
 
     def test_simulated_live_change_fails_rehearsal(self):
         rh = load_helper(REHEARSAL)
+        with mock.patch.object(sys, "path", [str(ROOT / "src"), *sys.path]):
+            from dune_hooks import core
+        original_git = core.GIT_EXECUTABLE
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             evidence = root / "report"
@@ -1039,6 +1042,7 @@ class RehearsalTests(unittest.TestCase):
                     mock.patch.object(rh, "run_fault_matrix"), \
                     mock.patch.object(rh.tempfile, "mkdtemp", return_value=str(root)):
                 self.assertEqual(rh.main(["--evidence-dir", str(evidence)]), 1)
+            self.assertEqual(core.GIT_EXECUTABLE, original_git)
             self.assertIs(json.loads((evidence / "rehearsal.json").read_bytes())["checks"]["live-scope-unchanged"], False)
 
     def test_unrestored_upgrade_and_fault_matrix_are_rejected(self):

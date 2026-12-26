@@ -356,6 +356,7 @@ def main(argv=None):
         (sim / 'approvals.json').write_text('{"changed": true}', encoding='utf-8')
         (sim / 'deploy-lease.json').write_text('{"holder": "x"}', encoding='utf-8')
         checks['live-sensitivity-control'] = measure(sim) != sim_before
+        previous_git = core.GIT_EXECUTABLE
         try:
             core.GIT_EXECUTABLE = resolve_git()
             run_stages(core, base / 'stages', report, checks)
@@ -365,6 +366,8 @@ def main(argv=None):
             report['error'] = traceback.format_exc()
             checks['scenarios-completed'] = False
             keep_base = True
+        finally:
+            core.GIT_EXECUTABLE = previous_git
         live_after = live_scope(live_home, agent_files)
         checks['live-scope-unchanged'] = live_before == live_after
         report['liveScope'] = {'unchanged': live_before == live_after, 'entriesMeasured': len(live_before),

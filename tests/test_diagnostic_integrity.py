@@ -1,6 +1,8 @@
 """Diagnostic boundaries. All Git servers are disposable local directories."""
 import json
 import os
+from pathlib import Path
+import sys
 import subprocess
 from unittest.mock import patch
 
@@ -130,6 +132,36 @@ class Diagnostics(Dune):
             data = json.loads(self.ok('diagnose', '--project', nested))
             self.assertIsNone(data['deployment']['tracking']['tracked'])
             self.assertIn('No eligible Git', data['deployment']['tracking']['message'])
+
+    def test_outside_repository_stop_allows_git_in_a_child_directory(self):
+        # This is an isolated installed Core. Make the only Git on the child's PATH
+        # reachable through a subdirectory of a non-repository, as in a user profile.
+        self.ok('install', '--agent', 'claude', '--global', '--agent-home', self.claude)
+        entry = json.loads((self.home / 'installation.json').read_bytes())['agents']['claude']
+        target = Path(entry['core'])
+        cwd = self.directory / 'outside'
+        cwd.mkdir()
+        tools = cwd / 'bin'
+        real = Path(core.trusted_git(self.repo))
+        if os.name == 'nt':
+            subprocess.run([os.environ['COMSPEC'], '/d', '/c', 'mklink', '/J', str(tools), str(real.parent)],
+                           capture_output=True, check=True, timeout=15)
+            self.addCleanup(tools.rmdir)
+        else:
+            tools.symlink_to(real.parent, target_is_directory=True)
+            self.addCleanup(tools.unlink)
+        for event in ('Stop', 'SubagentStop'):
+            with self.subTest(event=event):
+                result = subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', str(target), 'run',
+                                         '--home', str(self.home), '--agent', 'claude', '--core-sha', target.parent.name],
+                                        input=json.dumps({'cwd': str(cwd), 'hook_event_name': event}).encode(),
+                                        cwd=cwd, env={**os.environ, 'PATH': str(tools)}, capture_output=True, timeout=30)
+                self.assertEqual((result.returncode, result.stderr), (0, b''))
+                self.assertEqual(json.loads(result.stdout), {})
+        # A real checkout at that same path must still exclude tools located inside it.
+        self.git('init', '-q', root=cwd)
+        with self.assertRaises(FileNotFoundError):
+            core.trusted_git(cwd, str(tools))
 
     def test_wrong_root_does_not_redirect_diagnostics(self):
         with patch.object(core, 'project_root', return_value=self.directory):

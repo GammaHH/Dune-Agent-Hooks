@@ -172,6 +172,20 @@ class CoreOrder(Dune):
                 self.assertIn('global codex', err)
                 self.assertEqual(before, self.deployed())
 
+    def test_project_only_damage_stops_batch_enumeration_before_install(self):
+        self.ok('install', *self.scope)
+        manifest = self.home / 'installation.json'
+        state = json.loads(manifest.read_bytes())
+        state['claudeProjects'] = {str(self.repo): {}}
+        CORE.save(manifest, state)
+        before = self.deployed()
+        with patch.object(core, 'install', wraps=core.install) as install:
+            code, _, err = self.dune('update', '--all')
+            self.assertEqual(code, 1)
+            install.assert_not_called()
+            self.assertIn('claude project ' + str(self.repo), err)
+        self.assertEqual(before, self.deployed())
+
     def test_digest_prefix_is_not_consent(self):
         self.ok('install', *self.scope)
         candidate = self.current + b'\n# new candidate\n'
@@ -556,6 +570,7 @@ class Encoding(Dune):
                     self.assertEqual(json.loads(result.stdout.decode('utf-8'))['project']['root'], str(self.named))
                     bad = invoke('--專案錯誤')
                     self.assertEqual((bad.returncode, bad.stdout), (2, b''))
+                    self.assertIn('專案錯誤'.encode('utf-8'), bad.stderr)
                     self.assertIn('專案錯誤', bad.stderr.decode('utf-8'))
                     error = invoke('--project', self.named / '不存在')
                     self.assertEqual(error.returncode, 1)
