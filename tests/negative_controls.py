@@ -1135,6 +1135,42 @@ MUTATIONS += [
 ]
 
 
+# Independent PR 24 R2 inventory mutations. Keep the original IDs and replacements.
+INV = 'test_deployment_inventory_extra.InventoryGuardTests.'
+WIN = 'test_deployment_inventory_extra.InventoryWindowTests.'
+ORIGINAL = 'test_cross_machine_deploy.InventoryTests.test_install_window_is_independent_of_check_window'
+MUTATIONS += [
+    ('inventory-N11', "    return stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT",
+     '    return False', INV + 'test_unreadable_vanished_or_linked_files_never_produce_a_result'),
+    ('inventory-N12', '            if tree:\n                raise\n',
+     '', INV + 'test_unreadable_vanished_or_linked_files_never_produce_a_result'),
+    ('inventory-N13', " or digest != prior['policySha256']",
+     '', ORIGINAL),
+    ('inventory-N14', "return 3 if report.get('unexpected') else 0",
+     'return 0', ORIGINAL),
+    ('inventory-N15', " and\n                      str(backup / path.relative_to(backup).parts[0] / 'restore.json') in after)",
+     ')', INV + 'test_only_new_journaled_backup_sessions_are_allowed'),
+    ('inventory-N16', '                      path.relative_to(backup).parts[0] not in previous_sessions and\n',
+     '', INV + 'test_only_new_journaled_backup_sessions_are_allowed'),
+    ('inventory-N17', "        raise ValueError('permission outside measured scope')",
+     '        pass', INV + 'test_permission_must_be_inside_the_measured_scope'),
+    ('inventory-N18', "        raise ValueError('store evidence outside measured trees')",
+     '        pass', INV + 'test_evidence_stays_outside_and_is_never_overwritten'),
+    ('inventory-N19', 'for k in before.keys() | after.keys()',
+     'for k in after.keys()', INV + 'test_deleted_tree_file_is_unexpected'),
+    ('inventory-N20', "args.output.open('x'",
+     "args.output.open('w'", INV + 'test_evidence_stays_outside_and_is_never_overwritten'),
+    ('inventory-N21', "prior['phase'] != 'before' or ",
+     '', INV + 'test_after_file_is_not_a_baseline'),
+    ('inventory-N22', 'before.get(k) != after.get(k)',
+     '(k in before) != (k in after)', ORIGINAL),
+    ('inventory-N23', 'len(path.relative_to(backup).parts) >= 2 and',
+     '', WIN + 'test_loose_file_cannot_inherit_a_journal_from_an_earlier_visit'),
+    ('inventory-N24', '            for child in path.iterdir():\n                visit(child, True)',
+     '            for child in path.iterdir():\n                try: visit(child, True)\n                except OSError: pass', INV + 'test_unreadable_vanished_or_linked_files_never_produce_a_result'),
+]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--evidence', type=Path)
@@ -1155,9 +1191,12 @@ def main():
         for directory in ['src', 'tests', 'tools', 'skills', 'docs', 'npm']:
             shutil.copytree(ROOT / directory, isolated / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        for filename in ('CHANGELOG.md', 'DEVELOPMENT_CHECKPOINT.md'):
+            shutil.copyfile(ROOT / filename, isolated / filename)
         for name, old, new, test in MUTATIONS:
             source = isolated / (DOCUMENTS[name] if name in DOCUMENTS
                                  else 'src/dune_hooks/proposals.py' if name.startswith('proposal-')
+                                 else 'tools/deploy/deployment_inventory.py' if name.startswith('inventory-')
                                  else 'tools/build_dune_skill.py' if name.startswith('skill-')
                                  else 'tools/native_acceptance_lab.py' if name.startswith('lab-')
                                  else 'src/dune_hooks/lifecycle.py' if name.startswith('lifecycle-')
@@ -1174,7 +1213,7 @@ def main():
                                         cwd=isolated / 'tests', text=True, encoding='utf-8', env=sandbox,
                                         capture_output=True, timeout=90)
                 output = result.stdout + result.stderr
-                detected = (result.returncode != 0 and 'AssertionError' in output
+                detected = (result.returncode == 1 and 'FAIL: ' in output and 'AssertionError' in output
                             and 'SyntaxError' not in output and 'ImportError' not in output)
                 records.append({'control': name, 'test': test, 'exitCode': result.returncode, 'detected': detected})
                 if evidence:
