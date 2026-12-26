@@ -3,6 +3,8 @@
 ## 0.2.1 (unreleased candidate) - Diagnostic and deployment hardening
 
 - Restrict shared Git reads to local objects without invoking filesystem monitors. Report unavailable tracking separately from unrelated hook and CLI health.
+- Both console entry points emit ASCII-safe redirected JSON. Recovery diagnostics distinguish missing and modified bytes from invalid registrations.
+- Check tool origins in Windows deployment probes and the rollback rehearsal. Report required tool failures as BLOCKED JSON and require a quiet installation window.
 - Core bytes changed without a rule, schema or analyzer contract change. Existing installations are not updated by this change.
 
 ## 0.2.0 (unreleased candidate) - Deployment readiness (D01-D04)

@@ -45,6 +45,8 @@ Go / No-Go 條件：
 
 ## 3. 正式部署步驟（每一步需 HH 授權）
 
+PATH 預檢 → 靜止確認 → 安裝前清單 → 授權安裝 → 安裝後清單 → 完整性與相容性驗證 → Native Hook Trust Review → Smoke Test → 恢復背景活動。失敗依 §4 回滾並重測。
+
 1. **確定目標 commit**：HH 指定要部署的 commit。未指定則停止。
 2. **記錄現況快照**（唯讀）：保存 `Invoke-WeeklySwitch.ps1 -Json` 的輸出，存放於本機 `.local`（不入 repo）。
 3. **手動備份**（副本，存於 `.local`）：
@@ -53,15 +55,16 @@ Go / No-Go 條件：
    - 必要時每個註冊專案的 `CLAUDE.md`
 
    安裝器自身也會在 `%USERPROFILE%\.dune-hooks\backups\<時間戳>\` 建立交易備份（含 `restore.json`）；兩者都要記錄位置。
-4. **PATH（如需）**：`tools/Install-Dune.ps1 -CheckOnly` 先行。需要時另外經 HH 點名授權執行 `-AddToPath`，並先記錄修改前的使用者 PATH 完整字串。
+4. **PATH 預檢** 先執行 `tools/Install-Dune.ps1 -CheckOnly`。漂移即停止。`-AddToPath` 也安裝 pip 套件，須獨立授權，保存原 PATH 及套件復原資料，再以新終端重跑 §2。
+   HH 確認 Agent Bridge、其他 Agent、編輯器及同步寫入已暫停，安裝清單包含 .agent-bridge。備份後比對 quiet.json 與 before.json。
    依 SOP §7.2 備妥 `scope.json` 並取得 `before.json`。逐一核對實際目標，包含 PUB-tool 的 `.claude\settings.local.json`、`CLAUDE.md` 與已登記全域 `.claude\settings.json`、`.codex\hooks.json`。全部備份並逐檔取得授權，未授權 PUB-tool 時若安裝會觸及它就停止整批。
 5. **安裝 Core**：以既有安裝指令安裝目標 Core。安裝器會寫入 Dune home **以及每個註冊專案的 `.claude\settings.local.json`**（hook 定義），後者需 Native Hook Trust Review 並由 HH 點名授權。安裝後，該 Core 的 release 目錄名必須等於其檔案 SHA-256，否則立即回滾（§4）。
 6. **安裝後驗證**：
-   - 重新執行 `Invoke-WeeklySwitch.ps1 -Json`：`installed[].intact=true`，`smoke.exit=0`。
    - 依 SOP §7.2 比對 `after.json` 與安裝前清單，核對 `unexpected` 為空及交易日誌。檢查自身須 `readOnlyBoundary.unchanged=true`。
+   - 重新執行 `Invoke-WeeklySwitch.ps1 -Json`，驗證 `installed[].intact=true`、`smoke.exit=0`，必要時明確執行 -Deep。
    - `deep[].status` 對每個註冊專案為 `PASS`；若為 `REAPPROVAL-REQUIRED`（升級後 approval 變為 `stale`），由 HH 在終端機執行 `dune approve`，Agent 不代為執行。
    - `verdict` 不為 `BLOCKED`；`remote.evidence` 不為 `INVALID`。
-7. **Smoke Test**：依 SOP §8 執行，保存輸出。
+7. HH 完成 Native Hook Trust Review 及必要的專案核准，重測所有適用範圍為 PASS 後才進行 **Smoke Test**。依 SOP §8 執行，保存輸出。
 8. **不做的事**：不執行 `dune approve`；不修改 OB-SF、PUB-tool 或其他未點名的 Hook 設定；不推送或合併 main。
 
 ## 4. 回滾方案
@@ -114,7 +117,7 @@ Go / No-Go 條件：
 
 ## 7. 正式部署建議（供 HH 決策，本文件不執行）
 
-建議：**有條件通過本機預檢，尚未授權正式部署。** 條件：
+**待重新預檢，尚未授權正式部署。** 歷史量測不代表新候選通過。
 
 1. R2 整合基底為 `f1a3212d742dfd9e14a01d9af1bb4f695f5f0a85`。正式部署目標尚未核准。`8b8ed60` 僅為 §1 歷史基線。部署前重新比對最新 GitHub main、local main、HEAD 與 HH 點名的完整 SHA，不一致或未核准即停止。
 2. `NO-OWNERSHIP-SOURCE` 為資訊性狀態，不單獨阻塞本機部署規劃；它不代表取得其他工程的寫入權，也不建立 Deployment Lease。
@@ -126,13 +129,12 @@ Go / No-Go 條件：
 | 序號 | 操作 | 性質 | 寫入範圍 |
 | --- | --- | --- | --- |
 | 1 | `Invoke-WeeklySwitch.ps1 -Json` 存檔為快照 | 唯讀 | 無（僅 `.local`） |
-| 2 | 手動備份 `installation.json`、各註冊專案的 `.claude\settings.local.json` 與 `CLAUDE.md`（如有），及下列全域檔，另存 SOP §7.2 安裝前清單 | 唯讀副本 | 僅 `.local` |
-| 3 | `tools/Install-Dune.ps1 -CheckOnly` | 唯讀 | 無 |
-| 4 | 指定 commit 的 Core 安裝（既有 `core.py install`） | 寫入 | Dune home（`installation.json`、`releases\<新 sha>\`、`backups\`）**與** 各註冊專案的 `.claude\settings.local.json`、可能更新的 `CLAUDE.md`（含 PUB-tool，未授權即停），以及已登記全域 `.claude\settings.json`、`.codex\hooks.json`（逐檔授權及 Native Hook Trust Review） |
-| 5 | 安裝後 `Invoke-WeeklySwitch.ps1 -Json`：`intact=true`、SOP §7.2 安裝前後清單符合授權、`readOnlyBoundary.unchanged=true`、`deep[].status=PASS` 或 `REAPPROVAL-REQUIRED` | 唯讀 | 無 |
-| 6 | Smoke Test（SOP §8） | 唯讀 | 無 |
-| 7 | 若 `REAPPROVAL-REQUIRED`：HH 在終端機執行 `dune approve`（Agent 不代為） | HH 本人 | HH 在終端機決定 |
-| 8 | PATH 修改（僅在 HH 另外點名授權時執行，與第 4 步分開） | 寫入使用者 PATH | 使用者 PATH |
+| 2 | `tools/Install-Dune.ps1 -CheckOnly`。若漂移，停止本批，依 §3 第 4 步另行處理並重做預檢 | 唯讀 | 無 |
+| 3 | 手動備份下列檔案，HH 確認靜止，依 SOP §7.2 比對兩份基線 | 唯讀副本 | 備份及樹外證據 |
+| 4 | 安裝 HH 指定 commit 的 Core | 寫入 | Dune home（`installation.json`、`releases\<新 sha>\`、`backups\`）、各註冊專案的 `.claude\settings.local.json`、可能更新的 `CLAUDE.md`（含 PUB-tool，未授權即停），以及已登記全域 `.claude\settings.json`、`.codex\hooks.json`，逐檔授權 |
+| 5 | 先核對 after.json 與交易日誌，再重跑週檢與深入檢查，驗證完整性、唯讀邊界及相容性 | 唯讀 | 樹外證據 |
+| 6 | HH 完成 Native Hook Trust Review，必要時另行核准專案，未核准即停 | HH 本人 | 另行決定 |
+| 7 | 重驗 PASS，執行 Smoke Test（SOP §8），恢復背景活動並重跑週檢 | 驗證 | 樹外證據 |
 
 **不在批次授權內，需另行授權：** 任何未點名的 Hook 設定（包括 OB-SF、PUB-tool，若會觸及則整批停止）、Legacy Relay、Agent Ownership、Merge、推送 main、發布、部署到桌機。
 

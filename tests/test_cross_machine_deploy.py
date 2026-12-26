@@ -404,8 +404,51 @@ class RefsAndCoreTests(Fixture):
                                        for n in ("git.exe", "pwsh.exe"))
         code, data, err = self.check("-Deep")
         self.assertNotEqual(code, 0)
-        self.assertIsNone(data)
+        self.assertEqual((code, data["exitCode"], data["verdict"]), (3, 3, "BLOCKED"))
         self.assertIn("Required application tar.exe", err)
+        self.assertIn("tar.exe", data["toolError"])
+        self.assertIsNone(data["readOnlyBoundary"]["unchanged"])
+        self.assertFalse(data["lease"]["eligibleForWrite"])
+
+    def test_missing_git_is_structured_and_wrapper_stops(self):
+        self.path_env = str(Path(shutil.which("pwsh.exe")).parent)
+        for invoke in (self.check, self.wrapper):
+            code, data, err = invoke()
+            self.assertEqual((code, data["exitCode"], data["verdict"]), (3, 3, "BLOCKED"), err)
+            self.assertIn("git.exe", data["toolError"])
+            self.assertEqual(data["remote"]["evidence"], "NOT-RUN")
+            self.assertEqual(self.ssh_calls(), 0)
+
+    def test_system_tar_precedes_incompatible_path_tar(self):
+        self.approve()
+        (self.fakebin / "tar.exe").write_bytes(b"invalid executable")
+        self.path_env = os.pathsep.join([str(self.fakebin), os.environ["PATH"]])
+        _, data, err = self.check("-Deep")
+        self.assertTrue(data["trustSource"]["exported"], err)
+        self.assertEqual(data["deep"][0]["status"], "PASS")
+
+    def test_repo_python_and_explicit_project_ssh_are_ineligible(self):
+        self.approve()
+        for name in ("git.exe", "python.exe", "ssh.exe"):
+            (self.repo / name).write_bytes(b"invalid executable")
+        self.path_env = os.pathsep.join([str(self.repo), os.environ["PATH"]])
+        _, data, err = self.check("-Deep", "-RemoteAlias", "testbox", "-SshExecutable",
+                                  str(self.repo / "ssh.exe"), alias=None)
+        self.assertEqual(data["deep"][0]["status"], "PASS", err)
+        self.assertEqual(data["remote"]["state"], "SSH-UNAVAILABLE")
+        self.assertEqual(data["remote"]["problems"], ["no eligible ssh.exe"])
+        self.assertEqual(self.ssh_calls(), 0)
+
+    def test_default_ssh_and_python_ignore_relative_and_working_directory(self):
+        self.cwd = self.fakebin
+        for name in ("python.exe", "ssh.exe"):
+            (self.fakebin / name).write_bytes(b"invalid executable")
+        folders = [Path(shutil.which(n)).parent for n in ("git.exe", "pwsh.exe")]
+        self.assertFalse(any((d / "ssh.exe").exists() for d in folders))
+        self.path_env = os.pathsep.join([".", str(self.fakebin), *map(str, folders)])
+        _, data, _ = self.check("-RemoteAlias", "testbox", alias=None)
+        self.assertEqual(data["remote"]["problems"], ["no eligible ssh.exe"])
+        self.assertIn("python not found on PATH: smoke and compatibility cannot run", data["drift"])
 
     def test_divergent_head_and_origin_are_separate_drift(self):
         git(self.repo, "checkout", "-q", "-b", "other")
@@ -889,6 +932,24 @@ def load_helper(path):
 
 
 class InventoryTests(unittest.TestCase):
+    def test_bridge_activity_stops_installation_even_with_authorized_writes(self):
+        inventory = load_helper(DEPLOY / "deployment_inventory.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp).resolve()
+            runtime = tree / ".agent-bridge" / "fixture"
+            runtime.parent.mkdir()
+            runtime.write_bytes(b"quiet")
+            target = tree / "installation.json"
+            policy = {"trees": [str(tree)], "files": [], "allowFiles": [str(target)],
+                      "newBackupRoot": str(tree / "backups")}
+            before = inventory.snapshot(policy)
+            target.write_bytes(b"authorized")
+            self.assertTrue(inventory.compare(policy, before, inventory.snapshot(policy))["withinScope"])
+            runtime.write_bytes(b"active")
+            result = inventory.compare(policy, before, inventory.snapshot(policy))
+            self.assertFalse(result["withinScope"])
+            self.assertEqual(result["unexpected"], [str(runtime)])
+
     def test_install_window_is_independent_of_check_window(self):
         script = DEPLOY / "deployment_inventory.py"
         with tempfile.TemporaryDirectory() as tmp:
@@ -930,6 +991,27 @@ class InventoryTests(unittest.TestCase):
 
 
 class RehearsalTests(unittest.TestCase):
+    def test_no_relative_checkout_or_current_directory_git(self):
+        rh = load_helper(REHEARSAL)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            repo, cwd, trusted = base / "repo", base / "cwd", base / "trusted"
+            binary = "git.exe" if os.name == "nt" else "git"
+            for folder in (repo / "bin", cwd, trusted):
+                folder.mkdir(parents=True)
+                item = folder / binary
+                item.write_bytes(b"never executed")
+                item.chmod(0o755)
+            with mock.patch.object(Path, "cwd", return_value=cwd):
+                bad = os.pathsep.join(["", ".", "relative", str(repo / "bin"), str(cwd)])
+                with self.assertRaises(FileNotFoundError):
+                    rh.resolve_git(repo, bad)
+                selected = rh.resolve_git(repo, bad + os.pathsep + str(trusted))
+                self.assertEqual(selected, str(trusted / binary))
+                with mock.patch.object(subprocess, "run") as called:
+                    rh.FixtureProcesses(selected).run(["git", "version"], check=True)
+                    called.assert_called_once_with([selected, "version"], check=True)
+
     def test_simulated_live_change_fails_rehearsal(self):
         rh = load_helper(REHEARSAL)
         with tempfile.TemporaryDirectory() as tmp:
@@ -1015,6 +1097,16 @@ class DocumentTests(unittest.TestCase):
         self.assertIn("正式部署目標尚未核准", self.preflight)
         self.assertIn("8b8ed60c6ba00c8f3b483890dbc32502bd6f2926", self.preflight)
         self.assertIn("deployment_inventory.py", self.sop)
+
+    def test_preflight_and_batch_require_quiescence_and_path_before_install(self):
+        for file in (self.sop, self.checklist, self.preflight):
+            self.assertIn("PATH 預檢 → 靜止確認 → 安裝前清單 → 授權安裝 → 安裝後清單 → 完整性與相容性驗證 → Native Hook Trust Review → Smoke Test → 恢復背景活動", file)
+            for term in ("Agent Bridge", ".agent-bridge", "quiet.json", "pip", "回滾"):
+                self.assertIn(term, file)
+        batch = self.preflight.split("### 可整批授權")[1].split("**不在批次授權內")[0]
+        self.assertLess(batch.index("-CheckOnly"), batch.index("安裝 HH 指定"))
+        self.assertLess(batch.index("after.json"), batch.index("Native Hook Trust Review"))
+        self.assertLess(batch.index("Native Hook Trust Review"), batch.index("Smoke Test"))
 
     def test_sop_names_every_check_state_and_decision(self):
         for state in ("ABSENT", "RELEASED", "INVALID-LEASE", "NOT-REGULAR", "READ-FAILED", "UNCONFIGURED",

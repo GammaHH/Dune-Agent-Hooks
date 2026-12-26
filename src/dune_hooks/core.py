@@ -283,10 +283,14 @@ def transaction(home, changes, expected=None):
     return {'changed': True, 'backup': str(directory)}
 
 
+# Isolated deployment probes can supply their already resolved absolute executable.
+GIT_EXECUTABLE = 'git'
+
+
 def read_git(root, *args, timeout=15, **options):
     """Local plumbing only. Do not ask the repository to refresh, sign, prompt or fetch."""
     env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': '', 'GIT_TERMINAL_PROMPT': '0'}
-    command = ['git', '--no-pager', '--no-optional-locks', '--no-replace-objects',
+    command = [GIT_EXECUTABLE, '--no-pager', '--no-optional-locks', '--no-replace-objects',
                '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-C', str(root), *args]
     return subprocess.run(command, capture_output=True, env=env, timeout=timeout, **options)
 

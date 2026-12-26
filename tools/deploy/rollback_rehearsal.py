@@ -73,12 +73,47 @@ def state_digest(state):
     return digest_bytes(json.dumps(state, sort_keys=True).encode('utf-8'))
 
 
+def resolve_git(repo=ROOT, search=None):
+    """Resolve Git from explicit absolute PATH entries outside the checkout and current directory."""
+    binary = 'git.exe' if os.name == 'nt' else 'git'
+    cwd = Path.cwd().resolve()
+    for item in (os.environ.get('PATH', '') if search is None else search).split(os.pathsep):
+        folder = Path(item.strip('"') if os.name == 'nt' else item)
+        if not folder.is_absolute():
+            continue
+        path = Path(os.path.abspath(folder / binary))
+        try:
+            target = path.resolve(strict=True)
+            if any(p.parent == cwd or repo.resolve() in p.parents for p in (path, target)):
+                continue
+            if target.is_file() and os.access(target, os.X_OK) and (os.name != 'nt' or target.suffix.lower() == '.exe'):
+                return str(target)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    raise FileNotFoundError('No eligible Git outside the checkout and current directory')
+
+
+class FixtureProcesses:
+    """Bind the historical Core's Git calls without editing its bytes or process-wide PATH."""
+    def __init__(self, git):
+        self.git = git
+
+    def run(self, args, **kwargs):
+        if args[0] == 'git':
+            args = [self.git, *args[1:]]
+        return subprocess.run(args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+
+
 def load_module(path, name):
     sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
+    module.subprocess = FixtureProcesses(resolve_git())
     return module
 
 
@@ -95,7 +130,7 @@ def scene(folder):
     """A fixture project with the comments rule selected, as on the RTX 4050 project."""
     home, project = folder / 'dune-home', folder / 'project'
     project.mkdir(parents=True)
-    git = ['git', '-C', str(project)]
+    git = [resolve_git(), '-C', str(project)]
     env = {**os.environ, 'GIT_AUTHOR_NAME': 'rehearsal', 'GIT_AUTHOR_EMAIL': 'rehearsal@example.invalid',
            'GIT_COMMITTER_NAME': 'rehearsal', 'GIT_COMMITTER_EMAIL': 'rehearsal@example.invalid'}
     subprocess.run(git + ['init', '-q', '-b', 'main'], check=True, capture_output=True)
@@ -116,8 +151,10 @@ def diff(before, after):
 
 def old_core_source(candidate_root):
     """The earlier Core exactly as committed; the rehearsal never takes it from the working tree."""
-    data = subprocess.run(['git', '-C', str(candidate_root), 'show', OLD_COMMIT + ':src/dune_hooks/core.py'],
-                          capture_output=True, check=True).stdout
+    data = subprocess.run([resolve_git(candidate_root), '--no-replace-objects', '--no-optional-locks', '-C',
+                           str(candidate_root), 'show', OLD_COMMIT + ':src/dune_hooks/core.py'],
+                          capture_output=True, check=True, env={**os.environ, 'GIT_NO_LAZY_FETCH': '1',
+                                                               'GIT_ALLOW_PROTOCOL': '', 'GIT_TERMINAL_PROMPT': '0'}).stdout
     return data
 
 
@@ -320,6 +357,7 @@ def main(argv=None):
         (sim / 'deploy-lease.json').write_text('{"holder": "x"}', encoding='utf-8')
         checks['live-sensitivity-control'] = measure(sim) != sim_before
         try:
+            core.GIT_EXECUTABLE = resolve_git()
             run_stages(core, base / 'stages', report, checks)
             run_upgrade(core, ROOT, base, report, checks, agent_home_note=None)
             run_fault_matrix(core, ROOT, base, report, checks)
