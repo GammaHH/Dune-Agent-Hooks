@@ -586,7 +586,8 @@ def compat(root, home):
         info['predictedApproval'] = 'unavailable' if proof is None else predicted(
             info, work['policy'], proof, recorded[info['agent']])
     plan = [{'order': 1, 'command': 'dune update --check --all', 'effect': 'read-only preview', 'authorization': 'none'}]
-    if any(info['relationToCli'] == 'upgrade' for info in cores):
+    if (any(info['relationToCli'] == 'upgrade' for info in cores)
+            and all(info['relationToCli'] in ('current', 'upgrade') for info in cores)):
         plan.append({'order': 2, 'command': 'dune update --all', 'effect': 'installs the CLI Core and changes hook definitions',
                      'authorization': 'explicit; native hook review follows'})
     for info in cores:

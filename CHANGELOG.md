@@ -3,6 +3,7 @@
 ## 0.2.0 (unreleased candidate) - Deployment readiness (D01-D04)
 
 - **Changed meaning:** `policy review` sets `enforceable` to false when a selected analyzer has no parser, no Node, a wrong pin or an all-zero pin. The former meaning (a built-in rule contract exists) is now `ruleContractSupported`. The new `readiness` object separates contract, schema, analyzer availability, parser pin, approval and runtime readiness. Review still executes nothing.
+- Verify installed Core bytes against the release directory. Suppress batch update advice for mixed unsafe orders and distinguish Git query failures from an untracked adapter.
 - **Changed meaning:** `updateAvailable` is true only for a provably newer Core. Different bytes alone no longer count. `update` and `install` refuse a downgrade, and refuse a Core of unknown order unless it is named with `--accept-core`. See [versioning](docs/versioning.md).
 - `diagnose` lists every `dune` on PATH with its Core identity and warns about duplicates and older commands. The approval text warns when a pinned analyzer cannot run.
 - `init` and `diagnose` report whether Git tracks the adapter, which ignore rule matches it, and whether policy history and rollback are available.

@@ -150,6 +150,63 @@ class CoreOrder(Dune):
         for data in (b'not python (', b'VERSION = make()\n', b'\xff\xfe', b"VERSION = '9.0.0'\nRULES = {'a': {}}\n"):
             self.assertEqual(core.core_relation(self.current, data), 'unordered', data)
 
+    def test_incomplete_and_malformed_declarations_are_unordered(self):
+        for data in (None, b"VERSION='0.1.0'\n", b"VERSION='0.1.0'\nRULES={1:{'contract':1}}\n",
+                     self.current + b"\nVERSION='0.1.0'\n", self.current.replace(b"ADAPTER_SCHEMA = 1", b"ADAPTER_SCHEMA = 0")):
+            self.assertEqual(core.core_relation(data, self.current), 'unordered')
+
+    def test_matching_release_directory_does_not_prove_integrity(self):
+        self.ok('install', *self.scope)
+        record = json.loads((self.home / 'installation.json').read_bytes())['agents']['claude']
+        path = Path(record['core'])
+        self.assertEqual(core.installed_relation(record, self.current), 'current')
+        for data in (None, b'not the registered bytes'):
+            if data is None:
+                path.unlink()
+            else:
+                path.write_bytes(data)
+            self.assertEqual(core.installed_relation(record, self.current), 'unordered')
+            item = json.loads(self.ok('update', '--check', '--all'))['scopes'][0]
+            self.assertEqual((item['relation'], item['updateAvailable']), ('unordered', False))
+            status = json.loads(self.ok('diagnose', '--all'))['agents']['claude']
+            self.assertEqual((status['coreRelation'], status['coreHashValid']), ('unordered', False))
+
+    def test_invalid_registration_never_counts_as_current_or_upgrade(self):
+        for invalid in (None, {}, {'core': None}, {'core': ''}):
+            self.assertEqual(core.installed_relation(invalid, self.current), 'unordered')
+            with self.assertRaises(ValueError):
+                core.check_replacement(invalid, self.current, core.digest(self.current))
+            CORE.save(self.home / 'installation.json', {'schemaVersion': 1, 'agents': {'claude': invalid}})
+            code, out, err = self.dune('update', '--check', *self.scope)
+            self.assertEqual(code, 1)
+            self.assertFalse(out)
+            self.assertIn('Invalid installation manifest', err)
+
+    def test_divergent_requires_candidate_digest_for_install_and_update(self):
+        self.ok('install', *self.scope)
+        next_core = self.fewer(released('9.0.0'))
+        before = self.deployed()
+        with self.using(next_core):
+            for command in ('install', 'update'):
+                for extra in ([], ['--accept-core', CORE.digest(self.current)]):
+                    code, _, err = self.dune(command, *self.scope, *extra)
+                    self.assertEqual(code, 1)
+                    self.assertIn('divergent', err)
+            self.assertEqual(before, self.deployed())
+            self.assertTrue(json.loads(self.ok('install', *self.scope, '--accept-core', CORE.digest(next_core)))['changed'])
+
+    def test_mixed_order_does_not_offer_batch_update(self):
+        self.init()
+        for agent, folder, version in (('claude', self.claude, '0.1.0'), ('codex', self.codex, '9.0.0')):
+            with self.using(released(version)):
+                self.ok('install', '--agent', agent, '--global', '--agent-home', folder)
+        report = lifecycle.compat(self.repo, self.home)
+        self.assertCountEqual([c['relationToCli'] for c in report['installedCores']], ['upgrade', 'downgrade'])
+        self.assertNotIn('dune update --all', [step['command'] for step in report['upgradePlan']])
+        before = self.deployed()
+        self.assertEqual(self.dune('update', '--all')[0], 1)
+        self.assertEqual(self.deployed(), before)
+
     def test_update_refuses_a_downgrade_and_writes_nothing(self):
         self.ok('install', *self.scope)
         before, older = self.deployed(), released('0.1.0')
@@ -307,6 +364,23 @@ class Tracking(Dune):
         self.assertEqual(state['ignoreRule']['pattern'], '/.dune-hook.json')
         self.assertIn('tracked although', state['message'])
 
+    def test_tracking_errors_are_not_untracked_or_missing_history(self):
+        real = subprocess.run
+        for operation in ('ls-files', 'rev-parse', 'ls-tree', 'log'):
+            def fail_one(cmd, **options):
+                if operation in cmd:
+                    return subprocess.CompletedProcess(cmd, 128, b'', b'unavailable')
+                return real(cmd, **options)
+            with self.subTest(operation=operation), patch.object(cli.subprocess, 'run', fail_one):
+                with self.assertRaisesRegex(ValueError, 'unknown'):
+                    self.state()
+
+    def test_diagnose_reports_tracking_before_adapter_creation(self):
+        self.write('.gitignore', '/.dune-hook.json\n')
+        deployment = json.loads(self.ok('diagnose', '--project', self.repo))['deployment']
+        self.assertEqual(deployment['adapter'], 'absent')
+        self.assertTrue(deployment['tracking']['ignored'])
+
     def test_a_repository_without_commits(self):
         fresh = self.make_repo(self.directory / 'fresh', commit=False)
         state = cli.adapter_tracking(fresh)
@@ -369,6 +443,13 @@ class Encoding(Dune):
                 self.assertEqual(failed.returncode, 1)
                 self.assertIn('不存在', failed.stderr.decode('utf-8', 'replace'))
                 (other / '.dune-hook.json').unlink()
+
+    def test_redirected_error_is_separate_from_json(self):
+        for encoding in ('cp950', 'utf-8'):
+            proc = self.run_cli({'PYTHONIOENCODING': encoding}, 'diagnose', '--project', self.named / '不存在')
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(proc.stdout, b'')
+            self.assertTrue(proc.stderr.decode('utf-8').strip())
 
     def test_python_text_capture_with_the_host_code_page(self):
         for encoding in ('utf-8', 'cp950', 'cp1252'):

@@ -98,25 +98,36 @@ def release_key(version):
 
 def core_identity(data):
     """Declared version and contracts of a Core, from its source text. Nothing is imported or run."""
-    found = {'VERSION': None, 'ADAPTER_SCHEMA': 0, 'RULES': {}, 'ANALYZERS': {}}
+    # Pre-analyzer 0.1.0 releases (including 504ddbea) have no ANALYZERS declaration.
+    found = {'VERSION': None, 'ADAPTER_SCHEMA': None, 'RULES': None, 'ANALYZERS': {}}
+    declared = set()
     for node in ast.parse(data).body:
         if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
                 and node.targets[0].id in found):
             continue
+        name = node.targets[0].id
+        if name in declared:
+            raise ValueError('Duplicate Core identity field: ' + name)
+        declared.add(name)
         if isinstance(node.value, ast.Dict):
             table = {}
             for key, value in zip(node.value.keys, node.value.values):
                 numbers = [v.value for k, v in zip(value.keys, value.values) if isinstance(k, ast.Constant)
                            and k.value == 'contract' and isinstance(v, ast.Constant) and type(v.value) is int
                            ] if isinstance(value, ast.Dict) else []
-                if not isinstance(key, ast.Constant) or len(numbers) != 1:
+                if (not isinstance(key, ast.Constant) or not isinstance(key.value, str) or not key.value
+                        or key.value in table or len(numbers) != 1 or numbers[0] < 1):
                     raise ValueError(node.targets[0].id + ' is not a literal contract table')
                 table[key.value] = numbers[0]
             found[node.targets[0].id] = table
         elif isinstance(node.value, ast.Constant):
             found[node.targets[0].id] = node.value.value
+        else:
+            raise ValueError('Non-literal Core identity field: ' + name)
     if (release_key(found['VERSION']) is None or type(found['ADAPTER_SCHEMA']) is not int
-            or not isinstance(found['RULES'], dict) or not isinstance(found['ANALYZERS'], dict)):
+            or found['ADAPTER_SCHEMA'] < 1 or not isinstance(found['RULES'], dict)
+            or not isinstance(found['ANALYZERS'], dict)
+            or ('ANALYZERS' not in declared and found['VERSION'] != '0.1.0')):
         raise ValueError('Core does not declare a literal version and contracts')
     contracts = {'schema': found['ADAPTER_SCHEMA'], **{'rule:' + n: c for n, c in found['RULES'].items()},
                  **{'analyzer:' + n: c for n, c in found['ANALYZERS'].items()}}
@@ -129,6 +140,8 @@ def core_relation(installed, candidate):
     current: same bytes. upgrade: a higher version, or the same version with more contracts, that drops no contract.
     downgrade: a lower version, or the same version with only fewer or older contracts. divergent: contracts are lost
     although the version is not lower. unordered: nothing declared tells the two apart, or one cannot be read."""
+    if not isinstance(installed, bytes) or not isinstance(candidate, bytes):
+        return 'unordered'
     if installed == candidate:
         return 'current'
     try:
@@ -147,15 +160,22 @@ def core_relation(installed, candidate):
 
 def installed_relation(entry, candidate):
     """core_relation for a manifest entry; an installed Core that is missing or altered cannot be ordered."""
+    if not isinstance(entry, dict) or not isinstance(entry.get('core'), str) or not entry['core']:
+        return 'unordered'
     path = Path(entry['core'])
-    if path.parent.name == digest(candidate):
-        return 'current'
-    data = path.read_bytes() if path.is_file() else None
-    return core_relation(data, candidate) if data is not None and digest(data) == path.parent.name else 'unordered'
+    try:
+        data = path.read_bytes() if path.is_file() else None
+    except (OSError, ValueError):
+        return 'unordered'
+    if data is None or digest(data) != path.parent.name:
+        return 'unordered'
+    return core_relation(data, candidate)
 
 
 def check_replacement(entry, candidate, accepted):
     """Refuse to replace an installed Core by an older one, or by one of unknown order nobody named explicitly."""
+    if not isinstance(entry, dict) or not isinstance(entry.get('core'), str) or not entry['core']:
+        raise ValueError('Invalid Core in installation manifest')
     relation, sha = installed_relation(entry, candidate), digest(candidate)
     if relation in ('current', 'upgrade') or (relation != 'downgrade' and accepted == sha):
         return
@@ -3082,6 +3102,8 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
             if projects and agent == 'codex' and config.get('disableAllHooks'):
                 raise ValueError('Global hooks are disabled; legacy migration refused')
             previous = store.get(key)
+            if key in store and not (isinstance(previous, dict) and previous):
+                raise ValueError('Invalid entry in installation manifest')
             if action == 'remove' and store is local and not Path(key).exists():
                 store.pop(key, None)  # Deleted worktree: only the manifest entry remains.
                 continue

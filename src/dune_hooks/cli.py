@@ -214,7 +214,10 @@ def adapter_tracking(root):
 
     def git(*args, **options):
         return subprocess.run(['git', '-C', str(root), *args], capture_output=True, timeout=30, **options)
-    tracked = git('ls-files', '--error-unmatch', '--', name).returncode == 0
+    index = git('ls-files', '--error-unmatch', '--', name)
+    if index.returncode not in (0, 1):
+        raise ValueError('Adapter tracking unknown: git ls-files failed')
+    tracked = index.returncode == 0
     matched = git('check-ignore', '--no-index', '-v', '-z', '--stdin', input=name.encode() + b'\0')
     if matched.returncode not in (0, 1):
         raise ValueError('git check-ignore failed: ' + matched.stderr.decode('utf-8', 'replace').strip())
@@ -223,12 +226,21 @@ def adapter_tracking(root):
         source, line, pattern = (part.decode('utf-8', 'replace') for part in matched.stdout.split(b'\0')[:3])
         if not pattern.startswith('!'):
             rule = {'source': source, 'line': int(line), 'pattern': pattern}
-    committed = git('rev-parse', '--verify', '--quiet', 'HEAD:' + name).returncode == 0
-    history = committed or bool(git('log', '-1', '--format=%H', 'HEAD', '--', name).stdout.strip())
+    head = git('rev-parse', '--verify', '--quiet', 'HEAD')
+    if head.returncode not in (0, 1):
+        raise ValueError('Adapter history unknown: cannot resolve HEAD')
+    committed = history = False
+    if head.returncode == 0:
+        tree = git('ls-tree', '--name-only', 'HEAD', '--', name)
+        log = git('log', '-1', '--format=%H', 'HEAD', '--', name)
+        if tree.returncode or log.returncode:
+            raise ValueError('Adapter history unknown: cannot read tree or log')
+        committed = bool(tree.stdout.strip())
+        history = bool(log.stdout.strip())
     where = f"{rule['source']}:{rule['line']} `{rule['pattern']}`" if rule else ''
     if rule and not tracked:
-        message = (f'{name} is ignored by {where}: Git will not add or list it, so it is not shared and policy history and '
-                   f'rollback cannot see it. To track it, add an exception (!/{name}) after that rule or run '
+        message = (f'{name} is ignored by {where}: Git will not add or list it, so new changes will not be shared. '
+                   f'To track it, add an exception (!/{name}) after that rule or run '
                    f'`git add -f {name}`. Dune does not change this rule')
     elif rule:
         message = f'{name} is tracked although {where} matches it; if it is ever untracked, adding it again needs `git add -f`'
@@ -532,11 +544,17 @@ def installed_version(entry):
 def update_check(home, codex, claude, claude_projects, codex_projects):
     """Read-only preview: nothing is written, locked or approved."""
     state = core.read_json(home / 'installation.json', {'agents': {}})
+    if (not isinstance(state, dict) or not isinstance(state.get('agents'), dict)
+            or not isinstance(state.get('claudeProjects', {}), dict)):
+        raise ValueError('Invalid installation manifest')
     content = Path(core.__file__).read_bytes()
     current = core.digest(content)
     scopes = []
 
-    def compared(scope, entry):
+    def compared(scope, entry, present=True):
+        if present and (not isinstance(entry, dict) or not isinstance(entry.get('core'), str)
+                        or not entry['core']):
+            raise ValueError('Invalid installation manifest entry for ' + scope)
         relation = core.installed_relation(entry, content) if entry else None
         return {'scope': scope, 'installedCore': Path(entry['core']).parent.name if entry else None,
                 'installedVersion': installed_version(entry), 'relation': relation,
@@ -546,9 +564,9 @@ def update_check(home, codex, claude, claude_projects, codex_projects):
             scopes.append(compared('global ' + agent, entry))
     for root in claude_projects:
         entry = state.get('claudeProjects', {}).get(str(Path(root)))
-        scopes.append(compared(f'claude project {root}', entry))
+        scopes.append(compared(f'claude project {root}', entry, str(Path(root)) in state.get('claudeProjects', {})))
     for root in codex_projects:
-        scopes.append(compared(f'codex guidance {root}', None))
+        scopes.append(compared(f'codex guidance {root}', None, False))
     roots = {Path(r) for r in claude_projects} | {Path(r) for r in codex_projects}
     roots |= {Path(k.partition(':')[2]) for k in core.read_json(home / 'approvals.json', {})}
     projects = []
@@ -766,6 +784,7 @@ def deployment(home, root):
     active = sorted(set(state.get('agents', {})) | ({'claude'} if str(root) in state.get('claudeProjects', {}) else set()))
     report = {'root': str(root), 'approval': {a: core.governance(home, root, a)['approval'] for a in core.AGENTS},
               'issues': [], 'next': []}
+    report['tracking'] = adapter_tracking(root)
     if not core.adapter_present(root):
         report['adapter'] = 'absent'
         return report
@@ -778,7 +797,6 @@ def deployment(home, root):
         issues.append('adapter invalid: ' + str(error))
         return report
     report['adapter'] = 'valid'
-    report['tracking'] = adapter_tracking(root)
     if 'comments' in rules and not core.has_commit(root, rules['comments']['base']):
         shallow = core.git_output(root, 'rev-parse', '--is-shallow-repository').strip() == b'true'
         issues.append(f"git history: comments base {rules['comments']['base'][:12]} is unavailable"
