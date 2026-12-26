@@ -289,16 +289,21 @@ GIT_EXECUTABLE = None
 
 def trusted_git(root, search=None):
     """Select Git without an implicit current-directory search, including before rev-parse."""
-    start = Path(root).absolute()
-    # A non-repository can be the ancestor of the whole Git installation.
-    project = next((d for d in (start, *start.parents) if (d / '.git').exists()), None)
+    # A link can enter a checkout below its .git marker. Check both paths, but
+    # never exclude the entire subtree of an unrelated, non-repository parent.
+    written = Path(root).absolute()
+    projects = set()
+    for start in {written, Path(os.path.realpath(written))}:
+        project = next((d for d in (start, *start.parents) if (d / '.git').exists()), None)
+        if project is not None:
+            projects.add(project)
     binary = 'git.exe' if os.name == 'nt' else 'git'
     if GIT_EXECUTABLE is not None:
         explicit = Path(GIT_EXECUTABLE)
         if not explicit.is_absolute() or os.path.normcase(explicit.name) != binary:
             raise FileNotFoundError('Invalid deployment Git path')
         search = str(explicit.parent)
-    found, _ = path_executable(project, (binary,), search, exclude_cwd=True)
+    found, _ = path_executable(projects, (binary,), search, exclude_cwd=True)
     if found is None:
         raise FileNotFoundError('No eligible Git on PATH outside the project and current directory')
     return found
@@ -1216,7 +1221,7 @@ def trusted_node(root, search=None):
 
     Node itself is not pinned: that the directories on PATH hold a genuine Node is an external deployment assumption.
     The resolved real path is what runs, so a link swapped after this check changes nothing the check already saw."""
-    found, refused = path_executable(root, NODE_NAMES, search)
+    found, refused = path_executable((root,), NODE_NAMES, search)
     if found:
         return found, None
     where = f'; the only candidate is inside the project ({refused[0]})' if refused else ''
@@ -1224,8 +1229,8 @@ def trusted_node(root, search=None):
                   'searched, and the working directory is not either)' + where)
 
 
-def path_executable(root, names, search, *, exclude_cwd=False):
-    roots = {os.path.realpath(root), os.path.abspath(root)} if root is not None else set()
+def path_executable(projects, names, search, *, exclude_cwd=False):
+    roots = {path for root in projects for path in (os.path.realpath(root), os.path.abspath(root))}
     cwd = os.path.normcase(os.path.realpath(os.getcwd())) if exclude_cwd else None
     walked = os.environ.get('PATH', '') if search is None else search
     refused = []

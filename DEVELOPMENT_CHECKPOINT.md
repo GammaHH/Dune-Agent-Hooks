@@ -27,6 +27,10 @@ validation also has an independent project-only negative control. The full suite
 912bd57 exposed an in-process rehearsal leaking its Git selection to a later diagnostic.
 The rehearsal now restores the previous selection on every exit from the scenario block.
 
+Review of 2312a84 confirmed H01-06. The H01-07 follow-up checks both the supplied
+path and its resolved ancestors when a directory link enters a checkout below its
+Git metadata. The lookup regression never launches the fixture executables.
+
 Full regression, exact-SHA CI and reviewer decisions must be read from the candidate evidence.
 No deployment, PATH change, native approval, real peer test, release or merge is implied.
 

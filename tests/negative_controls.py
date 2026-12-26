@@ -1163,6 +1163,8 @@ MUTATIONS += [
      'if False:', REGISTRATION),
     ('registration-report-omitted', "'coreStatus': 'invalid-registration',", '',
      REGISTRATION),
+    ('git-directory-alias', 'for start in {written, Path(os.path.realpath(written))}:', 'for start in {written}:',
+     DIAGNOSTIC + 'test_git_selection_checks_both_sides_of_a_directory_link'),
     ('nonrepo-git-child', "if (d / '.git').exists()), None)", "if (d / '.git').exists()), start)",
      DIAGNOSTIC + 'test_outside_repository_stop_allows_git_in_a_child_directory'),
     ('registration-local-batch', 'if not reporting:\n        for root, entry', 'if False:\n        for root, entry',

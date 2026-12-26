@@ -133,6 +133,35 @@ class Diagnostics(Dune):
             self.assertIsNone(data['deployment']['tracking']['tracked'])
             self.assertIn('No eligible Git', data['deployment']['tracking']['message'])
 
+    def test_git_selection_checks_both_sides_of_a_directory_link(self):
+        nested = self.repo / 'nested'
+        nested.mkdir()
+        alias = self.directory / 'alias'
+        if os.name == 'nt':
+            subprocess.run([os.environ['COMSPEC'], '/d', '/c', 'mklink', '/J', str(alias), str(nested)],
+                           check=True, capture_output=True, timeout=15)
+            self.addCleanup(alias.rmdir)
+        else:
+            alias.symlink_to(nested, target_is_directory=True)
+            self.addCleanup(alias.unlink)
+        self.assertEqual(alias.resolve(), nested)
+        binary = 'git.exe' if os.name == 'nt' else 'git'
+        outside = self.directory / 'trusted'
+        inside = self.repo / 'tools'
+        for folder in (inside, outside):
+            folder.mkdir()
+            fixture = folder / binary
+            fixture.write_bytes(b'lookup only')
+            fixture.chmod(0o755)
+        search = os.pathsep.join([str(inside), str(outside)])
+        with patch.object(subprocess, 'run') as run:
+            for start in (nested, alias):
+                with self.subTest(start=start):
+                    self.assertEqual(core.trusted_git(start, search), str((outside / binary).resolve()))
+                    with self.assertRaises(FileNotFoundError):
+                        core.trusted_git(start, str(inside))
+            run.assert_not_called()
+
     def test_outside_repository_stop_allows_git_in_a_child_directory(self):
         # This is an isolated installed Core. Make the only Git on the child's PATH
         # reachable through a subdirectory of a non-repository, as in a user profile.
