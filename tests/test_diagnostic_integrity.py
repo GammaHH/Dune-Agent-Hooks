@@ -84,6 +84,7 @@ class Diagnostics(Dune):
     def test_git_failures_preserve_registration_path_and_adapter_diagnostics(self):
         self.init()
         self.ok('install', '--agent', 'claude', '--global', '--agent-home', self.claude)
+        self.ok('install', '--agent', 'claude', '--project', self.repo)
         warnings = {'warnings': ['duplicate command'], 'installations': [], 'duplicates': True}
         for name, bad in [('index', b'corrupt index'), ('HEAD', b'9' * 40 + b'\n'), ('HEAD', b'broken\n')]:
             with self.subTest(metadata=name, bad=bad):
@@ -96,6 +97,7 @@ class Diagnostics(Dune):
                 self.assertEqual((code, err), (0, ''))
                 report = json.loads(out)
                 self.assertTrue(report['agents']['claude']['definitionsIntact'])
+                self.assertTrue(report['claudeProjects'][str(self.repo)]['definitionsIntact'])
                 self.assertEqual(report['cli'], warnings)
                 info = report['deployment']
                 self.assertIn(info['tracking']['message'], info['issues'])

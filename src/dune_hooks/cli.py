@@ -871,7 +871,8 @@ def cmd_diagnose(args, home, ask, tty):
         except (TrackingError, OSError, subprocess.SubprocessError) as error:
             if marker is None:
                 raise
-            result = core.diagnose(home, codex, claude)
+            local = [p for p in claude_projects if Path(p) == marker]
+            result = core.diagnose(home, codex, claude, claude_projects=local)
             detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else str(error)
             tracking = tracking_unknown(detail.strip() or str(error))
             result['deployment'] = {'root': str(marker), 'adapter': 'unavailable',
