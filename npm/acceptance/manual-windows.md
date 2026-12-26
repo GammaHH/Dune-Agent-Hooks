@@ -11,7 +11,7 @@ real PowerShell 7 or Windows Terminal window. Nothing in it touches your real Cl
 
 ```powershell
 # From the integration root, after verifying the candidate identity.json and checkout SHA
-pwsh -NoProfile -File .\npm\acceptance\New-Fixture.ps1 -Package .\.local\<run>\b-pkg-tarball\gammahh-dune-0.1.0.tgz
+pwsh -NoProfile -File .\npm\acceptance\New-Fixture.ps1 -Package .\.local\<run>\b-pkg-tarball\gammahh-dune-0.2.0.tgz
 ```
 
 Open a **new** terminal and run the first printed line (`. ...\enter.ps1; Set-Location ...`).

@@ -102,8 +102,9 @@ folder), `tampered`, `missing`, `outside-releases` (lexically outside the releas
 Only a verified, parsed Core produces a prediction: `current`, `stale`, `missing`, or
 `incompatible: installed Core does not support <rules>`. Anything else is `unknown`, never compatible.
 
-The upgrade plan lists `dune update --check --all`, `dune update --all` and `dune approve` for a human
-to run. Nothing is executed, installed or approved.
+The plan starts with `dune update --check --all`. It suggests `dune update --all` only when every
+listed scope is current or upgradable and at least one needs an upgrade. Other orders get review
+guidance. Pending approvals get human approval steps. The plan executes nothing.
 
 ## Limitations
 

@@ -3118,7 +3118,9 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
                     for group in current:
                         if any(h == expected for h in group['hooks']) and set(group) != {'hooks'}:
                             raise ValueError('Owned hook group modified; explicit review required')
-                if action != 'remove':
+                # Only repair a missing copy of the exact registered target.
+                repair = previous.get('core') == str(core) and expected_bytes[core] is None
+                if action != 'remove' and not repair:
                     check_replacement(previous, content, accept_core)
                 config = remove_handlers(config, lambda h: h == previous['handler'])
             if action == 'remove':

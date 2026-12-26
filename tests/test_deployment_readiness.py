@@ -171,6 +171,37 @@ class CoreOrder(Dune):
             status = json.loads(self.ok('diagnose', '--all'))['agents']['claude']
             self.assertEqual((status['coreRelation'], status['coreHashValid']), ('unordered', False))
 
+    def test_repair_only_the_missing_registered_target(self):
+        self.ok('install', *self.scope)
+        record = json.loads((self.home / 'installation.json').read_bytes())['agents']['claude']
+        path = Path(record['core'])
+        for command in ('update', 'install'):
+            path.unlink()
+            before = self.deployed()
+            with self.using(self.current + b'\n'):
+                code, _, err = self.dune(command, *self.scope)
+                self.assertEqual(code, 1)
+                self.assertIn('unordered', err)
+                self.assertEqual(before, self.deployed())
+            self.ok(command, *self.scope)
+            self.assertEqual(path.read_bytes(), self.current)
+        path.write_bytes(b'altered')
+        before = self.deployed()
+        code, _, err = self.dune('update', *self.scope, '--accept-core', CORE.digest(self.current))
+        self.assertEqual(code, 1)
+        self.assertIn('Immutable core modified', err)
+        self.assertEqual(before, self.deployed())
+
+    def test_invalid_entries_cannot_create_an_installation(self):
+        for invalid in (None, {}, []):
+            CORE.save(self.home / 'installation.json', {'schemaVersion': 1, 'agents': {'claude': invalid}})
+            before = self.deployed()
+            for action in ('install', 'update'):
+                code, _, err = self.dune(action, *self.scope)
+                self.assertEqual(code, 1)
+                self.assertIn('Invalid entry in installation manifest', err)
+                self.assertEqual(before, self.deployed())
+
     def test_invalid_registration_never_counts_as_current_or_upgrade(self):
         for invalid in (None, {}, {'core': None}, {'core': ''}):
             self.assertEqual(core.installed_relation(invalid, self.current), 'unordered')

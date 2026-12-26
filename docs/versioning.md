@@ -35,6 +35,11 @@ An older `dune` that is already installed keeps its own code. The 0.1.0 CLIs com
 offer, and perform, a downgrade of a newer Core. This version detects such a command on PATH and warns about it. It does
 not remove it, block it or change PATH. Until the old command is removed by hand, call the intended one by its full path.
 
+A missing Core is reported as unordered. An authorized install or update can restore the exact
+missing target registered for that scope from the same CLI bytes. A modified immutable target
+remains an error. A new scope has no previous Core to compare, so an older CLI can create a mixed
+installation. Check the running CLI and each scope before adding one.
+
 ## Version and release policy
 
 Several different Cores were all called 0.1.0, which is why their order could not be told. From 0.2.0:
