@@ -15,6 +15,11 @@ Private execution records stay in the dedicated workspace under .local/Hardening
 - D covers R2-N01 and N03 through N07. Tool resolution, blocked JSON, measurement quiescence,
   preflight ordering and rollback rehearsal are exercised only with isolated fixtures.
 
+The first cross-review requested changes on ee0b3fb. H01-01 through H01-04 cover isolated
+registration reporting, absolute Git selection, recovery advice and additional controls. H01-05
+remains a limitation for malformed non-Git JSON. Tests close intentionally leaked pipes only
+after the mutation has been measured. The installed Core reader lifecycle is unchanged.
+
 Full regression, exact-SHA CI and reviewer decisions must be read from the candidate evidence.
 No deployment, PATH change, native approval, real peer test, release or merge is implied.
 

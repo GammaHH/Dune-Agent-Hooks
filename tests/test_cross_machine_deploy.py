@@ -419,6 +419,17 @@ class RefsAndCoreTests(Fixture):
             self.assertEqual(data["remote"]["evidence"], "NOT-RUN")
             self.assertEqual(self.ssh_calls(), 0)
 
+    def test_tools_reached_through_a_junction_are_ineligible(self):
+        self.approve()
+        alias = self.base / "alias"
+        (self.fakebin / "python.exe").write_bytes(b"invalid executable")
+        subprocess.run([os.environ["COMSPEC"], "/d", "/c", "mklink", "/J", str(alias), str(self.fakebin)],
+                       check=True, capture_output=True, timeout=15)
+        self.path_env = os.pathsep.join([str(alias), os.environ["PATH"]])
+        _, data, err = self.check("-Deep")
+        self.assertEqual(data["deep"][0]["status"], "PASS", err)
+        self.assertTrue(data["readOnlyBoundary"]["unchanged"])
+
     def test_system_tar_precedes_incompatible_path_tar(self):
         self.approve()
         (self.fakebin / "tar.exe").write_bytes(b"invalid executable")

@@ -5,7 +5,7 @@ import subprocess
 from unittest.mock import patch
 
 from test_dune_cli import Dune
-from dune_hooks import cli, core, lifecycle
+from dune_hooks import cli, core, lifecycle, proposals
 
 
 def snapshot(root):
@@ -106,6 +106,51 @@ class Diagnostics(Dune):
                 self.assertIn('unknown', info['tracking']['message'])
                 self.assertEqual(path.read_bytes(), bad)
                 path.write_bytes(data)
+
+    def test_git_selection_ignores_checkout_cwd_and_relative_entries(self):
+        binary = 'git.exe' if os.name == 'nt' else 'git'
+        nested = self.repo / 'subdir'
+        cwd = self.directory / 'cwd'
+        tools = self.directory / 'tools'
+        for folder in (nested, cwd, tools, self.repo):
+            folder.mkdir(exist_ok=True)
+            fake = folder / binary
+            fake.write_bytes(b'never executed')
+            fake.chmod(0o755)
+        unsafe = os.pathsep.join(['', '.', 'relative', str(cwd), str(self.repo), str(nested)])
+        with patch.object(os, 'getcwd', return_value=str(cwd)), patch.object(subprocess, 'run') as called:
+            with patch.dict(os.environ, {'PATH': unsafe}):
+                with self.assertRaises(FileNotFoundError):
+                    core.read_git(nested, 'rev-parse', '--show-toplevel')
+                called.assert_not_called()
+            with patch.dict(os.environ, {'PATH': unsafe + os.pathsep + str(tools)}):
+                core.read_git(nested, 'rev-parse', '--show-toplevel')
+                self.assertEqual(called.call_args.args[0][0], str((tools / binary).resolve()))
+        with patch.dict(os.environ, {'PATH': str(self.repo)}):
+            data = json.loads(self.ok('diagnose', '--project', nested))
+            self.assertIsNone(data['deployment']['tracking']['tracked'])
+            self.assertIn('No eligible Git', data['deployment']['tracking']['message'])
+
+    def test_wrong_root_does_not_redirect_diagnostics(self):
+        with patch.object(core, 'project_root', return_value=self.directory):
+            report = json.loads(self.ok('diagnose', '--project', self.repo))
+        self.assertEqual(report['deployment']['root'], str(self.repo))
+        self.assertIn('different root', report['deployment']['tracking']['message'])
+        self.assertIsNone(report['deployment']['tracking']['tracked'])
+
+    def test_ignore_probe_failure_cannot_authorize_a_write(self):
+        error = subprocess.CompletedProcess(['git'], 128, stderr=b'broken index')
+        with patch.object(core, 'read_git', return_value=error):
+            with self.assertRaisesRegex(ValueError, 'Evidence ignore status unknown: broken index'):
+                cli.gitignore_update(self.repo)
+
+    def test_unknown_tracking_is_an_incomplete_discovery_report(self):
+        deployment = {'root': str(self.repo), 'adapter': 'valid', 'issues': [], 'tracking': {'tracked': False}}
+        data = {'deployment': deployment, 'agents': {}, 'versions': {}}
+        result = {'exitCode': 0, 'result': data}
+        self.assertEqual(proposals.inspection_status(['diagnose'], result, self.repo, {}), 'success')
+        deployment['tracking'] = cli.tracking_unknown('broken index')
+        self.assertEqual(proposals.inspection_status(['diagnose'], result, self.repo, {}), 'invalid-report')
 
     def test_unrelated_programming_errors_are_not_tracking_failures(self):
         with patch.object(cli, 'adapter_tracking', side_effect=RuntimeError('unrelated')):

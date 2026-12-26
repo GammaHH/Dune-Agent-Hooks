@@ -287,6 +287,9 @@ class PipeLifecycle(unittest.TestCase):
 
     def test_mutation_without_reader_cleanup_is_detected(self):
         ev = self.run_scenario(module=mutant_core())
+        # Close only after measuring and asserting the deliberately broken reader cleanup.
+        self.addCleanup(ev['proc'].stdout.close)
+        self.addCleanup(ev['proc'].stderr.close)
         self.assertEqual(self.trigger_problems(ev), [])
         problems = self.cleanup_problems(ev)
         self.assertIn('stream not closed: stderr, stdout', problems)

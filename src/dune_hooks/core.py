@@ -284,13 +284,29 @@ def transaction(home, changes, expected=None):
 
 
 # Isolated deployment probes can supply their already resolved absolute executable.
-GIT_EXECUTABLE = 'git'
+GIT_EXECUTABLE = None
+
+
+def trusted_git(root, search=None):
+    """Select Git without an implicit current-directory search, including before rev-parse."""
+    start = Path(root).absolute()
+    project = next((d for d in (start, *start.parents) if (d / '.git').exists()), start)
+    binary = 'git.exe' if os.name == 'nt' else 'git'
+    if GIT_EXECUTABLE is not None:
+        explicit = Path(GIT_EXECUTABLE)
+        if not explicit.is_absolute() or os.path.normcase(explicit.name) != binary:
+            raise FileNotFoundError('Invalid deployment Git path')
+        search = str(explicit.parent)
+    found, _ = path_executable(project, (binary,), search, exclude_cwd=True)
+    if found is None:
+        raise FileNotFoundError('No eligible Git on PATH outside the project and current directory')
+    return found
 
 
 def read_git(root, *args, timeout=15, **options):
     """Local plumbing only. Do not ask the repository to refresh, sign, prompt or fetch."""
     env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': '', 'GIT_TERMINAL_PROMPT': '0'}
-    command = [GIT_EXECUTABLE, '--no-pager', '--no-optional-locks', '--no-replace-objects',
+    command = [trusted_git(root), '--no-pager', '--no-optional-locks', '--no-replace-objects',
                '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-C', str(root), *args]
     return subprocess.run(command, capture_output=True, env=env, timeout=timeout, **options)
 
@@ -1199,7 +1215,17 @@ def trusted_node(root, search=None):
 
     Node itself is not pinned: that the directories on PATH hold a genuine Node is an external deployment assumption.
     The resolved real path is what runs, so a link swapped after this check changes nothing the check already saw."""
+    found, refused = path_executable(root, NODE_NAMES, search)
+    if found:
+        return found, None
+    where = f'; the only candidate is inside the project ({refused[0]})' if refused else ''
+    return None, ('no trusted node executable was found on PATH (empty, relative and project-local entries are not '
+                  'searched, and the working directory is not either)' + where)
+
+
+def path_executable(root, names, search, *, exclude_cwd=False):
     roots = {os.path.realpath(root), os.path.abspath(root)}
+    cwd = os.path.normcase(os.path.realpath(os.getcwd())) if exclude_cwd else None
     walked = os.environ.get('PATH', '') if search is None else search
     refused = []
     for entry in walked.split(os.pathsep):
@@ -1207,18 +1233,21 @@ def trusted_node(root, search=None):
         if not entry or not absolute_entry(entry):
             continue
         written = os.path.abspath(entry)
+        if exclude_cwd and not any(os.path.isfile(os.path.join(entry, name)) for name in names):
+            continue
         folder = os.path.realpath(entry)
-        for node_name in NODE_NAMES:
-            found = os.path.realpath(os.path.join(folder, node_name))
+        for name in names:
+            found = os.path.realpath(os.path.join(folder, name))
+            if exclude_cwd and (cwd in (os.path.normcase(place) for place in (written, folder, os.path.dirname(found)))
+                                or (os.name == 'nt' and not found.lower().endswith('.exe'))):
+                continue
             if not os.path.isfile(found) or (os.name != 'nt' and not os.access(found, os.X_OK)):
                 continue
             if any(path_inside(place, inside) for place in (written, folder, found) for inside in roots):
                 refused.append(found)
             else:
-                return found, None
-    where = f'; the only candidate is inside the project ({refused[0]})' if refused else ''
-    return None, ('no trusted node executable was found on PATH (empty, relative and project-local entries are not '
-                  'searched, and the working directory is not either)' + where)
+                return found, refused
+    return None, refused
 
 
 def analyzer_command(root, name, pins, workdir):
@@ -3237,16 +3266,23 @@ def valid_registration(entry):
             and all(isinstance(entry.get(k), str) and entry[k] for k in ('path', 'core')))
 
 
-def registered(home):
-    """Every scope recorded in the manifest, for an explicit --registered operation."""
+def registered(home, *, reporting=False):
+    """Enumerate scopes. Never infer a writable target from a broken registration."""
     state = read_json(home / 'installation.json', {'agents': {}})
     if (not isinstance(state, dict) or not isinstance(state.get('agents'), dict)
             or not isinstance(state.get('claudeProjects', {}), dict)):
         raise ValueError('Invalid installation manifest')
-    if any(not valid_registration(record) for store in (state['agents'], state.get('claudeProjects', {}))
-           for record in store.values()):
-        raise ValueError('Invalid installation manifest entry. Automatic recovery unsupported. Review manually.')
-    homes = {agent: safe_path(entry['path']).parent for agent, entry in state['agents'].items() if agent in AGENTS}
+    homes = {}
+    for agent, entry in state['agents'].items():
+        if not valid_registration(entry):
+            if not reporting:
+                raise ValueError(f'Invalid installation manifest entry for global {agent}. Review manually.')
+        elif agent in AGENTS:
+            homes[agent] = safe_path(entry['path']).parent
+    if not reporting:
+        for root, entry in state.get('claudeProjects', {}).items():
+            if not valid_registration(entry):
+                raise ValueError(f'Invalid installation manifest entry for claude project {root}. Review manually.')
     codex_projects = [Path(p).parent for p in state.get('guidance', {}) if Path(p).name == DOCUMENTS['codex']]
     return (homes.get('codex'), homes.get('claude'), [Path(root) for root in state.get('claudeProjects', {})],
             codex_projects)
@@ -3294,15 +3330,18 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
               'acceptance': 'incomplete until native lifecycle observed'}
     overview = codex_home is None and claude_home is None and project is None and not claude_projects
     if overview:
-        codex_home, claude_home, claude_projects, _ = registered(home)
+        codex_home, claude_home, claude_projects, _ = registered(home, reporting=True)
         result['home'] = str(home)
         result['currentCoreSha256'] = digest(Path(__file__).read_bytes())
 
+    def invalid_registration():
+        return {'definitionsIntact': False, 'coreHashValid': False, 'coreStatus': 'invalid-registration',
+                'coreRelation': 'unordered', 'updateAvailable': False,
+                'error': 'Invalid installation manifest entry. Automatic recovery unsupported. Review manually.'}
+
     def inspect(path, installed, registered_scope):
         if registered_scope and not valid_registration(installed):
-            return {'definitionsIntact': False, 'coreHashValid': False, 'coreStatus': 'invalid-registration',
-                    'coreRelation': 'unordered', 'updateAvailable': False,
-                    'error': 'Invalid installation manifest entry. Automatic recovery unsupported. Review manually.'}
+            return invalid_registration()
         config = settings(read_json(path, {}))
         counts = {event: sum(h == installed['handler'] for g in config.get('hooks', {}).get(event, []) for h in g['hooks'])
                   if installed else 0 for event in EVENTS}
@@ -3313,8 +3352,11 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
                 'disableAllHooks': config.get('disableAllHooks', False),
                 'definitionsIntact': core_ok and all(n == 1 for n in counts.values())}
 
+    invalid = [f'global {agent}' for agent, entry in state['agents'].items() if not valid_registration(entry)]
     for agent, agent_home in [('codex', codex_home), ('claude', claude_home)]:
-        if agent_home is not None:
+        if agent_home is None and agent in state['agents'] and not valid_registration(state['agents'][agent]):
+            result['agents'][agent] = invalid_registration()
+        elif agent_home is not None:
             path = agent_home / ('hooks.json' if agent == 'codex' else 'settings.json')
             try:
                 result['agents'][agent] = inspect(path, state['agents'].get(agent), agent in state['agents'])
@@ -3325,7 +3367,13 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
     local = state.get('claudeProjects', {})
     if not isinstance(local, dict):
         raise ValueError('Invalid installation manifest')
+    invalid.extend(f'claude project {name}' for name, entry in local.items() if not valid_registration(entry))
+    if invalid:
+        result['invalidRegistrations'] = sorted(invalid)
     for value in claude_projects:
+        if str(value) in local and not valid_registration(local[str(value)]):
+            result.setdefault('claudeProjects', {})[str(value)] = invalid_registration()
+            continue
         root = safe_path(value).resolve()
         try:
             entry = inspect(local_settings(root), local.get(str(root)), str(root) in local)

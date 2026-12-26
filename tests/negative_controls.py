@@ -994,10 +994,10 @@ MUTATIONS += [
      ET + 'TrustedNode.test_an_absolute_entry_inside_the_project_is_refused_and_a_later_one_is_used'),
     ('node-trust-written-location', 'for place in (written, folder, found) for inside in roots', 'for place in (folder, found) for inside in roots',
      ET + 'TrustedNode.test_an_entry_written_inside_the_project_is_refused_even_when_it_links_elsewhere'),
-    ('node-trust-link-resolution', '        folder = os.path.realpath(entry)\n        for node_name in NODE_NAMES:\n            found = os.path.realpath(os.path.join(folder, node_name))\n',
-     '        folder = os.path.abspath(entry)\n        for node_name in NODE_NAMES:\n            found = os.path.join(folder, node_name)\n',
+    ('node-trust-link-resolution', '        folder = os.path.realpath(entry)\n        for name in names:\n            found = os.path.realpath(os.path.join(folder, name))\n',
+     '        folder = os.path.abspath(entry)\n        for name in names:\n            found = os.path.join(folder, name)\n',
      ET + 'TrustedNode.test_a_link_from_outside_into_the_project_is_refused'),
-    ('node-trust-resolved-path-not-returned', '                return found, None', '                return os.path.join(entry, node_name), None',
+    ('node-trust-resolved-path-not-returned', '                return found, refused', '                return os.path.join(entry, name), refused',
      ET + 'TrustedNode.test_a_link_to_another_trusted_place_is_accepted_and_the_resolved_path_is_used'),
     ('node-trust-which-fallback', "    return None, ('no trusted node executable was found on PATH",
      "    if shutil.which('node'):\n        return shutil.which('node'), None\n    return None, ('no trusted node executable was found on PATH",
@@ -1152,6 +1152,33 @@ MUTATIONS += [
     ('cli-tracking-failure-hidden', "report['issues'].append(report['tracking']['message'])", "pass",
      'test_diagnostic_integrity.Diagnostics.test_git_failures_preserve_registration_path_and_adapter_diagnostics'),
 ]
+
+
+DIAGNOSTIC = 'test_diagnostic_integrity.Diagnostics.'
+REGISTRATION = 'test_deployment_readiness.CoreOrder.test_reporting_isolates_bad_registrations_without_authorizing_writes'
+MUTATIONS += [
+    ('registration-aborts-overview', 'if not reporting:\n                raise ValueError(f\'Invalid installation manifest entry for global',
+     'if True:\n                raise ValueError(f\'Invalid installation manifest entry for global', REGISTRATION),
+    ('registration-health-hidden', "if registered_scope and not valid_registration(installed):",
+     'if False:', REGISTRATION),
+    ('registration-report-omitted', "'coreStatus': 'invalid-registration',", '',
+     REGISTRATION),
+    ('cli-registration-preview', "if not all_scopes:", 'if True:', REGISTRATION),
+    ('cli-recovery-advice', "if status in ('missing', 'modified', 'unavailable'):", 'if False:',
+     'test_deployment_readiness.CoreOrder.test_matching_release_directory_does_not_prove_integrity'),
+    ('git-implicit-search', 'command = [trusted_git(root),', "command = ['git',",
+     DIAGNOSTIC + 'test_git_selection_ignores_checkout_cwd_and_relative_entries'),
+    ('cli-root-mismatch', 'if root != marker:', 'if False:',
+     DIAGNOSTIC + 'test_wrong_root_does_not_redirect_diagnostics'),
+    ('cli-ignore-error', 'if ignored.returncode not in (0, 1):', 'if False:',
+     DIAGNOSTIC + 'test_ignore_probe_failure_cannot_authorize_a_write'),
+    ('proposal-unknown-tracking', "if deployment.get('tracking', {}).get('tracked', False) is None:", 'if False:',
+     DIAGNOSTIC + 'test_unknown_tracking_is_an_incomplete_discovery_report'),
+]
+if os.name == 'nt':
+    DOCUMENTS['deployment-reparse'] = 'tools/deploy/Invoke-CrossMachineCheck.ps1'
+    MUTATIONS.append(('deployment-reparse', 'if ($part) { continue }', 'if ($false) { continue }',
+                      'test_cross_machine_deploy.RefsAndCoreTests.test_tools_reached_through_a_junction_are_ineligible'))
 
 
 # Independent PR 24 R2 inventory mutations. Keep the original IDs and replacements.

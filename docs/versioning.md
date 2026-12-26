@@ -52,7 +52,7 @@ field separates integrity from the version comparison.
 | missing | Only the exact registered missing target can be copied back by an authorized same-byte install or update. |
 | modified | Preserve both copies. An immutable destination with changed bytes cannot be overwritten. |
 | unavailable | A read failed. Resolve access and repeat the read-only checks. |
-| invalid-registration | Inspect the manifest against a verified backup with the owner. Invalid entries can also block enumeration and removal. Automatic recovery is unsupported. |
+| invalid-registration | Inspect the manifest against a verified backup with the owner. Invalid entries block batch writes and removal. Read-only overviews name each invalid scope and retain healthy entries. Automatic recovery is unsupported. |
 | null | No registered Core for this scope. |
 
 Missing, unreadable or altered bytes cannot prove order. Known downgrades remain blocked.

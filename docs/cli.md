@@ -337,7 +337,10 @@ Evidence commands resolve like a shell would (`npm` finds `npm.cmd` on Windows).
 
 ## Local Git queries in read-only commands
 
-Dune uses the installed Git on the operator's PATH. Its local queries disable the filesystem
+Dune resolves Git to an absolute executable before invoking it. Empty and relative PATH entries,
+the current directory and the detected project tree are excluded, including resolved link
+targets. A deployment probe can supply its selected absolute Git path. Use trusted tool
+directories outside the project. Local queries disable the filesystem
 monitor, optional locks, replacement objects, signature display, prompting, lazy fetch and
 transport protocols in the child only. They do not run a project checker or request a refresh
 to fill missing history. Use a trusted Git installation and environment. This is not a sandbox
@@ -348,6 +351,10 @@ A completed `diagnose` report exits 0 even if a project fact is unavailable. Ins
 history, a damaged index, and a failed query are not proof of an untracked file. When repository
 metadata prevents identification of the root, the adapter and approvals are unavailable.
 An ordinary non-repository or a fatal command error still exits 1 with a diagnostic on stderr.
+The field `invalidRegistrations` names broken entries even outside the selected project. The
+overview and batch update preview report `invalid-registration` on the affected scopes. A
+single-scope update preview rejects an invalid entry with a named error. Malformed JSON or
+invalid container types can still prevent the report. No write uses partial enumeration.
 Policy discovery treats unknown tracking as an incomplete report. Preview may refuse a draft
 if its inputs cannot be read safely. Fetch or repair history separately with authorization.
 

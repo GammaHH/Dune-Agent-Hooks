@@ -369,7 +369,7 @@ def targets(args, home, action):
     if getattr(args, 'all', False):
         if args.agent or args.global_scope or args.project is not None or args.agent_home:
             raise ValueError('--all takes no other target')
-        return core.registered(home)
+        return core.registered(home, reporting=getattr(args, 'check', False))
     return scope(args, action)
 
 
@@ -381,7 +381,7 @@ def versions():
 def cmd_install(args, home, ask, tty):
     codex, claude, claude_projects, codex_projects = targets(args, home, args.command)
     if getattr(args, 'check', False):
-        emit(update_check(home, codex, claude, claude_projects, codex_projects))
+        emit(update_check(home, codex, claude, claude_projects, codex_projects, all_scopes=args.all))
         return 0
     result = core.install(home, args.command, codex, claude, (), (), False, claude_projects, codex_projects,
                           getattr(args, 'accept_core', None))
@@ -551,7 +551,7 @@ def installed_version(entry):
         return None
 
 
-def update_check(home, codex, claude, claude_projects, codex_projects):
+def update_check(home, codex, claude, claude_projects, codex_projects, *, all_scopes=False):
     """Read-only preview: nothing is written, locked or approved."""
     state = core.read_json(home / 'installation.json', {'agents': {}})
     if (not isinstance(state, dict) or not isinstance(state.get('agents'), dict)
@@ -562,25 +562,34 @@ def update_check(home, codex, claude, claude_projects, codex_projects):
     scopes = []
 
     def compared(scope, entry, present=True):
-        if present and (not isinstance(entry, dict) or not isinstance(entry.get('core'), str)
-                        or not entry['core']):
-            raise ValueError('Invalid installation manifest entry for ' + scope)
+        if present and not core.valid_registration(entry):
+            if not all_scopes:
+                raise ValueError('Invalid installation manifest entry for ' + scope)
+            return {'scope': scope, 'installedCore': None, 'installedVersion': None, 'relation': 'unordered',
+                    'coreStatus': 'invalid-registration', 'updateAvailable': False,
+                    'action': 'Automatic recovery unsupported. Review the registration manually.'}
         relation, status = core.installed_assessment(entry, content) if entry else (None, None)
+        action = UPDATE_ACTIONS.get(relation)
+        if status in ('missing', 'modified', 'unavailable'):
+            action = f'Registered Core {status}. Preserve the manifest and inspect the backup manually.'
+            if status == 'missing' and entry['core'] == str(core.safe_path(home) / 'releases' / current / 'core.py'):
+                action = 'An authorized same-byte update can restore this exact missing target.'
         return {'scope': scope, 'installedCore': Path(entry['core']).parent.name if entry else None,
                 'installedVersion': installed_version(entry), 'relation': relation, 'coreStatus': status,
-                'updateAvailable': relation == 'upgrade', 'action': UPDATE_ACTIONS.get(relation)}
+                'updateAvailable': relation == 'upgrade', 'action': action}
     for agent, entry in sorted(state.get('agents', {}).items()):
-        if (agent == 'codex' and codex) or (agent == 'claude' and claude):
+        if all_scopes or (agent == 'codex' and codex) or (agent == 'claude' and claude):
             scopes.append(compared('global ' + agent, entry))
     for root in claude_projects:
         entry = state.get('claudeProjects', {}).get(str(Path(root)))
         scopes.append(compared(f'claude project {root}', entry, str(Path(root)) in state.get('claudeProjects', {})))
     for root in codex_projects:
         scopes.append(compared(f'codex guidance {root}', None, False))
+    malformed = {Path(k) for k, v in state.get('claudeProjects', {}).items() if not core.valid_registration(v)}
     roots = {Path(r) for r in claude_projects} | {Path(r) for r in codex_projects}
     roots |= {Path(k.partition(':')[2]) for k in core.read_json(home / 'approvals.json', {})}
     projects = []
-    for root in sorted(roots):
+    for root in sorted(roots - malformed):
         if not root.is_dir() or core.project_root(root) != root or not core.adapter_present(root):
             continue
         compat = adapter_compat(root)
@@ -859,7 +868,7 @@ def cmd_diagnose(args, home, ask, tty):
         result = core.diagnose(home)
     else:
         start = Path(args.project or '.').resolve()
-        codex, claude, claude_projects, _ = core.registered(home)
+        codex, claude, claude_projects, _ = core.registered(home, reporting=True)
         marker = next((p for p in (start, *start.parents) if (p / '.git').exists()), None)
         try:
             if marker is None or not start.is_dir():

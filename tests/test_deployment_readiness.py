@@ -139,6 +139,39 @@ class CoreOrder(Dune):
                     self.assertEqual(before, self.deployed())
                     self.assertFalse((self.repo / '.claude/settings.local.json').exists())
 
+    def test_reporting_isolates_bad_registrations_without_authorizing_writes(self):
+        self.ok('install', *self.scope)
+        file = self.home / 'installation.json'
+        state = json.loads(file.read_bytes())
+        other = str(self.directory / 'other')
+        for invalid in ({}, {k: v for k, v in state['agents']['claude'].items() if k != 'handler'}):
+            with self.subTest(invalid=invalid):
+                state['claudeProjects'] = {other: invalid}
+                state['agents']['codex'] = None
+                CORE.save(file, state)
+                before = self.deployed()
+                affected = {'global codex', 'claude project ' + other}
+                explicit = core.diagnose(self.home, codex_home=self.codex)
+                self.assertEqual(explicit['agents']['codex'].get('coreStatus'), 'invalid-registration')
+                for args in (('diagnose', '--project', self.repo), ('diagnose', '--all')):
+                    report = json.loads(self.ok(*args))
+                    self.assertTrue(report['agents']['claude']['definitionsIntact'])
+                    self.assertEqual(set(report.get('invalidRegistrations', [])), affected)
+                    self.assertEqual(report['agents']['codex'].get('coreStatus'), 'invalid-registration')
+                    self.assertIn('cli', report)
+                self.assertEqual(report['claudeProjects'][other].get('coreStatus'), 'invalid-registration')
+                preview = json.loads(self.ok('update', '--check', '--all'))
+                rows = {item['scope']: item for item in preview['scopes']}
+                self.assertEqual(set(rows), affected | {'global claude'})
+                self.assertEqual(rows['global claude']['coreStatus'], 'verified')
+                for scope in affected:
+                    self.assertEqual(rows[scope].get('coreStatus'), 'invalid-registration')
+                    self.assertFalse(rows[scope]['updateAvailable'])
+                code, _, err = self.dune('update', '--all')
+                self.assertEqual(code, 1)
+                self.assertIn('global codex', err)
+                self.assertEqual(before, self.deployed())
+
     def test_digest_prefix_is_not_consent(self):
         self.ok('install', *self.scope)
         candidate = self.current + b'\n# new candidate\n'
@@ -217,6 +250,12 @@ class CoreOrder(Dune):
             self.assertEqual((status['coreRelation'], status['coreHashValid']), ('unordered', False))
             expected = 'missing' if data is None else 'modified'
             self.assertEqual((item['coreStatus'], status['coreStatus']), (expected, expected))
+            self.assertNotIn('--accept-core', item['action'])
+            self.assertIn('exact missing target' if data is None else 'manually', item['action'])
+            if data is None:
+                with self.using(self.current + b'\n'):
+                    other = json.loads(self.ok('update', '--check', '--all'))['scopes'][0]
+                    self.assertIn('manually', other['action'])
             with self.assertRaisesRegex(ValueError, expected + '.*Automatic recovery unsupported'):
                 core.check_replacement(record, self.current, None)
 
