@@ -961,8 +961,10 @@ class RehearsalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "restore", corrupt):
             report, checks = {}, {}
             with mock.patch.object(sys, "path", [str(ROOT / "src"), *sys.path]):
-                rh.run_upgrade(core, ROOT, Path(tmp), report, checks, None)
-                rh.run_fault_matrix(core, ROOT, Path(tmp), report, checks)
+                # Match rehearsal.main and Core when Windows TEMP uses an 8.3 alias.
+                base = Path(tmp).resolve(strict=True)
+                rh.run_upgrade(core, ROOT, base, report, checks, None)
+                rh.run_fault_matrix(core, ROOT, base, report, checks)
             self.assertIs(checks["U-rollback-restores-state"], False)
             self.assertIs(checks["F-every-failure-restored"], False)
 
