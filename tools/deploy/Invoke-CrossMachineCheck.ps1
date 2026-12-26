@@ -75,6 +75,22 @@ function Get-Sha256Hex([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+# Resolve once. Never pass a bare executable name to CreateProcess on Windows.
+function Resolve-CheckTool([string]$Name) {
+    $roots = @($RepoRoot, $PWD.Path, [Environment]::CurrentDirectory)
+    foreach ($cmd in @(Get-Command -Name $Name -CommandType Application -All -ErrorAction SilentlyContinue)) {
+        $path = $cmd.Source
+        if (-not [IO.Path]::IsPathFullyQualified($path)) { continue }
+        $dir = [IO.Path]::GetDirectoryName($path)
+        if ($dir -in $roots) { continue }
+        if ($path.StartsWith([IO.Path]::GetFullPath($RepoRoot).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+        return $path
+    }
+    throw "Required application $Name not found outside the repository and current directory"
+}
+$gitExe = Resolve-CheckTool 'git.exe'
+$tarExe = if ($Deep) { Resolve-CheckTool 'tar.exe' }
+
 # One external process with an overall limit. On timeout the whole process tree is terminated (R-02). Arguments are
 # passed as an argument list, never through a shell.
 function Invoke-Bounded {
@@ -117,14 +133,14 @@ function Invoke-Bounded {
 # Git runs read-only: no optional index or stat locks, and no repository fsmonitor program (B-05, RO-02).
 function Invoke-Git([string[]]$GitArguments) {
     $all = @('--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', $RepoRoot) + $GitArguments
-    try { $r = Invoke-Bounded -FilePath 'git' -Arguments $all -TimeoutSeconds $ProbeTimeoutSeconds }
+    try { $r = Invoke-Bounded -FilePath $gitExe -Arguments $all -TimeoutSeconds $ProbeTimeoutSeconds }
     catch { return [pscustomobject]@{ Code = -2; Text = ''; TimedOut = $false } }
     [pscustomobject]@{ Code = $r.ExitCode; Text = $r.Stdout.Trim(); TimedOut = $r.TimedOut }
 }
 
 # Byte-exact SHA-256 of a Git blob (text capture would alter CRLF and encodings).
 function Get-GitBlobSha256([string]$Spec) {
-    $psi = [System.Diagnostics.ProcessStartInfo]::new('git')
+    $psi = [System.Diagnostics.ProcessStartInfo]::new($gitExe)
     foreach ($a in @('--no-optional-locks', '-C', $RepoRoot, 'show', $Spec)) { $psi.ArgumentList.Add($a) }
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -148,7 +164,7 @@ function Export-TrustedSource([string]$WorkRoot) {
     $tar = Join-Path $WorkRoot 'src.tar'
     $archive = Invoke-Git @('archive', '--format=tar', '-o', $tar, 'refs/heads/main', 'src')
     if ($archive.Code -ne 0 -or -not (Test-Path -LiteralPath $tar -PathType Leaf)) { return $null }
-    try { $extract = Invoke-Bounded -FilePath 'tar' -Arguments @('-xf', $tar, '-C', $WorkRoot) -TimeoutSeconds $ProbeTimeoutSeconds }
+    try { $extract = Invoke-Bounded -FilePath $tarExe -Arguments @('-xf', $tar, '-C', $WorkRoot) -TimeoutSeconds $ProbeTimeoutSeconds }
     catch { return $null }
     if ($extract.ExitCode -ne 0) { return $null }
     $src = Join-Path $WorkRoot 'src'
@@ -355,9 +371,12 @@ function Get-ProtectedSnapshot([string[]]$ProjectRoots) {
     # the bridge process while sessions run. It is reported as an excluded runtime artifact, not measured.
     foreach ($kv in (Get-TreeDigest $RepoRoot @('.git\objects', '.agent-bridge') @('node_modules')).GetEnumerator()) { $snap["repo\$($kv.Key)"] = $kv.Value }
     foreach ($proj in $ProjectRoots) {
-        foreach ($rel in @('.claude\settings.local.json', '.claude\settings.json', '.codex\hooks.json', '.dune-hook.json', '.git\index', '.git\HEAD')) {
+        foreach ($rel in @('.claude\settings.local.json', '.claude\settings.json', '.codex\hooks.json', '.dune-hook.json', 'CLAUDE.md', '.git\index', '.git\HEAD')) {
             $snap["project[$proj]\$rel"] = Get-Sha256Hex (Join-Path $proj $rel)
         }
+    }
+    foreach ($rel in @('.claude\settings.json', '.claude\settings.local.json', '.codex\hooks.json')) {
+        $snap["profile\$rel"] = Get-Sha256Hex (Join-Path $env:USERPROFILE $rel)
     }
     $knownHosts = Join-Path $env:USERPROFILE '.ssh\known_hosts'
     $snap['ssh\known_hosts'] = Get-Sha256Hex $knownHosts
@@ -604,7 +623,7 @@ try {
         remote    = [ordered]@{ state = $remote.State; evidence = $remote.Evidence; head = $remote.Head; problems = [string[]]$remote.Problems }
         readOnlyBoundary = [ordered]@{
             scope            = @('DuneHome (all files)', 'repository (all files except .git\objects, node_modules and .agent-bridge)',
-                                 'registered project settings, hook files, .git\index and .git\HEAD', 'user known_hosts')
+                                 'registered project settings, hook files, .git\index and .git\HEAD', 'project CLAUDE.md, default global hook files and user known_hosts')
             excludedRuntimeArtifacts = @('.agent-bridge\ (agent-bridge runtime database; untracked; git-excluded; written by the bridge process)')
             filesMeasured    = $before.Count
             changed          = [object[]]@($changed | Select-Object -First 50)

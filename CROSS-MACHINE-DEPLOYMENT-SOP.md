@@ -119,7 +119,7 @@
 
 ### 3.3 只讀邊界
 
-檢查前後各量測一次：整個 Dune home、倉庫（排除 `.git\objects`、`node_modules` 與 `.agent-bridge`）、每個註冊專案的 `.claude\settings.local.json`、`.claude\settings.json`、`.codex\hooks.json`、`.dune-hook.json`、`.git\index`、`.git\HEAD`，以及使用者 `known_hosts`。任一項改變即 **BLOCKED**，並列出路徑。
+檢查前後各量測一次：整個 Dune home、倉庫（排除 `.git\objects`、`node_modules` 與 `.agent-bridge`）、每個註冊專案的 `.claude\settings.local.json`、`.claude\settings.json`、`.codex\hooks.json`、`.dune-hook.json`、`.git\index`、`.git\HEAD`，專案 `CLAUDE.md`、預設全域 Hook 檔及使用者 `known_hosts`。任一項改變即 **BLOCKED**，並列出路徑。
 
 - `.agent-bridge\` 是 agent-bridge 執行時的本機資料庫，未被 Git 追蹤，並列於 `.git\info\exclude`；它在工具執行期間由其他程序寫入，因此明確排除並在輸出的 `excludedRuntimeArtifacts` 中揭露。
 - 檢查程序使用 `git --no-optional-locks -c core.fsmonitor=false`，Python 使用 `-B`，不會寫入 `.git`、專案設定或 Dune home。
@@ -141,7 +141,7 @@
 1. 停止部署，保留 `-Json` 輸出（失敗證據不可刪）。
 2. 逐項記錄漂移來源：工作樹髒（`git status --porcelain`）、HEAD 非 main、已安裝 Core 與 main 不同、PATH 解析數不為 1、相容性狀態非 PASS。
 3. 只修正可證明的漂移：Git 漂移需 HH 授權後才處理；不手動修改 `releases/` 內容。
-4. 重跑 §3 第 2 步。仍有漂移則不部署，寫入待辦。
+4. 重跑 §3 第 2 步。唯一可進入 §7 的版本漂移是已登記且雜湊完整的舊 Core 與已核准 main 不同。需核對 local main、最新 origin/main、HEAD 和 HH 核准的完整 SHA 一致，逐項排除其他漂移並取得寫入授權。其他漂移停止並記錄，BLOCKED 無例外。
 
 ### 4.3 回滾
 
@@ -214,7 +214,7 @@
 
 ### 7.1 寫入範圍
 
-安裝或升級會寫入下列位置（已於隔離演練中以全樹量測確認；見 `rollback_rehearsal.py` 的 `upgrade.writeSet`）：
+依登記與參數，安裝或升級可能寫入下列位置（單一專案演練只涵蓋部分，見 `rollback_rehearsal.py` 的 `upgrade.writeSet`）：
 
 | 位置 | 內容 | 授權 |
 | --- | --- | --- |
@@ -222,20 +222,43 @@
 | `%USERPROFILE%\.dune-hooks\releases\<新 sha>\core.py` | 新 Core（新建） | 同上 |
 | `%USERPROFILE%\.dune-hooks\backups\<時間戳>\` | 備份與 `restore.json` 日誌 | 同上 |
 | **每個註冊專案的 `.claude\settings.local.json`** | **hook 定義（會改變）** | **需 Native Hook Trust Review，並由 HH 逐次點名授權** |
+| 註冊 Claude 專案的 `CLAUDE.md` | 新增設定後可能建立或更新指引 | 逐檔授權 |
+| 已登記全域 `.claude\settings.json`、`.codex\hooks.json` | 全域 Hook 定義，依實際 agent home 解析 | 逐檔授權與 Native Hook Trust Review |
+| Codex 專案 `AGENTS.md` | 指定 Codex guidance 時可能寫入 | 另行授權 |
 | 使用者 PATH（若 `-AddToPath`） | 指令路徑 | 需 HH 另行點名授權，與安裝分開 |
 
 **注意：** 安裝器會改寫專案 hook 設定，因此不能只寫 Dune home。整批授權必須明確列出專案 hook 設定；未列明的專案不得被寫入。OB-SF、PUB-tool 等正式 hook 設定不在本 SOP 的授權範圍內，除非 HH 另行點名。
 
 ### 7.2 安裝前
 
+先核對 `installation.json` 的 `agents`、`claudeProjects`、`guidance` 與實際安裝參數。包括 PUB-tool 在內，任何目標缺少明確授權即停止整批，不能假設安裝器會跳過。未授權不得修改正式 Hook。全域與專案檔都要備份，缺檔記為原先不存在。
+
+#### 安裝前後的獨立清單
+
+另備外部證據目錄，在受測樹之外設定 `$Evidence`。手動審核 `scope.json`，所有路徑均用絕對路徑。`trees` 是現有 Dune home、倉庫及每個涉及專案的根目錄陣列。`files` 列出全域 Hook 檔、使用者 known_hosts 和樹外需保護的檔案，包含目前不存在者。`allowFiles` 只列 HH 本次核准的個別檔案，包含精確的新 Core 路徑。`newBackupRoot` 指向 Dune home 的 backups 目錄，只允許本次新建的交易子目錄，另核對日誌與時間戳。不可把整個專案加為可寫。缺少範圍、無法讀取或有連結就停止。
+
+```powershell
+# 備份和其他操作完成後、安裝前
+python -I -B tools/deploy/deployment_inventory.py "$Evidence/scope.json" "$Evidence/before.json"
+if ($LASTEXITCODE -ne 0) { throw 'baseline failed' }
+Get-FileHash "$Evidence/scope.json","$Evidence/before.json"
+# 僅在另行授權的安裝結束後執行下段，失敗安裝也要比對。先核對已另存的兩個雜湊。
+python -I -B tools/deploy/deployment_inventory.py "$Evidence/scope.json" "$Evidence/after.json" --before "$Evidence/before.json"
+if ($LASTEXITCODE -ne 0) { throw 'stop and review deployment evidence' }
+```
+
+逐項核對 `after.json` 的 `changed` 與授權和實際交易日誌。`unexpected` 非空、缺少預期寫入、缺檔或清單不可信均停止並回報，依 §4.3 處理。只比較量測範圍內檔案的前後內容，無法證明範圍外、瞬時或僅權限的變化。`readOnlyBoundary` 只量測檢查程序自身，不能證明安裝範圍。
+
+
+
 1. 以 `Invoke-WeeklySwitch.ps1 -Json` 保存快照。
 2. 手動備份安裝器將改寫的檔案（副本存於 `.local`，不入 repo）：`installation.json`、各註冊專案的 `.claude\settings.local.json`、必要時 `CLAUDE.md`。
-3. 確認目標 Core 的 `releases/<sha>` 目錄名等於其檔案 SHA-256。
+3. 安裝前核對已登記舊版的完整性及指定 commit 的 Core 雜湊，新 release 可尚未建立。安裝後確認目標 Core 的 `releases/<sha>` 目錄名等於其檔案 SHA-256。
 
 ### 7.3 安裝與驗證
 
 1. 安裝器以自身的交易日誌寫入，並在 `backups/<時間戳>/` 建立備份。
-2. 安裝後重跑 `Invoke-WeeklySwitch.ps1 -Json`：`installed[].intact=true`、`smoke` 正常。`readOnlyBoundary` 會列出本次寫入的路徑；這些變更應與 §7.1 的範圍完全對應，任何超出範圍的變更即停止並回報。
+2. 先完成 §7.2 的安裝後比對。再重跑 `Invoke-WeeklySwitch.ps1 -Json`：`installed[].intact=true`、`smoke` 正常。`readOnlyBoundary` 必須顯示檢查期間無變更。
 3. 升級前已登記的 Core（如 `9780a0…`）與 main 不同，是升級前的預期漂移；升級後應與 main 相同。
 
 ### 7.4 升級後的核准狀態
@@ -267,3 +290,9 @@
 - [ ] 雙向互斥：本機取得後桌機檢查為 `HELD-BY-OTHER`（BLOCKED），反之亦然。（本 PR 不提供寫入 Lease，此項需 HH 另案規劃。）
 - [ ] 桌機離線情境下本機 `UNVERIFIED` 行為與 §6 一致。
 - [ ] 桌機 `-Deep` 盤點與 `policy compat` 結果。
+
+## R2 驗收證據更正（ND-03）
+
+撤回先前對 `4e7d7ac` 的「34/34」說法。原始 `mutants.json` 中 M00 是未變更對照，另有 12 個突變實際執行並被偵測，22 個找不到替換位置，沒有執行。Duet 重新定位後的獨立結果為原 34 項中 22 項偵測、12 項漏檢。兩次紀錄不可合計或套用至 R2。
+
+R2 分列 M01–M34、額外的 M25b 及 E01–E33。每一列需有唯一替換位置、語法有效、同一候選未變更對照已通過、指定測試實際執行及對應斷言失敗。未執行、逾時、測試框架錯誤、找不到替換位置或測試仍通過，均不得計入偵測成功。請以交付包中的逐項原始紀錄、腳本與候選 SHA 為準。

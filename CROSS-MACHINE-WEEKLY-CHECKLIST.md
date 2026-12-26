@@ -9,7 +9,7 @@
 - [ ] A3 `pwsh -NoProfile -File tools/deploy/Invoke-WeeklySwitch.ps1 -RemoteAlias <桌機別名> -RemoteRepo <桌機 repo 路徑> -Json` 執行完成，保存 JSON。第一次為 DRIFT 才自動加上 `-Deep`；`firstCheck` 會保留第一次結果。
 - [ ] A4 `verdict` 判讀：
   - `OK`（exit 0）→ 繼續 B。
-  - `DRIFT`（exit 2）→ 依 SOP §4.2 處理，逐項列出 `drift`；未處理前不進入 D。
+  - `DRIFT`（exit 2）→ 依 SOP §4.2 處理，逐項列出 `drift`；僅 SOP §4.2 的舊 Core 版本漂移可依條件進入 D，其他未處理前不進入 D。
   - `BLOCKED`（exit 3）→ **停止**，回報 HH。
 
 ## B. 版本與路徑核對（只讀）
@@ -35,8 +35,9 @@
 - [ ] D2 `tools/Install-Dune.ps1 -CheckOnly` 結果已記錄。
 - [ ] D3 只執行 `trustedToExecute=true` 的 Core。`intact=false` 的 Core 不執行、不安裝、不信任。
 - [ ] D4 手動備份已完成：`installation.json`、各註冊專案的 `.claude\settings.local.json`（副本存於 `.local`）。安裝器自身的備份位置 `backups/<時間戳>/` 已記錄。
+- [ ] 完成 SOP §7.2 的 `before.json`，備份 `CLAUDE.md` 及全域 `.claude\settings.json`、`.codex\hooks.json`，按登記逐檔授權。若涉及未授權的 PUB-tool，整批停止。
 - [ ] D5 **專案 hook 設定的寫入已被明確授權**：安裝會改寫各註冊專案的 `.claude\settings.local.json`，須經 Native Hook Trust Review，並由 HH 逐次點名。未列明的專案與 OB-SF、PUB-tool 的正式 hook 設定不在授權內。
-- [ ] D6 安裝後的 `readOnlyBoundary.changed` 只含 SOP §7.1 列出的路徑；超出範圍即停止並回報。
+- [ ] D6 依 SOP §7.2 比對 `after.json`、安裝前清單及日誌，越界即停止。`readOnlyBoundary.unchanged=true` 只涵蓋檢查本身。
 
 ## E. 升級後核准
 

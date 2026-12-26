@@ -9,6 +9,8 @@ directory. The peer is a fake ssh (tests/fixtures_cross_machine/fake_ssh.py) pas
 """
 
 import hashlib
+import importlib.util
+from unittest import mock
 import json
 import os
 import re
@@ -29,7 +31,7 @@ SOP = ROOT / "CROSS-MACHINE-DEPLOYMENT-SOP.md"
 CHECKLIST = ROOT / "CROSS-MACHINE-WEEKLY-CHECKLIST.md"
 PREFLIGHT = ROOT / "RTX4050-FORMAL-DEPLOY-PREFLIGHT.md"
 FAKE_SSH = Path(__file__).resolve().parent / "fixtures_cross_machine" / "fake_ssh.py"
-TARGET_MAIN = "8b8ed60c6ba00c8f3b483890dbc32502bd6f2926"
+TARGET_MAIN = "f1a3212d742dfd9e14a01d9af1bb4f695f5f0a85"
 
 IS_WINDOWS_PS = sys.platform == "win32" and shutil.which("pwsh") is not None
 NEEDS_WINDOWS = unittest.skipUnless(IS_WINDOWS_PS, "PowerShell 7 on Windows is required (SOP section 0)")
@@ -142,7 +144,8 @@ class Fixture(unittest.TestCase):
             key = next((k for k in env if k.upper() == "PATH"), "PATH")
             env[key] = self.path_env
         started = time.monotonic()
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=timeout, env=env)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=timeout, env=env,
+                              cwd=getattr(self, "cwd", None))
         elapsed = time.monotonic() - started
         data = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else None
         return proc.returncode, data, proc.stderr, elapsed
@@ -261,11 +264,63 @@ class RemoteEvidenceTests(Fixture):
         self.assertEqual(data["remote"]["evidence"], "INVALID")
         self.assertEqual(code, 3)
 
+    def test_ssh_contract_and_real_lease_command(self):
+        code, data, _ = self.check("-RemoteRepo", "repo", "-RemoteLeasePath", "peer/lease")
+        self.assertEqual(data["remote"]["evidence"], "VALID")
+        args = json.loads((self.fakebin / "arguments.json").read_text())
+        options = [args[i+1] for i, part in enumerate(args) if part == "-o"]
+        for item in ("BatchMode=yes", "StrictHostKeyChecking=yes", "UpdateHostKeys=no",
+                     "ControlMaster=no", "ControlPath=none", "ForwardAgent=no", "PermitLocalCommand=no"):
+            self.assertIn(item, options)
+        command = args[-1]
+        self.assertIn('elif [ -L "$p" ]', command)
+        git_dir = Path(shutil.which("git.exe")).resolve()
+        shell = next((root / "usr/bin/sh.exe" for root in git_dir.parents
+                      if (root / "usr/bin/sh.exe").is_file()), git_dir.parent / "sh.exe")
+        self.assertTrue(shell.is_file(), "Git for Windows bin/sh.exe required")
+
+        def reply():
+            # Minimal Git for Windows includes usr/bin but not the bin wrapper.
+            builtins = "hash -p /usr/bin/dirname.exe dirname; hash -p /usr/bin/cat.exe cat; "
+            return subprocess.run([str(shell), "-c", builtins + command], cwd=self.base, timeout=15,
+                                  capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertIn("__DIR-UNAVAILABLE__", reply())
+        peer = self.base / "peer"
+        peer.mkdir()
+        self.assertIn("__ABSENT__", reply())
+        lease = peer / "lease"
+        lease.write_text('{"released":true}', encoding="ascii")
+        self.assertEqual(reply(), [self.main_head, "---LEASE---", '{"released":true}', "---END---"])
+        lease.unlink()
+        lease.mkdir()
+        self.assertIn("__NOT-REGULAR__", reply())
+
+    def test_measured_roots_detect_writes(self):
+        profile = self.base / "profile"
+        self.env_extra = {"USERPROFILE": str(profile)}
+        for target, label in [(self.home / "new", "dune-home"), (self.repo / "new", "repo"),
+                              (profile / ".ssh/known_hosts", "known_hosts"),
+                              (profile / ".codex/hooks.json", "hooks.json"),
+                              (self.project / "CLAUDE.md", "CLAUDE.md")]:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            self.set_ssh({"stdout": self.valid(), "mutate": {"path": str(target), "text": "changed"}})
+            code, data, _ = self.check()
+            self.assertEqual(code, 3, target)
+            self.assertIn(label, " ".join(data["readOnlyBoundary"]["changed"]))
+
+    def test_output_before_failure_blocks(self):
+        self.set_ssh({"stdout": self.valid(), "exit": 255})
+        self.assertEqual(self.check()[0], 3)
+
     def test_truncated_reply_without_end_marker_is_invalid(self):
         self.set_ssh({"stdout": f"{self.main_head}\n---LEASE---\n__ABSENT__\n"})
         code, data, _ = self.check()
         self.assertEqual(data["remote"]["evidence"], "INVALID")
         self.assertEqual(code, 3)
+
+    def test_missing_marker_is_diagnosed(self):
+        self.set_ssh(self.valid().replace("---END---", ""))
+        self.assertIn("end marker count 0", self.check()[1]["remote"]["problems"])
 
     def test_content_after_end_marker_is_invalid(self):
         self.set_ssh({"stdout": self.valid() + "extra junk\n"})
@@ -288,10 +343,19 @@ class RemoteEvidenceTests(Fixture):
     def test_unreachable_peer_is_not_run_and_counts_as_drift_not_success(self):
         self.set_ssh({"stdout": "", "stderr": "connect refused\n", "exit": 255})
         code, data, _ = self.check()
+        self.assertEqual(data["lease"]["remote"], "UNREACHABLE")
         self.assertEqual(data["remote"]["state"], "UNREACHABLE")
         self.assertEqual(data["remote"]["evidence"], "NOT-RUN")
         self.assertEqual(code, 2)
         self.assertTrue(any("peer not verified" in d for d in data["drift"]))
+
+    def test_timeout_covers_peer_child(self):
+        self.set_ssh({"child": True, "sleep": 10})
+        _, data, _ = self.check()
+        self.assertEqual(data["remote"]["state"], "TIMED-OUT")
+        self.assertTrue((self.fakebin / "started").exists())
+        time.sleep(4.5)
+        self.assertFalse((self.fakebin / "survived").exists())
 
     def test_stalled_peer_is_terminated_within_the_deadline(self):
         # R-02: the whole process tree is killed at the deadline; the check does not wait for the peer.
@@ -322,6 +386,83 @@ class RemoteEvidenceTests(Fixture):
 
 @NEEDS_WINDOWS
 class RefsAndCoreTests(Fixture):
+    def test_shadow_executables_cannot_supply_git_or_tar(self):
+        self.approve()
+        for name in ("git.exe", "tar.exe"):
+            (self.repo / name).write_bytes(b"invalid executable")
+        self.cwd = self.repo
+        _, data, _ = self.check("-Deep")
+        self.assertEqual(data["refs"]["head"], self.main_head)
+        self.assertEqual(data["refs"]["mainCore"], self.core_path.parent.name)
+        self.assertTrue(data["trustSource"]["exported"])
+        self.assertIn("PASS", [row["status"] for row in data["deep"]])
+
+    def test_missing_tar_cannot_default_to_current_directory(self):
+        self.cwd = self.repo
+        (self.repo / "tar.exe").write_bytes(b"invalid executable")
+        self.path_env = os.pathsep.join(str(Path(shutil.which(n)).parent)
+                                       for n in ("git.exe", "pwsh.exe"))
+        code, data, err = self.check("-Deep")
+        self.assertNotEqual(code, 0)
+        self.assertIsNone(data)
+        self.assertIn("Required application tar.exe", err)
+
+    def test_divergent_head_and_origin_are_separate_drift(self):
+        git(self.repo, "checkout", "-q", "-b", "other")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "different")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _, data, _ = self.check()
+        self.assertIn("local main differs from origin/main", data["drift"])
+        self.assertIn("HEAD " + data["refs"]["head"] + " differs from local main", data["drift"])
+
+    def test_absent_installation_is_drift(self):
+        (self.home / "installation.json").unlink()
+        self.assertIn("no installation.json under DuneHome", self.check()[1]["drift"])
+
+    def test_matching_but_failing_smoke_is_drift(self):
+        core = self.repo / "src/dune_hooks/core.py"
+        for status, reason in [(1, "smoke failed"), (0, "smoke printed no version")]:
+            core.write_bytes(f"raise SystemExit({status})\n".encode())
+            git(self.repo, "commit", "-qam", "test smoke")
+            path = self.home / "releases" / sha256_bytes(core.read_bytes()) / "core.py"
+            path.parent.mkdir()
+            shutil.copyfile(core, path)
+            f = self.home / "installation.json"
+            manifest = json.loads(f.read_bytes())
+            manifest["claudeProjects"][str(self.project)]["core"] = str(path)
+            f.write_text(json.dumps(manifest), encoding="utf8")
+            _, data, _ = self.check()
+            self.assertTrue(any(reason in d for d in data["drift"]), data["drift"])
+
+    def test_check_preserves_external_project_and_index(self):
+        def contents():
+            return {str(p): sha256_bytes(p.read_bytes()) for root in (self.repo, self.project, self.home)
+                    for p in root.rglob("*") if p.is_file()}
+        file = self.repo / "src/dune_hooks/core.py"
+        os.utime(file, (1600000000, 1600000000))
+        before = contents()
+        _, data, _ = self.check("-Deep")
+        self.assertEqual(before, contents())
+        self.assertTrue(data["readOnlyBoundary"]["unchanged"])
+
+    def test_git_status_disables_optional_writes_and_fsmonitor(self):
+        trace = self.base / "git-events.json"
+        self.env_extra = {"GIT_TRACE2_EVENT": str(trace)}
+        self.check()
+        commands = [json.loads(line) for line in trace.read_text(encoding="utf8").splitlines()]
+        status = [r["argv"] for r in commands if r["event"] == "start" and "status" in r["argv"]]
+        self.assertTrue(status)
+        for command in status:
+            self.assertIn("--no-optional-locks", command)
+            self.assertIn("core.fsmonitor=false", command)
+
+    def test_missing_python_reports_drift(self):
+        # Limit discovery to the fixture's child, never change the parent environment.
+        self.path_env = os.pathsep.join(str(Path(shutil.which(n)).parent)
+                                       for n in ("git.exe", "pwsh.exe"))
+        _, data, _ = self.check()
+        self.assertIn("python not found on PATH: smoke and compatibility cannot run", data["drift"])
+
     def test_each_ref_is_reported_separately(self):
         code, data, _ = self.check()
         refs = data["refs"]
@@ -383,6 +524,7 @@ class RefsAndCoreTests(Fixture):
         not_git.mkdir()
         code, data, _, _ = self.pwsh(SCRIPT, "-RepoRoot", str(not_git), alias=None)
         self.assertIsNotNone(data)
+        self.assertTrue(any("git status failed" in d for d in data["drift"]))
         self.assertTrue(any("git rev-parse HEAD failed" in d for d in data["drift"]))
 
 
@@ -390,6 +532,12 @@ class RefsAndCoreTests(Fixture):
 class ManifestTests(Fixture):
     def _write_manifest(self, obj):
         (self.home / "installation.json").write_text(json.dumps(obj), encoding="utf-8")
+
+    def test_project_without_core_is_invalid(self):
+        self._write_manifest({"schemaVersion": 1, "agents": {}, "claudeProjects": {str(self.project): {}}})
+        code, data, _ = self.check()
+        self.assertEqual(code, 3)
+        self.assertTrue(any("no string core" in v for v in data["manifest"]["problems"]))
 
     def test_string_schema_version_is_invalid_and_blocks(self):
         self._write_manifest({"schemaVersion": "1", "agents": {}, "claudeProjects": {}})
@@ -457,6 +605,24 @@ class CompatValidationTests(Fixture):
         self.approve()
         code, data, row = self._deep_row()
         self.assertEqual(row["status"], "PASS", row)
+
+    def test_deep_uses_main_even_on_another_committed_branch(self):
+        self.approve()
+        git(self.repo, "checkout", "-qb", "topic")
+        self._commit_main_cli("raise SystemExit(42)")
+        self.assertEqual(self._deep_row()[2]["status"], "PASS")
+
+    def test_compat_claiming_writes_is_rejected(self):
+        self._commit_main_cli("""print('{"writes":"project","approvalGranted":false,"installedCores":[]}')""")
+        self.assertEqual(self._deep_row()[2]["status"], "CONTRACT-VIOLATION")
+
+    def test_stale_and_non_boolean_approval(self):
+        expr = ("[{'scope': 'claude project ' + proj, 'sha256': sha, 'integrity': 'verified', "
+                "'predictedApproval': 'stale'}]")
+        self._fake_compat(expr)
+        self.assertEqual(self._deep_row()[2]["status"], "REAPPROVAL-REQUIRED")
+        self._fake_compat(expr, "0")
+        self.assertEqual(self._deep_row()[2]["status"], "CONTRACT-VIOLATION")
 
     def test_main_cli_with_non_json_output_is_parse_failed(self):
         self._commit_main_cli("print('not json')\n")
@@ -545,6 +711,25 @@ class CompatValidationTests(Fixture):
 
 @NEEDS_WINDOWS
 class WrapperContractTests(Fixture):
+    def test_wrapper_retains_unique_first_drift_and_blocks_bad_second(self):
+        wrapper = self.base / WRAPPER.name
+        shutil.copyfile(WRAPPER, wrapper)
+        check = self.base / SCRIPT.name
+        first = """param([switch]$Deep)
+if (-not $Deep) {
+    '{"exitCode":2,"drift":["first-only"],"remote":{"evidence":"NOT-RUN"}}'
+    exit 2
+}
+"""
+        check.write_text(first + """'{"exitCode":0,"drift":[],"remote":{"evidence":"NOT-RUN"}}'
+exit 0
+""", encoding="utf8")
+        code, data, _, _ = self.pwsh(wrapper)
+        self.assertEqual(code, 2)
+        self.assertIn("first-only", data["drift"])
+        check.write_text(first + "'invalid'\nexit 0\n", encoding="utf8")
+        self.assertEqual(self.pwsh(wrapper)[0], 3)
+
     def test_blocked_first_check_is_not_escalated(self):
         self._write_manifest_invalid()
         code, data, _ = self.wrapper()
@@ -646,6 +831,8 @@ class MutationKillerTests(Fixture):
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "fixture change")
         code, data, _ = self.check()
+        self.assertFalse(data["installed"][0]["trustedToExecute"])
+        self.assertIsNone(data["installed"][0]["smoke"])
         # Anchored on the installed-Core message: "worktree core.py differs from local main core.py" also contains
         # the words "differs from local main core" and must not satisfy this test.
         self.assertTrue(any(d.startswith("installed Core ") and "differs from local main core" in d for d in data["drift"]),
@@ -658,6 +845,12 @@ class MutationKillerTests(Fixture):
         code, data, _ = self.check()
         self.assertIn("dune command not resolvable on PATH", data["drift"])
         self.assertEqual(code, 2)
+
+    def test_foreign_dune_is_reported(self):
+        self.healthy()
+        shutil.move(self.scripts / "dune.cmd", self.fakebin / "dune.cmd")
+        self.path_env = str(self.fakebin) + os.pathsep + self.path_env
+        self.assertTrue(any("not from the user Scripts" in v for v in self.check()[1]["drift"]))
 
     def test_several_dune_commands_on_path_are_drift(self):  # M17
         self.healthy()
@@ -688,7 +881,109 @@ class NonWindowsGateTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
 
 
+def load_helper(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class InventoryTests(unittest.TestCase):
+    def test_install_window_is_independent_of_check_window(self):
+        script = DEPLOY / "deployment_inventory.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home = root / "home"
+            home.mkdir()
+            (home / "old").write_text("a")
+            hook = root / "settings.json"
+            hook.write_text("hook")
+            policy = root / "policy.json"
+            policy.write_text(json.dumps({"trees": [str(home)], "files": [str(hook)],
+                                          "allowFiles": [str(home / "old")],
+                                          "newBackupRoot": str(home / "backups")}))
+            before = root / "before.json"
+
+            def invoke(name, expected):
+                dest = root / name
+                cmd = [sys.executable, "-I", "-B", str(script), str(policy), str(dest)]
+                if dest != before:
+                    cmd.extend(["--before", str(before)])
+                proc = subprocess.run(cmd, capture_output=True)
+                self.assertEqual(proc.returncode, expected, proc.stderr)
+                if expected in (0, 3):
+                    return json.loads(dest.read_bytes())
+            invoke("before.json", 0)
+            (home / "old").write_text("b")
+            journal = home / "backups" / "session" / "restore.json"
+            journal.parent.mkdir(parents=True)
+            journal.write_text("{}")
+            self.assertEqual(len(invoke("good", 0)["changed"]), 2)
+            hook.unlink()
+            loose = home / "backups" / "unrelated"
+            loose.write_text("unexpected")
+            rogue = home / "old-extra"
+            rogue.write_text("unexpected")
+            self.assertCountEqual(invoke("bad", 3)["unexpected"], [str(hook), str(rogue), str(loose)])
+            policy.write_bytes(policy.read_bytes() + b" ")
+            invoke("mismatch", 1)
+
+
 class RehearsalTests(unittest.TestCase):
+    def test_simulated_live_change_fails_rehearsal(self):
+        rh = load_helper(REHEARSAL)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            evidence = root / "report"
+            hook = root / "fake.json"
+            hook.write_text("before")
+            before = rh.live_scope(root / "home", {"hook": hook})
+            hook.write_text("after")
+            after = rh.live_scope(root / "home", {"hook": hook})
+            self.assertNotEqual(before, after)
+            with mock.patch.object(rh, "live_scope", side_effect=[before, after]), \
+                    mock.patch.object(rh, "run_stages"), mock.patch.object(rh, "run_upgrade"), \
+                    mock.patch.object(rh, "run_fault_matrix"), \
+                    mock.patch.object(rh.tempfile, "mkdtemp", return_value=str(root)):
+                self.assertEqual(rh.main(["--evidence-dir", str(evidence)]), 1)
+            self.assertIs(json.loads((evidence / "rehearsal.json").read_bytes())["checks"]["live-scope-unchanged"], False)
+
+    def test_unrestored_upgrade_and_fault_matrix_are_rejected(self):
+        rh = load_helper(REHEARSAL)
+        core = rh.load_module(ROOT / "src/dune_hooks/core.py", "upgrade_core")
+        restore = core.restore
+
+        def corrupt(journal, home, **kwargs):
+            value = restore(journal, home, **kwargs)
+            (home.parent / "unexpected.txt").write_text("extra")
+            return value
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "restore", corrupt):
+            report, checks = {}, {}
+            with mock.patch.object(sys, "path", [str(ROOT / "src"), *sys.path]):
+                rh.run_upgrade(core, ROOT, Path(tmp), report, checks, None)
+                rh.run_fault_matrix(core, ROOT, Path(tmp), report, checks)
+            self.assertIs(checks["U-rollback-restores-state"], False)
+            self.assertIs(checks["F-every-failure-restored"], False)
+
+    def test_failed_restore_compares_against_pre_attempt_state(self):
+        rh = load_helper(REHEARSAL)
+        core = rh.load_module(ROOT / "src/dune_hooks/core.py", "stage_core")
+        restore = core.restore
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            def corrupt_second(*args, **kwargs):
+                value = restore(*args, **kwargs)
+                if patched.call_count == 2:
+                    (base / "stages/extra.txt").write_text("not restored")
+                return value
+            checks = {}
+            with mock.patch.object(core, "restore", side_effect=corrupt_second) as patched:
+                rh.run_stages(core, base / "stages", {}, checks)
+            self.assertIs(checks["C-restore-equals-S1"], True)
+            self.assertIs(checks["E-restore-equals-state-before-attempt"], False)
+
+
     def test_isolated_rehearsal_passes_and_leaves_the_live_scope_unchanged(self):
         with tempfile.TemporaryDirectory() as evidence:
             proc = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(REHEARSAL), "--evidence-dir", evidence],
@@ -707,6 +1002,17 @@ class DocumentTests(unittest.TestCase):
         self.sop = SOP.read_text(encoding="utf-8")
         self.checklist = CHECKLIST.read_text(encoding="utf-8")
         self.preflight = PREFLIGHT.read_text(encoding="utf-8")
+
+    def test_installation_measurement_and_scope_are_explicit(self):
+        for text in (self.sop, self.checklist, self.preflight):
+            for key in ("before.json", "after.json", "CLAUDE.md", "PUB-tool",
+                        r".claude\settings.json", r".codex\hooks.json"):
+                self.assertIn(key, text, key)
+            self.assertNotRegex(text, r"readOnlyBoundary(?:\.changed)?.{0,6}(?:只含|會列出本次寫入)")
+        self.assertIn("唯一可進入 §7", self.sop)
+        self.assertIn("正式部署目標尚未核准", self.preflight)
+        self.assertIn("8b8ed60c6ba00c8f3b483890dbc32502bd6f2926", self.preflight)
+        self.assertIn("deployment_inventory.py", self.sop)
 
     def test_sop_names_every_check_state_and_decision(self):
         for state in ("ABSENT", "RELEASED", "INVALID-LEASE", "NOT-REGULAR", "READ-FAILED", "UNCONFIGURED",

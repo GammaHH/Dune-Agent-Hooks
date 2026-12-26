@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | 工作樹 | 分支 `codex/portable-core`；工作樹有未提交變更 | `refs.worktreeDirty` |
 | local main | 落後於目標 | `refs.localMain` |
-| origin/main | 與 local main 不同；目標為 `8b8ed60c6ba00c8f3b483890dbc32502bd6f2926`（CTO 指定） | `refs.originMain` |
+| origin/main | 與 local main 不同；目標為 `8b8ed60c6ba00c8f3b483890dbc32502bd6f2926`（當時指定，僅歷史證據） | `refs.originMain` |
 | 已安裝 Core | 登記的 Core 與 main 不同；升級前的預期漂移 | `installed[]`、`refs.mainCore` |
 | `dune` 指令 | 不在 PATH；使用者 Scripts 目錄不在 PATH | `path` |
 | 相容性 | 已登記專案的 `predictedApproval` 需由 `-Deep` 判定 | `deep[]` |
@@ -36,11 +36,11 @@ Go / No-Go 條件：
 
 | 條件 | Go | No-Go |
 | --- | --- | --- |
-| 目標 Core 的 hash | 與其 release 目錄名一致（`intact=true`） | 任一不符即停止 |
+| 目標 Core 的 hash | 安裝前以核准 commit 的 Core 內容計算新 SHA，已登記舊版須完整。安裝後新 SHA 與其 release 目錄名一致（`intact=true`） | 任一不符即停止 |
 | Lease（僅觀察） | `HELD-BY-THIS`（HH 確認後）、`UNCONFIGURED`、`NO-OWNERSHIP-SOURCE`（HH 確認已接受「無寫入來源」的現況） | `HELD-BY-OTHER`、`INVALID-EVIDENCE`（BLOCKED）；`UNVERIFIED`（對端離線）需 HH 明確決定 |
 | 相容性 | 每個註冊專案 `PASS`；或 `REAPPROVAL-REQUIRED` 且 HH 已規劃在終端機核准 | `INCOMPATIBLE`（BLOCKED）；`PARSE-FAILED`、`EXIT-NONZERO`、`CONTRACT-VIOLATION`、`CORE-NOT-LISTED` |
 | PATH 解析 | 唯一來源，且與安裝位置一致 | 多個來源無法解釋 |
-| 目標 commit | 已確定（HH 指定 `8b8ed60…`，或另指定） | 未確定 |
+| 目標 commit | 已確定（HH 本次另行核准完整 SHA，與最新 main 一致） | 未確定 |
 | 授權 | HH 本次逐次授權（含專案 hook 設定的寫入） | 無授權 |
 
 ## 3. 正式部署步驟（每一步需 HH 授權）
@@ -51,13 +51,14 @@ Go / No-Go 條件：
    - `%USERPROFILE%\.dune-hooks\installation.json`
    - 每個註冊專案的 `.claude\settings.local.json`
    - 必要時每個註冊專案的 `CLAUDE.md`
-   
+
    安裝器自身也會在 `%USERPROFILE%\.dune-hooks\backups\<時間戳>\` 建立交易備份（含 `restore.json`）；兩者都要記錄位置。
 4. **PATH（如需）**：`tools/Install-Dune.ps1 -CheckOnly` 先行。需要時另外經 HH 點名授權執行 `-AddToPath`，並先記錄修改前的使用者 PATH 完整字串。
+   依 SOP §7.2 備妥 `scope.json` 並取得 `before.json`。逐一核對實際目標，包含 PUB-tool 的 `.claude\settings.local.json`、`CLAUDE.md` 與已登記全域 `.claude\settings.json`、`.codex\hooks.json`。全部備份並逐檔取得授權，未授權 PUB-tool 時若安裝會觸及它就停止整批。
 5. **安裝 Core**：以既有安裝指令安裝目標 Core。安裝器會寫入 Dune home **以及每個註冊專案的 `.claude\settings.local.json`**（hook 定義），後者需 Native Hook Trust Review 並由 HH 點名授權。安裝後，該 Core 的 release 目錄名必須等於其檔案 SHA-256，否則立即回滾（§4）。
 6. **安裝後驗證**：
    - 重新執行 `Invoke-WeeklySwitch.ps1 -Json`：`installed[].intact=true`，`smoke.exit=0`。
-   - `readOnlyBoundary.changed` 只含 SOP §7.1 列出的路徑；超出範圍即回滾。
+   - 依 SOP §7.2 比對 `after.json` 與安裝前清單，核對 `unexpected` 為空及交易日誌。檢查自身須 `readOnlyBoundary.unchanged=true`。
    - `deep[].status` 對每個註冊專案為 `PASS`；若為 `REAPPROVAL-REQUIRED`（升級後 approval 變為 `stale`），由 HH 在終端機執行 `dune approve`，Agent 不代為執行。
    - `verdict` 不為 `BLOCKED`；`remote.evidence` 不為 `INVALID`。
 7. **Smoke Test**：依 SOP §8 執行，保存輸出。
@@ -65,7 +66,7 @@ Go / No-Go 條件：
 
 ## 4. 回滾方案
 
-觸發條件：任一 Go 條件在安裝後不成立；Smoke Test 失敗；`intact=false`；`readOnlyBoundary` 超出授權範圍；或 HH 叫停。
+觸發條件：任一 Go 條件在安裝後不成立；Smoke Test 失敗；`intact=false`；安裝清單越界或檢查期間有變更；或 HH 叫停。
 
 | 順序 | 動作 | 驗證 |
 | --- | --- | --- |
@@ -74,7 +75,7 @@ Go / No-Go 條件：
 | R3 | 以既有指令還原到步驟 3 的交易備份：`dune restore <backups 內的時間戳目錄>`（先以 `dune restore --help` 確認參數）。 | 還原後 `installation.json` 與步驟 2 的快照一致。 |
 | R4 | 還原的同時會**移除**本次新建立的 `releases\<新 sha>\`（已於隔離演練中確認：`newReleaseExistsAfterRollback=false`）；這是預期結果，R2 的副本即為證據。 | 演練記錄見 `rollback_rehearsal.py` 的 `upgrade` 欄位。 |
 | R5 | 若 PATH 被修改：將使用者 PATH 還原為步驟 4 記錄的完整字串（僅還原 Dune 新增的片段）。 | 新開終端機後 `Get-Command dune` 結果與快照一致。 |
-| R6 | 專案 hook 設定：以步驟 3 的副本還原 `.claude\settings.local.json`（若安裝器的還原未涵蓋）。 | 還原後與步驟 3 副本的 SHA-256 相同。 |
+| R6 | 專案 hook 設定：以步驟 3 的副本還原 `.claude\settings.local.json`（若安裝器的還原未涵蓋）。 | 同步核對並依授權還原全域 Hook 檔與 CLAUDE.md，原先不存在者也須復原。還原後與步驟 3 副本的 SHA-256 相同。 |
 | R7 | 重跑 `Invoke-WeeklySwitch.ps1 -Json`。 | 與步驟 2 的快照相同，或差異已被 HH 接受。 |
 | R8 | 回報 HH：回滾原因、證據路徑、未完成項。 | — |
 
@@ -108,14 +109,14 @@ Go / No-Go 條件：
 ## 6. 尚未驗證的項目
 
 - 安裝與回滾在真實 Dune home 的完整行為（目前只有隔離 fixture 與唯讀檢查）。
-- 目標 commit（`8b8ed60…`）上的 `policy compat` 結果（目前只驗證了本機 main 與已安裝 Core）。
+- 歷史目標 commit（`8b8ed60…`）上的 `policy compat` 結果（目前只驗證了本機 main 與已安裝 Core）。
 - 桌機 lease 檔的實際路徑（WSL 或 Windows 側）。
 
 ## 7. 正式部署建議（供 HH 決策，本文件不執行）
 
 建議：**有條件通過本機預檢，尚未授權正式部署。** 條件：
 
-1. 目標 GitHub main：`8b8ed60c6ba00c8f3b483890dbc32502bd6f2926`（CTO 指定）。本機 main 落後，部署前需 HH 授權同步；本 PR 不動分支。
+1. R2 整合基底為 `f1a3212d742dfd9e14a01d9af1bb4f695f5f0a85`。正式部署目標尚未核准。`8b8ed60` 僅為 §1 歷史基線。部署前重新比對最新 GitHub main、local main、HEAD 與 HH 點名的完整 SHA，不一致或未核准即停止。
 2. `NO-OWNERSHIP-SOURCE` 為資訊性狀態，不單獨阻塞本機部署規劃；它不代表取得其他工程的寫入權，也不建立 Deployment Lease。
 3. 已登記的 Core 與 main 不同。是否升級由 HH 決定；升級前後都要通過 §2 與 §3 的檢查。
 4. 桌機 NOT RUN 項目（SOP §9）不得宣稱為已驗證。
@@ -125,15 +126,15 @@ Go / No-Go 條件：
 | 序號 | 操作 | 性質 | 寫入範圍 |
 | --- | --- | --- | --- |
 | 1 | `Invoke-WeeklySwitch.ps1 -Json` 存檔為快照 | 唯讀 | 無（僅 `.local`） |
-| 2 | 手動備份 `installation.json`、各註冊專案的 `.claude\settings.local.json` 與 `CLAUDE.md`（如有） | 唯讀副本 | 僅 `.local` |
+| 2 | 手動備份 `installation.json`、各註冊專案的 `.claude\settings.local.json` 與 `CLAUDE.md`（如有），及下列全域檔，另存 SOP §7.2 安裝前清單 | 唯讀副本 | 僅 `.local` |
 | 3 | `tools/Install-Dune.ps1 -CheckOnly` | 唯讀 | 無 |
-| 4 | 指定 commit 的 Core 安裝（既有 `core.py install`） | 寫入 | Dune home（`installation.json`、`releases\<新 sha>\`、`backups\`）**與** 各註冊專案的 `.claude\settings.local.json` |
-| 5 | 安裝後 `Invoke-WeeklySwitch.ps1 -Json`：`intact=true`、`readOnlyBoundary` 只含第 4 步的範圍、`deep[].status=PASS` 或 `REAPPROVAL-REQUIRED` | 唯讀 | 無 |
+| 4 | 指定 commit 的 Core 安裝（既有 `core.py install`） | 寫入 | Dune home（`installation.json`、`releases\<新 sha>\`、`backups\`）**與** 各註冊專案的 `.claude\settings.local.json`、可能更新的 `CLAUDE.md`（含 PUB-tool，未授權即停），以及已登記全域 `.claude\settings.json`、`.codex\hooks.json`（逐檔授權及 Native Hook Trust Review） |
+| 5 | 安裝後 `Invoke-WeeklySwitch.ps1 -Json`：`intact=true`、SOP §7.2 安裝前後清單符合授權、`readOnlyBoundary.unchanged=true`、`deep[].status=PASS` 或 `REAPPROVAL-REQUIRED` | 唯讀 | 無 |
 | 6 | Smoke Test（SOP §8） | 唯讀 | 無 |
 | 7 | 若 `REAPPROVAL-REQUIRED`：HH 在終端機執行 `dune approve`（Agent 不代為） | HH 本人 | HH 在終端機決定 |
 | 8 | PATH 修改（僅在 HH 另外點名授權時執行，與第 4 步分開） | 寫入使用者 PATH | 使用者 PATH |
 
-**不在批次授權內，需另行授權：** 任何未點名的 Hook 設定（包括 OB-SF、PUB-tool）、Legacy Relay、Agent Ownership、Merge、推送 main、發布、部署到桌機。
+**不在批次授權內，需另行授權：** 任何未點名的 Hook 設定（包括 OB-SF、PUB-tool，若會觸及則整批停止）、Legacy Relay、Agent Ownership、Merge、推送 main、發布、部署到桌機。
 
 ### 失敗時的回滾順序
 
