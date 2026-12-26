@@ -26,7 +26,7 @@ import tokenize
 import tomllib
 from typing import NamedTuple, Optional
 
-VERSION = '0.2.0'
+VERSION = '0.2.1'
 EVENTS = ('Stop', 'SubagentStop')
 AGENTS = ('codex', 'claude')
 BEGIN, END = '<!-- dune-hooks:begin -->', '<!-- dune-hooks:end -->'
@@ -158,30 +158,40 @@ def core_relation(installed, candidate):
     return 'upgrade' if after > before or gained else 'unordered'
 
 
-def installed_relation(entry, candidate):
-    """core_relation for a manifest entry; an installed Core that is missing or altered cannot be ordered."""
+def installed_assessment(entry, candidate):
+    """Compare only verified bytes. Preserve the reason an installation cannot be ordered."""
     if not isinstance(entry, dict) or not isinstance(entry.get('core'), str) or not entry['core']:
-        return 'unordered'
+        return 'unordered', 'invalid-registration'
     path = Path(entry['core'])
     try:
-        data = path.read_bytes() if path.is_file() else None
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return 'unordered', 'missing'
     except (OSError, ValueError):
-        return 'unordered'
-    if data is None or digest(data) != path.parent.name:
-        return 'unordered'
-    return core_relation(data, candidate)
+        return 'unordered', 'unavailable'
+    if digest(data) != path.parent.name:
+        return 'unordered', 'modified'
+    return core_relation(data, candidate), 'verified'
+
+
+def installed_relation(entry, candidate):
+    return installed_assessment(entry, candidate)[0]
 
 
 def check_replacement(entry, candidate, accepted):
     """Refuse to replace an installed Core by an older one, or by one of unknown order nobody named explicitly."""
     if not isinstance(entry, dict) or not isinstance(entry.get('core'), str) or not entry['core']:
         raise ValueError('Invalid Core in installation manifest')
-    relation, sha = installed_relation(entry, candidate), digest(candidate)
+    relation, status = installed_assessment(entry, candidate)
+    sha = digest(candidate)
     if relation in ('current', 'upgrade') or (relation != 'downgrade' and accepted == sha):
         return
     detail = f'installed Core {Path(entry["core"]).parent.name[:12]}, this Core {VERSION} {sha[:12]}'
     if relation == 'downgrade':
         raise ValueError(f'Refusing to downgrade ({detail}); run the newer dune, or use restore with a recorded backup')
+    if status != 'verified':
+        raise ValueError(f'Registered Core {status}, order is unordered ({detail}). Automatic recovery unsupported. '
+                         'Preserve the manifest and inspect the recorded backup manually.')
     raise ValueError(f'Refusing to replace the installed Core: the order is {relation} ({detail}). Different bytes do not '
                      f'make a Core newer; after reviewing it, repeat with --accept-core {sha}')
 
@@ -273,9 +283,22 @@ def transaction(home, changes, expected=None):
     return {'changed': True, 'backup': str(directory)}
 
 
-def project_root(cwd):
-    result = subprocess.run(['git', '-C', str(cwd), 'rev-parse', '--show-toplevel'],
-                            capture_output=True, text=True, encoding='utf-8', timeout=5)
+# Isolated deployment probes can supply their already resolved absolute executable.
+GIT_EXECUTABLE = 'git'
+
+
+def read_git(root, *args, timeout=15, **options):
+    """Local plumbing only. Do not ask the repository to refresh, sign, prompt or fetch."""
+    env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': '', 'GIT_TERMINAL_PROMPT': '0'}
+    command = [GIT_EXECUTABLE, '--no-pager', '--no-optional-locks', '--no-replace-objects',
+               '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-C', str(root), *args]
+    return subprocess.run(command, capture_output=True, env=env, timeout=timeout, **options)
+
+
+def project_root(cwd, *, required=False):
+    result = read_git(cwd, 'rev-parse', '--show-toplevel', text=True, encoding='utf-8', timeout=5)
+    if required:
+        result.check_returncode()
     return Path(result.stdout.strip()).resolve() if result.returncode == 0 else None
 
 
@@ -456,9 +479,7 @@ def validate_rules(rules):
 
 
 def git_output(root, *args):
-    result = subprocess.run(['git', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', str(root), *args],
-                            capture_output=True, timeout=15, check=True)
-    return result.stdout
+    return read_git(root, *args, check=True).stdout
 
 
 def git_names(root, *args):
@@ -2990,8 +3011,7 @@ def local_root(project, action):
         raise ValueError('Local scope requires the exact Git/worktree root: ' + str(root))
     if action != 'remove':
         # Tracked files report as not ignored; machine-absolute paths must stay uncommitted.
-        ignored = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', str(root), 'check-ignore', '-q',
-                                  '.claude/settings.local.json'], capture_output=True, timeout=5)
+        ignored = read_git(root, 'check-ignore', '-q', '.claude/settings.local.json', timeout=5)
         if ignored.returncode:
             raise ValueError('.claude/settings.local.json must be untracked and Git-ignored: ' + str(root))
     return root
@@ -3083,7 +3103,7 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
         core = home / 'releases' / digest(content) / 'core.py'
         expected_bytes[core] = snapshot(core)
         if core.exists() and snapshot(core) != content:
-            raise ValueError('Immutable core modified; investigate before update')
+            raise ValueError('Immutable core modified. Automatic recovery unsupported. Preserve the file for manual review.')
         if action != 'remove':
             changes.append((core, content))
         if projects:
@@ -3102,8 +3122,8 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
             if projects and agent == 'codex' and config.get('disableAllHooks'):
                 raise ValueError('Global hooks are disabled; legacy migration refused')
             previous = store.get(key)
-            if key in store and not (isinstance(previous, dict) and previous):
-                raise ValueError('Invalid entry in installation manifest')
+            if key in store and not valid_registration(previous):
+                raise ValueError('Invalid entry in installation manifest. Automatic recovery unsupported. Review manually.')
             if action == 'remove' and store is local and not Path(key).exists():
                 store.pop(key, None)  # Deleted worktree: only the manifest entry remains.
                 continue
@@ -3212,12 +3232,20 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
             'ownership': 'global checker never yields to legacy declarations'}
 
 
+def valid_registration(entry):
+    return (isinstance(entry, dict) and isinstance(entry.get('handler'), dict) and bool(entry['handler'])
+            and all(isinstance(entry.get(k), str) and entry[k] for k in ('path', 'core')))
+
+
 def registered(home):
     """Every scope recorded in the manifest, for an explicit --registered operation."""
     state = read_json(home / 'installation.json', {'agents': {}})
     if (not isinstance(state, dict) or not isinstance(state.get('agents'), dict)
             or not isinstance(state.get('claudeProjects', {}), dict)):
         raise ValueError('Invalid installation manifest')
+    if any(not valid_registration(record) for store in (state['agents'], state.get('claudeProjects', {}))
+           for record in store.values()):
+        raise ValueError('Invalid installation manifest entry. Automatic recovery unsupported. Review manually.')
     homes = {agent: safe_path(entry['path']).parent for agent, entry in state['agents'].items() if agent in AGENTS}
     codex_projects = [Path(p).parent for p in state.get('guidance', {}) if Path(p).name == DOCUMENTS['codex']]
     return (homes.get('codex'), homes.get('claude'), [Path(root) for root in state.get('claudeProjects', {})],
@@ -3270,14 +3298,17 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
         result['home'] = str(home)
         result['currentCoreSha256'] = digest(Path(__file__).read_bytes())
 
-    def inspect(path, installed):
+    def inspect(path, installed, registered_scope):
+        if registered_scope and not valid_registration(installed):
+            return {'definitionsIntact': False, 'coreHashValid': False, 'coreStatus': 'invalid-registration',
+                    'coreRelation': 'unordered', 'updateAvailable': False,
+                    'error': 'Invalid installation manifest entry. Automatic recovery unsupported. Review manually.'}
         config = settings(read_json(path, {}))
         counts = {event: sum(h == installed['handler'] for g in config.get('hooks', {}).get(event, []) for h in g['hooks'])
                   if installed else 0 for event in EVENTS}
-        core_ok = bool(installed and Path(installed['core']).is_file()
-                       and digest(Path(installed['core']).read_bytes()) == Path(installed['core']).parent.name)
-        relation = installed_relation(installed, Path(__file__).read_bytes()) if installed else None
-        return {'registrations': counts, 'coreHashValid': core_ok,
+        relation, status = installed_assessment(installed, Path(__file__).read_bytes()) if installed else (None, None)
+        core_ok = status == 'verified'
+        return {'registrations': counts, 'coreHashValid': core_ok, 'coreStatus': status,
                 'updateAvailable': relation == 'upgrade', 'coreRelation': relation,
                 'disableAllHooks': config.get('disableAllHooks', False),
                 'definitionsIntact': core_ok and all(n == 1 for n in counts.values())}
@@ -3286,7 +3317,7 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
         if agent_home is not None:
             path = agent_home / ('hooks.json' if agent == 'codex' else 'settings.json')
             try:
-                result['agents'][agent] = inspect(path, state.get('agents', {}).get(agent))
+                result['agents'][agent] = inspect(path, state['agents'].get(agent), agent in state['agents'])
             except (OSError, ValueError, KeyError, TypeError) as error:
                 if not overview:
                     raise
@@ -3297,7 +3328,7 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
     for value in claude_projects:
         root = safe_path(value).resolve()
         try:
-            entry = inspect(local_settings(root), local.get(str(root)))
+            entry = inspect(local_settings(root), local.get(str(root)), str(root) in local)
         except (OSError, ValueError, KeyError, TypeError) as error:
             if not overview:
                 raise
@@ -3332,7 +3363,21 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
     return result
 
 
+def use_utf8():
+    """Redirected output is UTF-8 whatever the host locale, PYTHONUTF8 or PYTHONIOENCODING say; a console keeps its own."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper) and not stream.isatty():
+            stream.reconfigure(encoding='utf-8', errors='backslashreplace')
+
+
+def emit(value):
+    """One JSON document. Redirected, it is pure ASCII (\\u escapes): valid UTF-8 that survives a reader, such as a
+    PowerShell pipeline, that decodes with the host code page."""
+    print(json.dumps(value, ensure_ascii=not sys.stdout.isatty()))
+
+
 def main(argv=None):
+    use_utf8()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', action='version', version=VERSION)
     parser.add_argument('action', choices=['run', 'install', 'update', 'remove', 'restore', 'approve', 'diagnose', 'record', 'release'])
@@ -3348,7 +3393,7 @@ def main(argv=None):
     parser.add_argument('--registered', action='store_true',
                         help='update: every scope already recorded in this Dune home')
     parser.add_argument('--accept-core', metavar='SHA256',
-                        help='install/update: this exact Core may replace one whose order is unknown; never a downgrade')
+                        help='install/update: this exact Core may replace one whose order is unknown. Blocks known downgrades. Missing or modified bytes cannot be ordered.')
     parser.add_argument('--legacy-handler-sha', action='append', default=[])
     parser.add_argument('--native-review-confirmed', action='store_true')
     parser.add_argument('--backup', type=Path)
@@ -3384,7 +3429,7 @@ def main(argv=None):
                 raise ValueError('record requires exactly one --project')
             response = record_evidence(home, args.project[0], args.agent)
             if any(response['recorded'].values()):
-                print(json.dumps(response, ensure_ascii=False))
+                emit(response)
                 return 1
         elif args.action == 'release':
             if len(args.project) != 1:
@@ -3401,18 +3446,16 @@ def main(argv=None):
     except KeyboardInterrupt:
         response = incomplete('Dune manually interrupted')
         if args.action != 'run':
-            print(json.dumps(response, ensure_ascii=False))
+            emit(response)
             return 1
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         response = incomplete(str(error))
         if args.action != 'run':
-            print(json.dumps(response, ensure_ascii=False))
+            emit(response)
             return 1
-    print(json.dumps(response, ensure_ascii=False))
+    emit(response)
     return 0
 
 
 if __name__ == '__main__':
-    sys.stdout.reconfigure(encoding='utf-8')
-    sys.stderr.reconfigure(encoding='utf-8')
     sys.exit(main())

@@ -1,6 +1,6 @@
 {
   "name": "@gammahh/dune",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "npm distribution PoC for Dune Agent Hooks: launches the bundled Python CLI (provisional, not published)",
   "license": "UNLICENSED",
   "private": false,

@@ -1,5 +1,25 @@
 # Development checkpoint
 
+## DUNE-HARDENING-01 · candidate review
+
+Base cee6120daccfa0bbd7de1969e9efacda5694b375 includes the reviewed #23 tree and #24/#25.
+Only the codex/dune-hardening-01 branch is in scope. This checkpoint supersedes historical
+work instructions below. Codex writes, Claude reviews. Core 0.2.1 is an unreleased patch.
+The draft review tracks exact candidate identity, CI and the independent acceptance gate.
+Private execution records stay in the dedicated workspace under .local/Hardening01.
+
+- A/B cover #23 N-01 to N-05, local Git reads, partial reports, console output, integrity and recovery.
+- C covers #24 R2-N02. Inventory N11 through N24 define 14 distinct controls. Overlapping roots
+  can expose a loose backup entry between visits (N23). Original tests caught 3, the historical
+  union caught 13 and the new isolated inventory replay caught all 14. See the retained logs.
+- D covers R2-N01 and N03 through N07. Tool resolution, blocked JSON, measurement quiescence,
+  preflight ordering and rollback rehearsal are exercised only with isolated fixtures.
+
+Full regression, exact-SHA CI and reviewer decisions must be read from the candidate evidence.
+No deployment, PATH change, native approval, real peer test, release or merge is implied.
+
+## Historical records
+
 Status: **P1-P3 isolated functionality and cross-platform CI acceptance complete for the published SHA**.
 Latest cycle: main synchronized; development-only native lab increment prepared.
 See the final section for current incremental validation and pending native gates.

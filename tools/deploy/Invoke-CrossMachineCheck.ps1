@@ -76,20 +76,68 @@ function Get-Sha256Hex([string]$Path) {
 }
 
 # Resolve once. Never pass a bare executable name to CreateProcess on Windows.
-function Resolve-CheckTool([string]$Name) {
-    $roots = @($RepoRoot, $PWD.Path, [Environment]::CurrentDirectory)
-    foreach ($cmd in @(Get-Command -Name $Name -CommandType Application -All -ErrorAction SilentlyContinue)) {
-        $path = $cmd.Source
-        if (-not [IO.Path]::IsPathFullyQualified($path)) { continue }
-        $dir = [IO.Path]::GetDirectoryName($path)
-        if ($dir -in $roots) { continue }
-        if ($path.StartsWith([IO.Path]::GetFullPath($RepoRoot).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
-        return $path
+function Resolve-CheckTool([string]$Name, [switch]$Optional, [switch]$ExplicitPath) {
+    $repo = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\') + '\'
+    $roots = @($PWD.Path, [Environment]::CurrentDirectory)
+    $fallback = $null
+    # Inspect absolute PATH entries only. No implicit current-directory or PATHEXT lookup.
+    $paths = if ($ExplicitPath) { $Name } else {
+        foreach ($item in ($env:PATH -split ';')) {
+            $dir = $item.Trim('"')
+            if ([IO.Path]::IsPathFullyQualified($dir)) { [IO.Path]::Combine($dir, $Name) }
+        }
     }
-    throw "Required application $Name not found outside the repository and current directory"
+    foreach ($candidate in $paths) {
+        if (-not [IO.Path]::IsPathFullyQualified($candidate) -or [IO.Path]::GetExtension($candidate) -ne '.exe') { continue }
+        try {
+            $path = [IO.Path]::GetFullPath($candidate)
+            if ([IO.Path]::GetDirectoryName($path) -in $roots -or
+                $path.StartsWith($repo, [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if (-not [IO.File]::Exists($path)) { continue }
+            # Do not accept an alias that could lead back into the measured tree.
+            $part = $path
+            while ($part -and -not ([IO.File]::GetAttributes($part) -band [IO.FileAttributes]::ReparsePoint)) {
+                $part = [IO.Path]::GetDirectoryName($part)
+            }
+            if ($part) { continue }
+            if ($Name -ne 'tar.exe' -or $path -eq [IO.Path]::Combine([Environment]::SystemDirectory, 'tar.exe')) {
+                return $path
+            }
+            if (-not $fallback) { $fallback = $path }
+        } catch { continue }
+    }
+    if ($fallback) { return $fallback }
+    if (-not $Optional) { throw "Required application $Name not found outside the repository and current directory" }
 }
-$gitExe = Resolve-CheckTool 'git.exe'
-$tarExe = if ($Deep) { Resolve-CheckTool 'tar.exe' }
+
+try {
+    $gitExe = Resolve-CheckTool 'git.exe'
+    $tarExe = if ($Deep) { Resolve-CheckTool 'tar.exe' }
+} catch {
+    $problem = $_.Exception.Message
+    [Console]::Error.WriteLine($problem)
+    if ($Json) {
+        [ordered]@{
+            schema = 'dune-cross-machine-check/4'
+            machine = $Machine
+            verdict = 'BLOCKED'
+            exitCode = 3
+            toolError = $problem
+            drift = @($problem)
+            remote = @{ state = 'NOT-RUN'; evidence = 'NOT-RUN' }
+            lease = @{ decision = 'UNVERIFIED'; eligibleForWrite = $false }
+            readOnlyBoundary = @{ unchanged = $null; filesMeasured = 0 }
+            deep = @()
+        } | ConvertTo-Json -Depth 4
+    }
+    exit 3
+}
+
+function Set-LocalGitEnvironment($ProcessInfo) {
+    $ProcessInfo.Environment['GIT_NO_LAZY_FETCH'] = '1'
+    $ProcessInfo.Environment['GIT_ALLOW_PROTOCOL'] = ''
+    $ProcessInfo.Environment['GIT_TERMINAL_PROMPT'] = '0'
+}
 
 # One external process with an overall limit. On timeout the whole process tree is terminated (R-02). Arguments are
 # passed as an argument list, never through a shell.
@@ -102,6 +150,7 @@ function Invoke-Bounded {
         [string]$WorkingDirectory = ''
     )
     $psi = [System.Diagnostics.ProcessStartInfo]::new($FilePath)
+    if ($FilePath -eq $gitExe) { Set-LocalGitEnvironment $psi }
     foreach ($a in @($Arguments)) { $psi.ArgumentList.Add([string]$a) }
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
@@ -132,7 +181,7 @@ function Invoke-Bounded {
 
 # Git runs read-only: no optional index or stat locks, and no repository fsmonitor program (B-05, RO-02).
 function Invoke-Git([string[]]$GitArguments) {
-    $all = @('--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', $RepoRoot) + $GitArguments
+    $all = @('--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', $RepoRoot) + $GitArguments
     try { $r = Invoke-Bounded -FilePath $gitExe -Arguments $all -TimeoutSeconds $ProbeTimeoutSeconds }
     catch { return [pscustomobject]@{ Code = -2; Text = ''; TimedOut = $false } }
     [pscustomobject]@{ Code = $r.ExitCode; Text = $r.Stdout.Trim(); TimedOut = $r.TimedOut }
@@ -141,7 +190,8 @@ function Invoke-Git([string[]]$GitArguments) {
 # Byte-exact SHA-256 of a Git blob (text capture would alter CRLF and encodings).
 function Get-GitBlobSha256([string]$Spec) {
     $psi = [System.Diagnostics.ProcessStartInfo]::new($gitExe)
-    foreach ($a in @('--no-optional-locks', '-C', $RepoRoot, 'show', $Spec)) { $psi.ArgumentList.Add($a) }
+    Set-LocalGitEnvironment $psi
+    foreach ($a in @('--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', $RepoRoot, 'show', $Spec)) { $psi.ArgumentList.Add($a) }
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -210,12 +260,12 @@ function New-PeerResult([string]$State, [string]$Evidence, [string]$Lease, [stri
 
 function Read-RemoteState {
     if (-not $RemoteAlias) { return New-PeerResult 'UNCONFIGURED' 'NOT-RUN' 'UNCONFIGURED' }
-    $sshPath = $SshExecutable
-    if ($SshExecutable -eq 'ssh') {
-        $found = Get-Command ssh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $found -or $found.Source -notlike '*.exe') { return New-PeerResult 'SSH-UNAVAILABLE' 'NOT-RUN' 'UNVERIFIED' @('ssh.exe not found on PATH') }
-        $sshPath = $found.Source
+    $sshPath = if ($SshExecutable -in @('ssh', 'ssh.exe')) {
+        Resolve-CheckTool 'ssh.exe' -Optional
+    } else {
+        Resolve-CheckTool $SshExecutable -ExplicitPath -Optional
     }
+    if (-not $sshPath) { return New-PeerResult 'SSH-UNAVAILABLE' 'NOT-RUN' 'UNVERIFIED' @('no eligible ssh.exe') }
     $remoteCmd = $RemoteCommandTemplate.Replace('__REPO__', $RemoteRepo).Replace('__LEASE__', $RemoteLeasePath)
     $sshArgs = @($SshPrefixArguments) + @(
         '-o', 'BatchMode=yes', '-o', "ConnectTimeout=$RemoteTimeoutSeconds", '-o', 'StrictHostKeyChecking=yes',
@@ -425,8 +475,7 @@ try {
     $worktreeCoreSha = Get-Sha256Hex (Join-Path $RepoRoot 'src\dune_hooks\core.py')
     $mainCoreSha = if ($localMain) { Get-GitBlobSha256 'refs/heads/main:src/dune_hooks/core.py' } else { $null }
 
-    $pythonCmd = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    $python = if ($pythonCmd) { $pythonCmd.Source } else { $null }
+    $python = Resolve-CheckTool 'python.exe' -Optional
     if (-not $python) { $script:Drift.Add('python not found on PATH: smoke and compatibility cannot run') }
     $scriptsDir = $null
     if ($python) {
@@ -533,9 +582,9 @@ try {
                                approvalGranted = $null; predictedApproval = $null; expectedCoreSha = $expectedSha }
             if (-not $python -or -not $exported) { $row.status = 'NOT-RUN'; $row.reason = 'trusted source or python unavailable'; $deepRows.Add([pscustomobject]$row); continue }
             if (-not (Test-Path -LiteralPath $proj -PathType Container)) { $row.status = 'NOT-RUN'; $row.reason = 'project folder missing'; $deepRows.Add([pscustomobject]$row); continue }
-            $bootstrap = 'import sys; sys.path.insert(0, sys.argv[1]); from dune_hooks import cli; sys.argv = ["dune"] + sys.argv[2:]; sys.exit(cli.main(sys.argv[1:]))'
+            $bootstrap = 'import sys; sys.path.insert(0, sys.argv[1]); from dune_hooks import cli, core; core.GIT_EXECUTABLE = sys.argv[2]; sys.argv = ["dune"] + sys.argv[3:]; sys.exit(cli.main(sys.argv[1:]))'
             try {
-                $c = Invoke-Bounded -FilePath $python -Arguments @('-I', '-B', '-X', 'utf8', '-c', $bootstrap, $exported, 'policy', 'compat', '--home', $DuneHome, '--project', $proj) -TimeoutSeconds $ProbeTimeoutSeconds -WorkingDirectory $tempRoot
+                $c = Invoke-Bounded -FilePath $python -Arguments @('-I', '-B', '-X', 'utf8', '-c', $bootstrap, $exported, $gitExe, 'policy', 'compat', '--home', $DuneHome, '--project', $proj) -TimeoutSeconds $ProbeTimeoutSeconds -WorkingDirectory $tempRoot
             } catch { $row.status = 'NOT-RUN'; $row.reason = 'python could not be started'; $deepRows.Add([pscustomobject]$row); continue }
             $row.exit = $c.ExitCode
             if ($c.TimedOut) { $row.status = 'NOT-RUN'; $row.reason = 'policy compat timed out'; $deepRows.Add([pscustomobject]$row); continue }

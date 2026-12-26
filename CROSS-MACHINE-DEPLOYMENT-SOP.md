@@ -98,6 +98,8 @@
 | `readOnlyBoundary` | 只讀邊界的範圍、量測檔案數、`changed`、`unchanged`、排除項與無法量測項（見 §3.3） |
 | `deep[]` | 僅 `-Deep`，每個註冊專案一列，附 `status` 與 `reason` |
 
+git.exe 或深入檢查所需 tar.exe 缺失時回傳精簡 JSON，exit 3、BLOCKED、toolError、remote.evidence=NOT-RUN、readOnlyBoundary.unchanged=null，未量測不得視為通過。缺 Python 維持 DRIFT，無可用 SSH 時記為 SSH-UNAVAILABLE。工具僅取 PATH 上絕對位置的 exe，拒絕倉庫內、目前目錄及重新解析點。優先選取符合條件且位於 PATH 的系統 tar。明示 SSH 必須為同樣合格的絕對 exe。回滾演練以解析後的 Git 絕對路徑執行，拒絕倉庫或目前目錄的來源。工具目錄、檔案與主機仍需由管理者確認可信。
+
 ### 3.2 相容性狀態（`deep[].status`）
 
 | 狀態 | 條件 | 判定 |
@@ -212,6 +214,10 @@
 
 ## 7. 升級與安裝（寫入，逐次 HH 授權）
 
+PATH 預檢 → 靜止確認 → 安裝前清單 → 授權安裝 → 安裝後清單 → 完整性與相容性驗證 → Native Hook Trust Review → Smoke Test → 恢復背景活動。任何失敗立即停止，依 §4.3 保存差異並評估回滾。恢復前重新驗證。
+
+先執行 `Install-Dune.ps1 -CheckOnly`。若 PATH 漂移，停止安裝。`-AddToPath` 也會執行 pip 安裝，不能當成純路徑修正。需 HH 另行授權完整寫入及復原計畫，記錄舊 PATH 與套件，完成後在新終端機重跑 §3、§4.2。不得將尚未解除的漂移留到安裝後處理。
+
 ### 7.1 寫入範圍
 
 依登記與參數，安裝或升級可能寫入下列位置（單一專案演練只涵蓋部分，見 `rollback_rehearsal.py` 的 `upgrade.writeSet`）：
@@ -235,12 +241,19 @@
 
 #### 安裝前後的獨立清單
 
+HH 負責確認各工作區的 Writer、Lease、備份與靜止時段。先完成備份和核對，請各持有人自行暫停 Agent Bridge、其他 Agent、編輯器自動儲存、同步、建置及會寫入受測範圍的程序。不得由 Agent 強制終止或接管。無人能確認、程序仍在寫入或必須靠 Bridge 繼續操作時停止，由 HH 在獨立終端機接手。
+
+安裝量測包含整個 .agent-bridge，不能沿用 §3.3 週檢排除項。以同一 scope 在受測樹外連做兩次獨立清單（quiet.json、before.json），核對兩份完整 SHA-256 相等及清單政策未變，並由 HH 確認靜止持續到驗證完成。兩次相等無法證明期間從未寫入。若已知背景活動造成差異，保留原始失敗，重新確認靜止並另建證據目錄。未知或未授權差異立即停止，勿覆寫其他人的修改。若已安裝，先按 §4.3 只回復授權交易，再重測清單及完整性。通過或確認回滾後由 HH 逐一恢復程序並重做週檢。
+
 另備外部證據目錄，在受測樹之外設定 `$Evidence`。手動審核 `scope.json`，所有路徑均用絕對路徑。`trees` 是現有 Dune home、倉庫及每個涉及專案的根目錄陣列。`files` 列出全域 Hook 檔、使用者 known_hosts 和樹外需保護的檔案，包含目前不存在者。`allowFiles` 只列 HH 本次核准的個別檔案，包含精確的新 Core 路徑。`newBackupRoot` 指向 Dune home 的 backups 目錄，只允許本次新建的交易子目錄，另核對日誌與時間戳。不可把整個專案加為可寫。缺少範圍、無法讀取或有連結就停止。
 
 ```powershell
 # 備份和其他操作完成後、安裝前
+python -I -B tools/deploy/deployment_inventory.py "$Evidence/scope.json" "$Evidence/quiet.json"
+if ($LASTEXITCODE -ne 0) { throw 'quiet check failed' }
 python -I -B tools/deploy/deployment_inventory.py "$Evidence/scope.json" "$Evidence/before.json"
 if ($LASTEXITCODE -ne 0) { throw 'baseline failed' }
+if ((Get-FileHash "$Evidence/quiet.json").Hash -ne (Get-FileHash "$Evidence/before.json").Hash) { throw 'active writers' }
 Get-FileHash "$Evidence/scope.json","$Evidence/before.json"
 # 僅在另行授權的安裝結束後執行下段，失敗安裝也要比對。先核對已另存的兩個雜湊。
 python -I -B tools/deploy/deployment_inventory.py "$Evidence/scope.json" "$Evidence/after.json" --before "$Evidence/before.json"
@@ -259,7 +272,8 @@ if ($LASTEXITCODE -ne 0) { throw 'stop and review deployment evidence' }
 
 1. 安裝器以自身的交易日誌寫入，並在 `backups/<時間戳>/` 建立備份。
 2. 先完成 §7.2 的安裝後比對。再重跑 `Invoke-WeeklySwitch.ps1 -Json`：`installed[].intact=true`、`smoke` 正常。`readOnlyBoundary` 必須顯示檢查期間無變更。
-3. 升級前已登記的 Core（如 `9780a0…`）與 main 不同，是升級前的預期漂移；升級後應與 main 相同。
+3. 通過驗證後，HH 在原生主機逐一審查已變更的 Hook，另依 §7.4 處理專案核准，兩者皆完成才執行 §8。
+4. 升級前已登記的 Core（如 `9780a0…`）與 main 不同，是升級前的預期漂移；升級後應與 main 相同。
 
 ### 7.4 升級後的核准狀態
 

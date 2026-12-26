@@ -334,3 +334,27 @@ source tree and runs `dune` from another directory.
 pinned files that differ only by line endings (fix checkout `eol`/`autocrlf`; do not re-pin),
 changed or missing pins, missing executables and `node_modules`, and stale or absent evidence.
 Evidence commands resolve like a shell would (`npm` finds `npm.cmd` on Windows).
+
+## Local Git queries in read-only commands
+
+Dune uses the installed Git on the operator's PATH. Its local queries disable the filesystem
+monitor, optional locks, replacement objects, signature display, prompting, lazy fetch and
+transport protocols in the child only. They do not run a project checker or request a refresh
+to fill missing history. Use a trusted Git installation and environment. This is not a sandbox
+for an untrusted Git binary, host configuration, filesystem driver or concurrent writer.
+
+A completed `diagnose` report exits 0 even if a project fact is unavailable. Inspect
+`deployment.issues`. The tracking flags are null when Git cannot establish them. Missing
+history, a damaged index, and a failed query are not proof of an untracked file. When repository
+metadata prevents identification of the root, the adapter and approvals are unavailable.
+An ordinary non-repository or a fatal command error still exits 1 with a diagnostic on stderr.
+Policy discovery treats unknown tracking as an incomplete report. Preview may refuse a draft
+if its inputs cannot be read safely. Fetch or repair history separately with authorization.
+
+### Redirected output
+
+Both Python console entry points (`dune` and `dune-hooks`) emit UTF-8 on redirected streams.
+JSON escapes non-ASCII characters and preserves the decoded path. Usage errors go to stderr
+with exit 2. For diagnostic failures the front end uses stderr with exit 1 and the lower-level
+entry point emits its incomplete JSON on stdout with exit 1. Hook responses retain their
+existing exit and payload rules. See [recovery status](versioning.md#reading-a-recovery-refusal).

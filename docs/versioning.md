@@ -40,6 +40,27 @@ missing target registered for that scope from the same CLI bytes. A modified imm
 remains an error. A new scope has no previous Core to compare, so an older CLI can create a mixed
 installation. Check the running CLI and each scope before adding one.
 
+## Reading a recovery refusal
+
+Use `diagnose` and `update --check` with explicit scopes. Preserve installation.json, the
+registered files and the last known-good backup before investigating. The new `coreStatus`
+field separates integrity from the version comparison.
+
+| Status | Interpretation and limit |
+|---|---|
+| verified | The bytes match the release directory. Versions and contracts still determine order. |
+| missing | Only the exact registered missing target can be copied back by an authorized same-byte install or update. |
+| modified | Preserve both copies. An immutable destination with changed bytes cannot be overwritten. |
+| unavailable | A read failed. Resolve access and repeat the read-only checks. |
+| invalid-registration | Inspect the manifest against a verified backup with the owner. Invalid entries can also block enumeration and removal. Automatic recovery is unsupported. |
+| null | No registered Core for this scope. |
+
+Missing, unreadable or altered bytes cannot prove order. Known downgrades remain blocked.
+Explicit human acceptance of a full candidate digest can allow a different, unordered target,
+including one older than the lost bytes. This is no substitute for recovery. Do not automate it.
+Use a reviewed backup and the original scope for a separately authorized restore. Verify the
+manifest, hashes and native trust again. Never rewrite approvals to clear a warning.
+
 ## Version and release policy
 
 Several different Cores were all called 0.1.0, which is why their order could not be told. From 0.2.0:

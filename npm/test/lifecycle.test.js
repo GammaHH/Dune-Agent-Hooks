@@ -34,7 +34,7 @@ function variantPack(version, coreVersion) {
 }
 
 const A = h.pack(h.PKG, path.join(out, 'a'));
-const B = variantPack('0.2.1', null); // npm-only change
+const B = variantPack('0.2.2', null); // npm-only change
 const C = variantPack('0.3.0', '0.3.0-poc'); // simulated future Core inside the package
 const proj = h.project(sb);
 const dune = (args, opts) => h.shim(sb, 'dune', [...args, '--home', sb.dune], { cwd: proj.dir, ...opts });
@@ -104,7 +104,7 @@ test('Core deployment and project approval are explicit, separate steps', () => 
 test('upgrade to a newer npm package leaves deployment, approval and hooks untouched', () => {
   h.installGlobal(sb, B.file);
   assert.equal(h.shim(sb, 'dune', ['--version']).stdout.trim(), h.VERSION);
-  assert.equal(JSON.parse(h.shim(sb, 'dune-npm', ['info']).stdout).packageVersion, '0.2.1');
+  assert.equal(JSON.parse(h.shim(sb, 'dune-npm', ['info']).stdout).packageVersion, '0.2.2');
   assert.equal(snapshot(), baseline.state);
   assert.deepEqual(runHook(), baseline.blocked);
 });
