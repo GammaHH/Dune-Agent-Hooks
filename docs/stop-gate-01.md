@@ -7,6 +7,7 @@ internal decisions. No new host field, authorization mechanism or bypass is adde
 | Observation on Stop or SubagentStop | Decision | Existing host response and next step |
 |---|---|---|
 | Ordinary non-Git directory, no metadata, adapter, approval, guidance or redirected Git identity | SKIP_NOT_APPLICABLE | Empty object. No project program |
+| Bare repository confirmed by Git, including a gitfile pointing to a bare store, no retained governance | SKIP_NOT_APPLICABLE | Empty object. A linked worktree is evaluated independently |
 | Confirmed worktree, no adapter or retained governance | SKIP_NOT_APPLICABLE | Empty object |
 | Valid adapter, current agent trust and proof, all required checks complete | PASS | Existing success or advisory response |
 | Policy violation on first Stop | BLOCKED_POLICY | Block with reason. One continuation may fix the problem |
@@ -36,11 +37,30 @@ not authorize checker execution. Keep normal worktrees, subdirectories and Git
 worktree files valid. Stop does not claim to detect a process that never started or
 was externally killed.
 
+## Owner recovery
+
+A warning before a normal outside-repository diagnostic does not imply failure.
+A bare repository requires a separate successful bare-status check. Broken metadata,
+unexpected exits and inaccessible roots stay incomplete. Inspect ownership if Git
+refuses the checkout. Dune never sets safe.directory. Check approvals.json and
+installation.json against the owner's backups if the Dune state itself is unreadable.
+
+If an approved checkout loses its metadata, restore the original Git/worktree
+metadata first. For intentional retirement, remove any registered guidance through
+the normal owner command at the exact restored root, then use dune release --project
+with that exact root. Never target an enclosing checkout. A detected different
+root is refused. If no Git root remains, no adapter or guidance remains and only
+a retained approval is left, the owner may explicitly name that exact path with
+dune release --project to end that registration. This uses the same transaction,
+backup and exact approval keys as normal release. No hook performs that action,
+and an implicit current-directory release cannot select an orphan.
+
 ## Regression matrix
 
 | Fixture | Evidence required |
 |---|---|
 | StopGate host matrix | JSON from the Core run entry for both agents and events. Success, policy, repeated Stop, missing approval and unconfigured directory |
+| OwnerRecovery and StopGate | Bare, linked worktrees, orphan release, exact removal and parent preservation |
 | StopGate identity and repair | Invalid HEAD/config and nested metadata, absent metadata with retained approval, ambiguous roots, no checker on uncertainty, restoration |
 | StopGate infrastructure | Missing Git, unexpected failure, Git timeout, checker failure, cancellation, manual recovery |
 | Diagnostics | Partial clone before and after restoring the necessary blob, read-only trace and lexical/physical tool exclusions |

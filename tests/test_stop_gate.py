@@ -8,6 +8,7 @@ import subprocess
 from unittest.mock import patch
 
 from support import CORE, Fixture
+from test_dune_cli import Dune
 
 
 class StopGate(Fixture):
@@ -69,7 +70,11 @@ class StopGate(Fixture):
         (self.repo / '.git').rename(self.repo / 'saved-metadata')
         (self.repo / '.dune-hook.json').unlink()
         self.incomplete(self.host(cwd=str(child)), 'governed')
-        (self.home / 'approvals.json').unlink()
+        refused = self.cli('release', '--project', self.repo, check=False)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('exact', refused.stdout)
+        (self.repo / 'saved-metadata').rename(self.repo / '.git')
+        self.cli('release', '--project', self.repo)
         self.assertEqual(self.host(cwd=str(child)), {})
 
     def test_unknown_identity_is_not_a_nonproject(self):
@@ -110,3 +115,77 @@ class StopGate(Fixture):
             reply = self.host(agent)
             self.incomplete(reply, reason)
             self.assertIn('repair', reply['stopReason'])
+
+    def test_bare_layouts_skip_only_without_governance_and_worktrees_still_run(self):
+        bare = self.directory / 'bare'
+        self.git('init', '--bare', str(bare))
+        self.assertEqual(self.host(cwd=str(bare)), {})
+        container = self.directory / 'container'
+        container.mkdir()
+        self.git('init', '--bare', str(container / '.bare'))
+        (container / '.git').write_text('gitdir: ./.bare\n', encoding='utf-8')
+        self.assertEqual(self.host(cwd=str(container)), {})
+        (container / '.dune-hook.json').write_text('{}', encoding='utf-8')
+        self.incomplete(self.host(cwd=str(container)), 'bare')
+        self.git('add', 'checker.py', '.dune-hook.json')
+        self.git('-c', 'user.name=t', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false',
+                 'commit', '-m', 'fixture')
+        linked = self.directory / 'linked'
+        self.git('worktree', 'add', '--detach', str(linked))
+        self.approve_both(linked)
+        self.assertEqual(self.host(cwd=str(linked))['decision'], 'block')
+        (self.repo / '.dune-hook.json').unlink()
+        (self.repo / '.git').rename(self.repo / 'saved-metadata')
+        self.git('init', '--bare', str(self.repo / '.bare'), root=self.directory)
+        (self.repo / '.git').write_text('gitdir: ./.bare\n', encoding='utf-8')
+        self.incomplete(self.host(), 'bare')
+
+    def test_warning_and_fatal_are_distinct_from_other_git_failures(self):
+        plain = self.directory / 'plain'
+        plain.mkdir()
+        result = subprocess.CompletedProcess(['git'], 128, '', 'warning: example\nfatal: not a git repository\n')
+        with patch.object(CORE, 'read_git', return_value=result):
+            self.assertEqual(self.dispatch(cwd=str(plain)), {})
+            result.stderr = 'fatal: broken config\n'
+            self.incomplete(self.dispatch(cwd=str(plain)), 'metadata')
+        mismatch = subprocess.CompletedProcess(['git'], 0, str(self.directory) + '\n', '')
+        with patch.object(CORE, 'read_git', return_value=mismatch), self.assertRaisesRegex(ValueError, 'different root'):
+            CORE.project_root(self.repo)
+
+    def test_orphaned_approval_needs_owner_release_on_exact_path(self):
+        (self.repo / '.git').rename(self.repo / 'saved-metadata')
+        (self.repo / '.dune-hook.json').unlink()
+        self.incomplete(self.host(), 'governed')
+        before = (self.home / 'approvals.json').read_bytes()
+        self.incomplete(self.host(), 'governed')
+        self.assertEqual(before, (self.home / 'approvals.json').read_bytes())
+        released = self.cli('release', '--project', self.repo, check=False)
+        self.assertEqual(released.returncode, 0, released.stdout)
+        self.assertEqual(sorted(json.loads(released.stdout)['released']), ['claude', 'codex'])
+        self.assertEqual(self.host(), {})
+
+
+class OwnerRecovery(Dune):
+    def test_explicit_inner_release_and_remove_cannot_select_the_outer_checkout(self):
+        self.init()
+        self.ok('approve', '--agent', 'claude', '--project', self.repo, answers=['approve'])
+        self.ok('install', '--agent', 'claude', '--project', self.repo)
+        inner = self.make_repo(self.repo / 'inner')
+        self.init(inner)
+        self.ok('approve', '--agent', 'claude', '--project', inner, answers=['approve'])
+        self.ok('install', '--agent', 'claude', '--project', inner)
+        (inner / '.git').rename(inner / 'backup')
+        files = [self.home / 'approvals.json', self.home / 'installation.json',
+                 self.repo / 'CLAUDE.md', inner / 'CLAUDE.md']
+        before = [f.read_bytes() for f in files]
+        for args in [('remove', '--agent', 'claude'), ('release',)]:
+            result = self.dune(*args, '--project', inner)
+            self.assertEqual(result[0], 1, result)
+            self.assertIn('exact', result[2])
+            self.assertEqual([f.read_bytes() for f in files], before)
+        (inner / 'backup').rename(inner / '.git')
+        parent = self.approvals()['claude:' + str(self.repo)]
+        self.ok('remove', '--agent', 'claude', '--project', inner)
+        self.ok('release', '--project', inner)
+        self.assertEqual(self.approvals(), {'claude:' + str(self.repo): parent})
+        self.assertEqual(files[2].read_bytes(), before[2])

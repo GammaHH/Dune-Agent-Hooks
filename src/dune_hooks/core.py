@@ -340,7 +340,7 @@ def project_root(cwd, *, required=False):
     result = read_git(cwd, 'rev-parse', '--show-toplevel', text=True, encoding='utf-8', timeout=5)
     if result.returncode:
         if (not required and result.returncode == 128 and
-                result.stderr.startswith('fatal: not a git repository') and
+                any(line.startswith('fatal: not a git repository') for line in result.stderr.splitlines()) and
                 repository_marker(Path(cwd).resolve()) is None):
             return None
         result.check_returncode()
@@ -2911,11 +2911,14 @@ def governed(home, root):
     return any(approval_key(root, agent) in approvals for agent in AGENTS) or bool(guided_documents(home, root))
 
 
-def release(home, project):
+def release(home, project, *, explicit=True):
     """Explicit end of governance for one exact root; restorable like any other write."""
     root = safe_path(project).resolve()
-    if root.exists() and project_root(root) != root:
-        raise ValueError('release requires the exact Git/worktree root')
+    actual = project_root(root) if root.exists() else None
+    orphan = root.exists() and actual is None and explicit and not adapter_present(root)
+    if root.exists() and actual != root and not orphan:
+        raise ValueError(f'release requires the exact Git/worktree root {root}, found {actual}. '
+                         'Restore the original metadata first.')
     with locked(home):
         if guided_documents(home, root):
             raise ValueError('Remove the project guidance first (remove --claude-project/--codex-project)')
@@ -2925,6 +2928,8 @@ def release(home, project):
         if not isinstance(value, dict):
             raise ValueError('Invalid approvals database')
         keys = [approval_key(root, agent) for agent in AGENTS]
+        if orphan and not any(key in value for key in keys):
+            raise ValueError('No retained approval at this exact path. Restore the original metadata.')
         released = [key.partition(':')[0] for key in keys if value.pop(key, None) is not None]
         result = transaction(home, [(path, encode(value))] if released else [], {path: before})
     return {**result, 'project': str(root), 'released': released}
@@ -3008,10 +3013,24 @@ def stop_root(cwd, home):
         if folder == marker:
             break
         if marker_exists(folder / '.dune-hook.json') or governed(home, folder):
-            raise ValueError('Cannot confirm the governed worktree. Restore its Git metadata and run dune diagnose.')
+            raise ValueError('Cannot confirm the governed worktree. Restore its Git metadata and run dune diagnose. '
+                             'Only the owner may end governance with release --project at the exact root.')
     if marker is None and any(os.environ.get(key) for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')):
         raise ValueError('Cannot confirm redirected Git identity. Verify the worktree and Git environment.')
-    root = project_root(cwd, required=marker is not None)
+    try:
+        root = project_root(cwd, required=marker is not None)
+    except subprocess.CalledProcessError as error:
+        # A work-tree-only command failing does not, by itself, prove a bare repo.
+        if error.returncode != 128 or not any(
+                line == 'fatal: this operation must be run in a work tree'
+                for line in (error.stderr or '').splitlines()):
+            raise
+        bare = read_git(cwd, 'rev-parse', '--is-bare-repository', timeout=5)
+        if bare.returncode or bare.stdout.strip() != b'true':
+            raise
+        if marker is not None and (marker_exists(marker / '.dune-hook.json') or governed(home, marker)):
+            raise ValueError('A governed project resolved to a bare repository. Restore its worktree.')
+        return None
     if root != marker:
         raise ValueError('Cannot confirm Git worktree identity. Verify the nearest metadata and run dune diagnose.')
     return root
@@ -3034,10 +3053,12 @@ def dispatch(payload, home, agent='codex', codex_home=None):
     except subprocess.TimeoutExpired:
         return incomplete('Git worktree discovery timed out. Inspect local Git, then retry dune diagnose.')
     except subprocess.CalledProcessError as error:
-        return incomplete(f'Git worktree discovery failed (exit {error.returncode}). Verify the trusted Git '
+        ownership = 'Check repository ownership manually. ' if 'dubious ownership' in (error.stderr or '') else ''
+        return incomplete(f'Git worktree discovery failed (exit {error.returncode}). {ownership}Verify the trusted Git '
                           'installation and worktree metadata, then run dune diagnose.')
     except (OSError, ValueError, RuntimeError) as error:
-        return incomplete(f'Git identity unavailable: {error}. Verify Git, PATH and metadata, then run dune diagnose.')
+        return incomplete(f'Project identity unavailable: {error}. Check Dune records, Git, PATH and metadata, '
+                          'then run dune diagnose.')
     if root is None:
         return {}
     if not adapter_present(root):

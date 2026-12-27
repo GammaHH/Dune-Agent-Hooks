@@ -363,7 +363,8 @@ def scope(args, action):
     if args.agent_home:
         raise ValueError('--agent-home applies only to --global')
     value = Path(args.project)
-    root = value.resolve() if action == 'remove' and not value.exists() else detect(value)
+    # A missing inner checkout must never redirect removal to its parent.
+    root = core.safe_path(value).resolve() if action == 'remove' else detect(value)
     return (None, None, (), (root,)) if args.agent == 'codex' else (None, None, (root,), ())
 
 
@@ -681,7 +682,13 @@ def cmd_record(args, home, ask, tty):
 
 
 def cmd_release(args, home, ask, tty):
-    emit(core.release(home, detect(args.project)))
+    if args.project is None:
+        root = core.stop_root(Path.cwd(), home)
+        if root is None:
+            raise ValueError('Specify the exact project root to release')
+    else:
+        root = args.project
+    emit(core.release(home, root, explicit=args.project is not None))
     return 0
 
 
