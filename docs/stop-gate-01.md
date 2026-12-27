@@ -1,0 +1,48 @@
+# STOP-GATE-01 decision contract
+
+This track owns DH-03. It uses the existing [execution contract](contracts.md),
+local Git reads and the same canonical per-agent proof. The states below are
+internal decisions. No new host field, authorization mechanism or bypass is added.
+
+| Observation on Stop or SubagentStop | Decision | Existing host response and next step |
+|---|---|---|
+| Ordinary non-Git directory, no metadata, adapter, approval, guidance or redirected Git identity | SKIP_NOT_APPLICABLE | Empty object. No project program |
+| Confirmed worktree, no adapter or retained governance | SKIP_NOT_APPLICABLE | Empty object |
+| Valid adapter, current agent trust and proof, all required checks complete | PASS | Existing success or advisory response |
+| Policy violation on first Stop | BLOCKED_POLICY | Block with reason. One continuation may fix the problem |
+| Violation with stop_hook_active | BLOCKED_POLICY | continue false with unresolved reason. No further automatic continuation |
+| Approval missing, stale or Codex trust missing | INCOMPLETE | continue false. Review project files, trust and approval manually |
+| Known root missing metadata or adapter, including under another checkout | INCOMPLETE | continue false. Restore that worktree. Only the owner may end governance |
+| Broken HEAD, config, linked worktree metadata, mismatched root or indeterminate identity | INFRASTRUCTURE_ERROR | continue false. Preserve work, verify Git metadata, then diagnose the exact root |
+| Git not eligible, cannot start or exits unexpectedly | INFRASTRUCTURE_ERROR | continue false. Verify the trusted Git installation and PATH manually |
+| Partial clone with required objects present | Evaluate normally | No implicit network operation |
+| Required object unavailable | INCOMPLETE | continue false. Follow [local object recovery](cli.md#full-and-partial-git-clones) |
+| Git or checker timeout | TIMEOUT | continue false. Inspect the timed-out operation and correct the cause |
+| Checker or infrastructure failure | INFRASTRUCTURE_ERROR | continue false. Inspect diagnostics and repair dependencies |
+| Keyboard interruption during a run | CANCELLED | continue false. Interrupt events themselves remain a no-op |
+
+A handled incomplete response includes stopReason and systemMessage. Every new
+event rechecks the current inputs. No retry loop, failure counter, cached pass or
+persistent exemption exists. A transient failure can clear on the next invocation.
+On repeated failure stop the agent and repair Git outside the hook. Preserve changes,
+check the intended worktree with a trusted Git, run dune diagnose and dune check,
+then retry the original event. Do not reset metadata, fetch, disable hooks, copy
+approvals or approve a changed adapter automatically. A new root requires fresh review.
+
+Check lexical and resolved tool boundaries before running Git. Require agreement
+between the nearest actual metadata and Git's canonical top level. An inner retained
+governance record cannot fall through to the outer repository. Governance hints do
+not authorize checker execution. Keep normal worktrees, subdirectories and Git
+worktree files valid. Stop does not claim to detect a process that never started or
+was externally killed.
+
+## Regression matrix
+
+| Fixture | Evidence required |
+|---|---|
+| StopGate host matrix | JSON from the Core run entry for both agents and events. Success, policy, repeated Stop, missing approval and unconfigured directory |
+| StopGate identity and repair | Invalid HEAD/config and nested metadata, absent metadata with retained approval, ambiguous roots, no checker on uncertainty, restoration |
+| StopGate infrastructure | Missing Git, unexpected failure, Git timeout, checker failure, cancellation, manual recovery |
+| Diagnostics | Partial clone before and after restoring the necessary blob, read-only trace and lexical/physical tool exclusions |
+| Contract | Existing checker timeout, stale approval, native trust and continuation bounds |
+| Independent live UAT | NOT RUN. Observe each native host, loaded definition, user trust, interruption and repeated Stop only with separate authorization |
