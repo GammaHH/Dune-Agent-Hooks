@@ -75,4 +75,12 @@ Several different Cores were all called 0.1.0, which is why their order could no
 6. Release order: merge, tag the merge commit, build both packages from the tag, verify them, publish, then update each
    deployment explicitly. Publishing never updates a deployed hook.
 
+The unreleased 0.2.0 and 0.2.1 sources used final-looking numbers. Those historical
+identities are reserved. HARDENING-02 uses 0.2.2-rc.1 for a behavior correction within
+the existing incomplete response and diagnostic contracts. Adapter, rule and analyzer
+versions and proof inputs stay unchanged. A valid approval still requires the same
+canonical worktree, agent and approved inputs. Native definition review remains separate.
+The four source strings match. Python distribution tools normalize the prerelease to
+0.2.2rc1 while npm retains the SemVer spelling. Never promote a test tarball to a release.
+
 Rule 1 is a review rule. No automated check compares a pull request with the versions already on `main`.

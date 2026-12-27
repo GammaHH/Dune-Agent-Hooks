@@ -361,6 +361,22 @@ invalid container types can still prevent the report. No write uses partial enum
 Policy discovery treats unknown tracking as an incomplete report. Preview may refuse a draft
 if its inputs cannot be read safely. Fetch or repair history separately with authorization.
 
+### Full and partial Git clones
+
+Stop, SubagentStop and the CLI use the same local Git reads. A normal clone and a
+partial clone with the required commits, trees and blobs available locally can both
+complete. A promisor or filter setting is a hint. It never proves an object is absent
+or present. An unreadable configuration leaves the clone type unknown.
+
+Use `dune diagnose --project <root>` and then `dune check --project <root>` for
+the actual rules. Also check staged mode before relying on the index. Diagnosis
+alone does not verify all historical blobs. An unavailable required object leaves
+the check incomplete. Dune does not fetch or change Git metadata to recover it.
+Preserve uncommitted work and ask the owner to check the remote and history, then
+restore the required objects separately from a trusted source or prepare a full
+clone. Repeat diagnosis and the intended checks. A new checkout requires its own
+trust and approval review. Never copy approvals or treat an incomplete check as success.
+
 ### Redirected output
 
 Both Python console entry points (`dune` and `dune-hooks`) emit UTF-8 on redirected streams.

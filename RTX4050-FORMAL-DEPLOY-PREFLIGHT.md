@@ -6,6 +6,15 @@
 
 ## 0. 前提與不做的事
 
+### 部分複製與必要 Git 物件
+
+在原有工具來源與版本預檢後，對每個目標工作樹執行唯讀的
+`dune diagnose --project <root>` 和 `dune check --project <root>`。
+依賴暫存區時另驗證 staged 模式。Partial Clone 設定只提供線索，必要物件在本機齊全即可繼續。
+無法判定 Git 狀態或缺少必要物件時，該範圍維持 INCOMPLETE，暫停部署。
+請擁有者先保全工作、核對來源，再另行授權補齊歷史或準備完整 Clone，重跑原檢查。
+Stop 和 CLI 不會自行下載。新工作樹仍需獨立信任及核准，不搬移既有核准。
+
 - 不合併 PR #24。不修改 AGENTS.md 所列的 live user hook settings、OB-SF 或其他專案工作樹。
 - Lease 只做唯讀觀察（`lease.eligibleForWrite=false` 恆成立）。本方案不取得、不釋放、不覆寫 Lease。
 - Agent Ownership 與 Legacy Relay 由 Codex 獨立調查，本方案不處理。

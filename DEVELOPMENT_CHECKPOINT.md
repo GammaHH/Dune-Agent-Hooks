@@ -1,5 +1,12 @@
 # Development checkpoint
 
+## HARDENING-02 · isolated review
+
+Development on codex/dune-hardening-02 starts from the reviewed H01 source e5d836b.
+See [the roadmap](ROADMAP.md) and [the coverage matrix](docs/hardening-02.md).
+Use candidate-specific evidence for final CI and review. Previous approval does not
+certify this delta. No production, release or merge action is part of this checkpoint.
+
 ## DUNE-HARDENING-01 · candidate review
 
 Base cee6120daccfa0bbd7de1969e9efacda5694b375 includes the reviewed #23 tree and #24/#25.

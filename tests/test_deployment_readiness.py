@@ -233,7 +233,8 @@ class CoreOrder(Dune):
         self.assertEqual(core.core_relation(self.current, self.fewer(released('9.0.0'))), 'divergent')
 
     def test_versions_compare_as_numbers_and_prereleases_precede_their_release(self):
-        order = ['0.2.0-alpha', '0.2.0-alpha.2', '0.2.0-alpha.10', '0.2.0-rc.1', '0.2.0', '0.2.1', '0.10.0', '1.0.0']
+        order = ['0.2.0-alpha', '0.2.0-alpha.2', '0.2.0-alpha.10', '0.2.0-rc.1', '0.2.0', '0.2.1',
+                 '0.2.2-rc.1', '0.2.2-rc.10', '0.2.2', '0.3.0-rc.1', '0.3.0', '0.10.0', '1.0.0']
         self.assertEqual(sorted(reversed(order), key=core.release_key), order)
         for bad in ('1.0', 'v1.0.0', '1.0.0+local', '', None, 1):
             self.assertIsNone(core.release_key(bad), bad)

@@ -1165,6 +1165,27 @@ MUTATIONS += [
      REGISTRATION),
     ('git-directory-alias', 'for start in {written, Path(os.path.realpath(written))}:', 'for start in {written}:',
      DIAGNOSTIC + 'test_git_selection_checks_both_sides_of_a_directory_link'),
+    ('W1', 'for start in {written, Path(os.path.realpath(written))}:',
+     'for start in {Path(os.path.realpath(written))}:',
+     DIAGNOSTIC + 'test_git_selection_keeps_the_written_checkout_of_an_outward_link'),
+    ('cli-D-malformed-ignore', "if len(fields) != 5 or not fields[1].isdigit() or fields[3:] != [name.encode(), b'']:",
+     'if False:', DIAGNOSTIC + 'test_tracking_timeout_malformed_ignore_and_unknown_shallow_status'),
+    ('D-explicit-git-unchecked', 'if not explicit.is_absolute() or os.path.normcase(explicit.name) != binary:',
+     'if False:', DIAGNOSTIC + 'test_git_dispatch_name_and_verified_image_are_independent'),
+    ('D-unavailable-as-missing', "        return 'unordered', 'unavailable'",
+     "        return 'unordered', 'missing'", DIAGNOSTIC + 'test_registration_and_access_failures_are_distinct'),
+    ('cli-D-track-except-narrow', "except (TrackingError, OSError, subprocess.SubprocessError) as error:\n        report['tracking']",
+     "except TrackingError as error:\n        report['tracking']", DIAGNOSTIC + 'test_tracking_timeout_malformed_ignore_and_unknown_shallow_status'),
+    ('cli-D-shallow-except', '        except subprocess.SubprocessError as error:\n            shallow = False',
+     '        except ZeroDivisionError as error:\n            shallow = False', DIAGNOSTIC + 'test_tracking_timeout_malformed_ignore_and_unknown_shallow_status'),
+    ('D-cwd-written-only', 'for place in (written, folder, os.path.dirname(found)))',
+     'for place in (written,))', DIAGNOSTIC + 'test_git_selection_keeps_the_written_checkout_of_an_outward_link'),
+    ('D-reg-no-path-core', "all(isinstance(entry.get(k), str) and entry[k] for k in ('path', 'core'))",
+     'True', DIAGNOSTIC + 'test_registration_and_access_failures_are_distinct'),
+    ('partial-object-guidance', "f'Incomplete Git check ({context}): required {operation} unavailable locally. '",
+     "'Incomplete Git check. '", DIAGNOSTIC + 'test_partial_clone_complete_and_missing_objects_recover_without_implicit_fetch'),
+    ('git-multicall', "command = ['git', '--no-pager'", "command = [trusted_git(root), '--no-pager'",
+     DIAGNOSTIC + 'test_git_dispatch_name_and_verified_image_are_independent'),
     ('nonrepo-git-child', "if (d / '.git').exists()), None)", "if (d / '.git').exists()), start)",
      DIAGNOSTIC + 'test_outside_repository_stop_allows_git_in_a_child_directory'),
     ('registration-local-batch', 'if not reporting:\n        for root, entry', 'if False:\n        for root, entry',
@@ -1172,7 +1193,7 @@ MUTATIONS += [
     ('cli-registration-preview', "if not all_scopes:", 'if True:', REGISTRATION),
     ('cli-recovery-advice', "if status in ('missing', 'modified', 'unavailable'):", 'if False:',
      'test_deployment_readiness.CoreOrder.test_matching_release_directory_does_not_prove_integrity'),
-    ('git-implicit-search', 'command = [trusted_git(root),', "command = ['git',",
+    ('git-implicit-search', 'executable=trusted_git(root),', '',
      DIAGNOSTIC + 'test_git_selection_ignores_checkout_cwd_and_relative_entries'),
     ('cli-root-mismatch', 'if root != marker:', 'if False:',
      DIAGNOSTIC + 'test_wrong_root_does_not_redirect_diagnostics'),
@@ -1223,6 +1244,53 @@ MUTATIONS += [
 ]
 
 
+def probe(test, directory, env, evidence, label):
+    path = directory / (label + '.json')
+    command = [sys.executable, '-B', '-X', 'utf8', 'negative_probe.py', test, str(path)]
+    result = {'exitCode': None, 'targets': [], 'events': [], 'status': 'ERROR'}
+    try:
+        process = subprocess.run(command, cwd=directory / 'tests', env=env,
+                                 capture_output=True, timeout=90)
+        result['exitCode'] = process.returncode
+        output = process.stdout + process.stderr
+        if path.is_file():
+            result.update(json.loads(path.read_bytes()))
+    except subprocess.TimeoutExpired as error:
+        result['status'] = 'TIMEOUT'
+        output = (error.stdout or b'') + (error.stderr or b'') + b'\n90s timeout'
+    except (OSError, ValueError) as error:
+        output = str(error).encode('utf-8')
+    if evidence:
+        (evidence / (label + '.log')).write_bytes(output)
+    result['log'] = label + '.log'
+    result['logSha256'] = hashlib.sha256(output).hexdigest()
+    result['environmentMissing'] = any(
+        event['exception'] in ('ModuleNotFoundError', 'FileNotFoundError') or
+        'in tests/parsers first' in event['detail'] for event in result['events'])
+    return result
+
+
+def classify(test, result, *, baseline):
+    if result['status'] == 'TIMEOUT':
+        return 'TIMEOUT'
+    if baseline and result['environmentMissing']:
+        return 'ENVIRONMENT_MISSING'
+    invalid = 'INVALID_BASELINE' if baseline else 'ERROR'
+    if (result['targets'] != [test] or result.get('expected') or result.get('unexpected')
+            or result.get('skipped') or result['exitCode'] not in (0, 1)):
+        return invalid
+    if result['exitCode'] == 0 and result.get('ok') and not result['events']:
+        return 'PASS' if baseline else 'SURVIVED'
+    if baseline or result['exitCode'] != 1 or result.get('ok') is not False:
+        return invalid
+    if any(event['target'] != test or event['exception'] in ('SyntaxError', 'ImportError', 'ModuleNotFoundError')
+           for event in result['events']):
+        return 'ERROR'
+    if any(event['assertion'] for event in result['events']):
+        return 'KILLED'
+    return 'ERROR'
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--evidence', type=Path)
@@ -1232,6 +1300,7 @@ def main():
     if evidence:
         evidence.mkdir(parents=True, exist_ok=False)
     records = []
+    baselines = {}
     live = [Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / 'settings.json',
             Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'hooks.json']
     live_before = [p.read_bytes() if p.exists() else None for p in live]
@@ -1257,20 +1326,34 @@ def main():
             original = source.read_bytes()
             text = original.decode('utf-8-sig')
             expected = 2 if name in ('rollback-integrity', 'proposal-claims-approval') else 1
-            if text.count(old) != expected:
-                raise RuntimeError('Mutation anchor changed: ' + name)
+            # The cache is local to one invocation, copied tree, interpreter and
+            # environment. Each mutation is restored byte-for-byte before reuse.
+            if test not in baselines:
+                baseline = probe(test, isolated, sandbox, evidence, f'baseline-{len(baselines)}')
+                baseline['status'] = classify(test, baseline, baseline=True)
+                baselines[test] = baseline
+            baseline = baselines[test]
+            record = {'control': name, 'test': test, 'baseline': baseline['log'],
+                      'status': baseline['status'], 'mutation': 'NOT_RUN', 'detected': False,
+                      'exitCode': None, 'source': source.relative_to(isolated).as_posix(),
+                      'originalSha256': hashlib.sha256(original).hexdigest()}
+            records.append(record)
+            if baseline['status'] != 'PASS':
+                print(name + ': ' + baseline['status'])
+                continue
+            if text.count(old) != expected or old == new:
+                record.update(status='NOT_RUN', reason='Mutation anchor changed')
+                print(name + ': NOT_RUN')
+                continue
             try:
-                source.write_text(text.replace(old, new), encoding='utf-8')
-                result = subprocess.run([sys.executable, '-B', '-X', 'utf8', '-m', 'unittest', test, '-v'],
-                                        cwd=isolated / 'tests', text=True, encoding='utf-8', env=sandbox,
-                                        capture_output=True, timeout=90)
-                output = result.stdout + result.stderr
-                detected = (result.returncode == 1 and 'FAIL: ' in output and 'AssertionError' in output
-                            and 'SyntaxError' not in output and 'ImportError' not in output)
-                records.append({'control': name, 'test': test, 'exitCode': result.returncode, 'detected': detected})
-                if evidence:
-                    (evidence / (name + '.log')).write_text(output, encoding='utf-8')
-                print(name + ': ' + ('detected' if detected else 'NOT DETECTED'))
+                source.write_bytes(text.replace(old, new).encode('utf-8'))
+                record['mutantSha256'] = hashlib.sha256(source.read_bytes()).hexdigest()
+                result = probe(test, isolated, sandbox, evidence, name)
+                outcome = classify(test, result, baseline=False)
+                result['status'] = outcome
+                record.update(mutation=outcome, status=outcome, exitCode=result['exitCode'],
+                              detected=outcome == 'KILLED', result=result)
+                print(name + ': ' + ('detected' if record['detected'] else outcome))
             finally:
                 source.write_bytes(original)
                 # Fresh subprocess imports must not reuse timestamp-based pyc.
@@ -1282,12 +1365,15 @@ def main():
                 raise RuntimeError('Source restoration failed')
     if [p.read_bytes() if p.exists() else None for p in live] != live_before:
         raise RuntimeError('A control modified live agent hook settings: ' + ', '.join(map(str, live)))
-    summary = {'controls': records, 'sourceRestored': True, 'liveSettingsUnchanged': True,
+    summary = {'controls': records, 'baselines': baselines, 'sourceRestored': True, 'liveSettingsUnchanged': True,
                'originalCoreSha256': hashlib.sha256((ROOT / 'src/dune_hooks/core.py').read_bytes()).hexdigest()}
     if evidence:
         (evidence / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
-    print(json.dumps(summary))
-    return 0 if all(r['detected'] for r in records) else 1
+    # Full messages and tracebacks can contain local paths. Keep those private.
+    print(json.dumps({'totals': {s: sum(r['status'] == s for r in records)
+                                for s in sorted({r['status'] for r in records})},
+                      'baselines': len(baselines), 'sourceRestored': True, 'liveSettingsUnchanged': True}))
+    return 0 if records and all(r['detected'] for r in records) else 1
 
 
 if __name__ == '__main__':

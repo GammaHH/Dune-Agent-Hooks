@@ -61,6 +61,73 @@ class Diagnostics(Dune):
         # The local source is reachable and actually has the tree.
         self.assertIn('.dune-hook.json', self.git('ls-tree', '--name-only', 'HEAD', root=clone))
 
+    def test_partial_clone_complete_and_missing_objects_recover_without_implicit_fetch(self):
+        base = self.git('rev-parse', 'HEAD')
+        self.write('.dune-hook.json', json.dumps({'schemaVersion': 1, 'rules': {'comments': {'base': base}}}))
+        self.write('src/app.py', 'def f():\n    return 2\n')
+        self.commit()
+        self.git('config', 'uploadpack.allowFilter', 'true')
+        clone = self.directory / 'partial'
+        self.git('clone', '--no-local', '--filter=blob:none', self.repo.as_uri(), str(clone))
+        self.assertEqual(core.clone_mode(self.repo), 'ordinary')
+        self.assertEqual(core.clone_mode(clone), 'partial')
+        self.ok('approve', '--agent', 'claude', '--project', clone, answers=['approve'])
+        diagnosis, check = self.observe(clone, ('diagnose',), ('check',))
+        self.assertTrue(any('Partial clone' in s for s in json.loads(diagnosis[1])['deployment']['next']))
+        self.assertEqual(check[0], 1)
+        self.assertIn('partial clone', check[2])
+        self.assertIn('required blob', check[2])
+        self.assertIn('full clone', check[2])
+        source = Path(core.__file__).resolve()
+        command = [sys.executable, '-I', '-B', str(source), 'run', '--home', str(self.home),
+                   '--agent', 'claude', '--core-sha', core.digest(source.read_bytes())]
+
+        def stop():
+            before = snapshot(clone)
+            result = subprocess.run(command, input=json.dumps({'cwd': str(clone), 'hook_event_name': 'Stop'}),
+                                    capture_output=True, text=True, encoding='utf-8', timeout=30, check=True)
+            self.assertEqual(snapshot(clone), before)
+            return json.loads(result.stdout)
+
+        response = stop()
+        self.assertIs(response['continue'], False)
+        self.assertIn('No automatic fetch', response['stopReason'])
+        # Explicit fixture-owner action. Only the disposable local source is used.
+        self.git('show', base + ':src/app.py', root=clone)
+        self.assertEqual(core.clone_mode(clone), 'partial')
+        self.assertEqual(self.observe(clone, ('check',))[0][0], 0)
+        self.assertEqual(stop(), {})
+
+    def test_unclassified_clone_does_not_hide_a_required_read_failure(self):
+        with patch.object(core, 'read_git', side_effect=subprocess.TimeoutExpired(['git'], 5)):
+            self.assertEqual(core.clone_mode(self.repo), 'unknown')
+        with patch.object(core, 'clone_mode', return_value='unknown'):
+            with self.assertRaisesRegex(core.GitObjectUnavailable, 'clone type unknown'):
+                core.git_output(self.repo, 'cat-file', 'blob', '0' * 40)
+        self.git('config', 'remote.upstream.promisor', 'false')
+        self.assertEqual(core.clone_mode(self.repo), 'ordinary')
+
+    def test_tracking_timeout_malformed_ignore_and_unknown_shallow_status(self):
+        self.init()
+        timeout = subprocess.TimeoutExpired(['git'], 5)
+        try:
+            with patch.object(cli, 'adapter_tracking', side_effect=timeout):
+                self.assertIsNone(cli.deployment(self.home, self.repo)['tracking']['tracked'])
+            with patch.object(core, 'has_commit', return_value=False), patch.object(core, 'git_output', side_effect=timeout):
+                self.assertTrue(any('shallow status unknown' in s for s in cli.deployment(self.home, self.repo)['issues']))
+        except subprocess.TimeoutExpired:
+            self.fail('diagnose must retain a partial report on timeout')
+        broken = subprocess.CompletedProcess(['git'], 0, stdout=b'source\0bad\0rule\0.dune-hook.json\0')
+        with patch.object(core, 'read_git', return_value=broken):
+            try:
+                cli.adapter_tracking(self.repo)
+            except cli.TrackingError as error:
+                self.assertIn('malformed', str(error))
+            except ValueError:
+                self.fail('malformed check-ignore must be a tracking failure')
+            else:
+                self.fail('malformed check-ignore must not be accepted')
+
     def test_batch_and_plumbing_share_the_read_only_environment(self):
         real = subprocess.run
         calls = []
@@ -127,7 +194,8 @@ class Diagnostics(Dune):
                 called.assert_not_called()
             with patch.dict(os.environ, {'PATH': unsafe + os.pathsep + str(tools)}):
                 core.read_git(nested, 'rev-parse', '--show-toplevel')
-                self.assertEqual(called.call_args.args[0][0], str((tools / binary).resolve()))
+                self.assertEqual(called.call_args.args[0][0], 'git')
+                self.assertEqual(called.call_args.kwargs.get('executable'), str((tools / binary).resolve()))
         with patch.dict(os.environ, {'PATH': str(self.repo)}):
             data = json.loads(self.ok('diagnose', '--project', nested))
             self.assertIsNone(data['deployment']['tracking']['tracked'])
@@ -162,6 +230,71 @@ class Diagnostics(Dune):
                         core.trusted_git(start, str(inside))
             run.assert_not_called()
 
+    def test_git_selection_keeps_the_written_checkout_of_an_outward_link(self):
+        target = self.directory / 'elsewhere'
+        target.mkdir()
+        link = self.repo / 'outward'
+        if os.name == 'nt':
+            subprocess.run([os.environ['COMSPEC'], '/d', '/c', 'mklink', '/J', str(link), str(target)],
+                           check=True, capture_output=True, timeout=15)
+            self.addCleanup(link.rmdir)
+        else:
+            link.symlink_to(target, target_is_directory=True)
+            self.addCleanup(link.unlink)
+        binary = 'git.exe' if os.name == 'nt' else 'git'
+        inside, outside = self.repo / 'tools', self.directory / 'trusted'
+        for folder in (inside, outside):
+            folder.mkdir()
+            fixture = folder / binary
+            fixture.write_bytes(b'lookup only')
+            fixture.chmod(0o755)
+        with patch.object(subprocess, 'run') as run:
+            self.assertEqual(core.trusted_git(link, os.pathsep.join([str(inside), str(outside)])),
+                             str((outside / binary).resolve()))
+            with self.assertRaises(FileNotFoundError):
+                core.trusted_git(link, str(inside))
+            with patch.object(os, 'getcwd', return_value=str(target)):
+                # The same link, viewed from an unrelated root, still aliases cwd.
+                binary_path = target / binary
+                binary_path.write_bytes(b'lookup only')
+                binary_path.chmod(0o755)
+                with self.assertRaises(FileNotFoundError):
+                    core.trusted_git(outside, str(link))
+            run.assert_not_called()
+
+    def test_git_dispatch_name_and_verified_image_are_independent(self):
+        self.assertEqual(core.project_root(self.repo), self.repo)
+        image = str(self.directory / 'multi tool')
+        with patch.object(core, 'trusted_git', return_value=image), patch.object(subprocess, 'run') as run:
+            core.read_git(self.repo, 'status')
+            self.assertEqual(run.call_args.args[0][0], 'git')
+            self.assertEqual(run.call_args.kwargs.get('executable'), image)
+            run.side_effect = PermissionError('cannot launch Git')
+            with self.assertRaises(PermissionError):
+                core.read_git(self.repo, 'status')
+            self.assertEqual(run.call_count, 2)
+        for invalid in ('git', str(self.directory / 'other.exe')):
+            with patch.object(core, 'GIT_EXECUTABLE', invalid), self.assertRaises(FileNotFoundError) as raised:
+                core.trusted_git(self.repo)
+            self.assertIn('Invalid', str(raised.exception))
+
+    def test_multicall_git_dispatch_in_native_process(self):
+        if os.name == 'nt':
+            self.skipTest('POSIX argv[0] probe, Windows uses explicit lpApplicationName')
+        # A real executable alias with an observable dispatch name.
+        alias = self.directory / 'git'
+        alias.symlink_to(sys.executable)
+        with patch.dict(os.environ, {'PATH': str(self.directory)}):
+            self.assertEqual(core.trusted_git(self.repo), str(Path(sys.executable).resolve()))
+            real = subprocess.run
+
+            def probe(argv, **options):
+                return real([argv[0], '-I', '-c', 'import sys; print(sys.orig_argv[0])'], **options)
+
+            with patch.object(subprocess, 'run', probe):
+                result = core.read_git(self.repo, 'status', check=True)
+                self.assertEqual(result.stdout.strip(), b'git')
+
     def test_outside_repository_stop_allows_git_in_a_child_directory(self):
         # This is an isolated installed Core. Make the only Git on the child's PATH
         # reachable through a subdirectory of a non-repository, as in a user profile.
@@ -191,6 +324,14 @@ class Diagnostics(Dune):
         self.git('init', '-q', root=cwd)
         with self.assertRaises(FileNotFoundError):
             core.trusted_git(cwd, str(tools))
+
+    def test_registration_and_access_failures_are_distinct(self):
+        entry = {'handler': {'command': 'dune'}, 'core': str(self.repo / 'core.py')}
+        self.assertFalse(core.valid_registration(entry))
+        entry['path'] = 'declaration'
+        self.assertTrue(core.valid_registration(entry))
+        with patch.object(Path, 'read_bytes', side_effect=PermissionError('busy')):
+            self.assertEqual(core.installed_assessment(entry, b'candidate'), ('unordered', 'unavailable'))
 
     def test_wrong_root_does_not_redirect_diagnostics(self):
         with patch.object(core, 'project_root', return_value=self.directory):
