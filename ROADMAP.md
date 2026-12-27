@@ -2,7 +2,7 @@
 
 1. [HARDENING-02](docs/hardening-02.md) addresses Git dispatch, local object availability,
    W1, diagnostic coverage and negative control integrity.
-2. STOP-GATE-01 owns root identity, bounded recovery and the host response matrix.
+2. [STOP-GATE-01](docs/stop-gate-01.md) owns root identity, bounded recovery and the host response matrix.
 3. Obtain independent review for each delta. Rebuild any release only from the approved tag.
 4. Before deployment, validate Windows interactive approval, native trust, Stop and
    SubagentStop on both agents, interruption, continuation, recovery and each target machine.

@@ -877,7 +877,7 @@ def cmd_diagnose(args, home, ask, tty):
     else:
         start = Path(args.project or '.').resolve()
         codex, claude, claude_projects, _ = core.registered(home, reporting=True)
-        marker = next((p for p in (start, *start.parents) if (p / '.git').exists()), None)
+        marker = core.repository_marker(start)
         try:
             if marker is None or not start.is_dir():
                 root = detect(start)
@@ -885,7 +885,7 @@ def cmd_diagnose(args, home, ask, tty):
                 root = core.project_root(start, required=True)
                 if root != marker:
                     raise TrackingError('Git resolved a different root from the nearest repository metadata')
-        except (TrackingError, OSError, subprocess.SubprocessError) as error:
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
             if marker is None:
                 raise
             local = [p for p in claude_projects if Path(p) == marker]
