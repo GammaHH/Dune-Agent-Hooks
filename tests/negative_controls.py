@@ -1182,6 +1182,10 @@ MUTATIONS += [
      'for place in (written,))', DIAGNOSTIC + 'test_git_selection_keeps_the_written_checkout_of_an_outward_link'),
     ('D-reg-no-path-core', "all(isinstance(entry.get(k), str) and entry[k] for k in ('path', 'core'))",
      'True', DIAGNOSTIC + 'test_registration_and_access_failures_are_distinct'),
+    ('index-object-retention', 'except (subprocess.CalledProcessError, GitObjectUnavailable) as error:',
+     'except subprocess.CalledProcessError as error:', DIAGNOSTIC + 'test_missing_index_blob_preserves_other_staged_findings'),
+    ('lifecycle-promised-blob', "            if blob is None:", "            if blob is None:\n                result[commit] = 'not a blob object'\n                continue\n            if False:",
+     DIAGNOSTIC + 'test_partial_policy_history_missing_is_not_invalid'),
     ('partial-object-guidance', "f'Incomplete Git check ({context}): required {operation} unavailable locally. '",
      "'Incomplete Git check. '", DIAGNOSTIC + 'test_partial_clone_complete_and_missing_objects_recover_without_implicit_fetch'),
     ('git-multicall', "command = ['git', '--no-pager'", "command = [trusted_git(root), '--no-pager'",
@@ -1265,7 +1269,7 @@ def probe(test, directory, env, evidence, label):
     result['log'] = label + '.log'
     result['logSha256'] = hashlib.sha256(output).hexdigest()
     result['environmentMissing'] = any(
-        event['exception'] in ('ModuleNotFoundError', 'FileNotFoundError') or
+        event['exception'] == 'ModuleNotFoundError' or
         'in tests/parsers first' in event['detail'] for event in result['events'])
     return result
 

@@ -33,6 +33,9 @@ class Case(unittest.TestCase):
     def missing(self):
         raise ModuleNotFoundError('required parser')
 
+    def missing_candidate(self):
+        raise FileNotFoundError('candidate output')
+
     def broken(self):
         raise ValueError('not a contract assertion')
 
@@ -52,6 +55,7 @@ class Case(unittest.TestCase):
         self.assertEqual(self.outcome('good', True)[0], 'PASS')
         self.assertEqual(self.outcome('mixed', True)[0], 'INVALID_BASELINE')
         self.assertEqual(self.outcome('missing', True)[0], 'ENVIRONMENT_MISSING')
+        self.assertEqual(self.outcome('missing_candidate', True)[0], 'INVALID_BASELINE')
         with patch.object(controls.subprocess, 'run', side_effect=controls.subprocess.TimeoutExpired(sys.executable, 90)):
             status, result = self.outcome('slow', True)
             self.assertEqual(status, 'TIMEOUT')

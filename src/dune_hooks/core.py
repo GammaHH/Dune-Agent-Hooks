@@ -546,6 +546,8 @@ def git_output(root, *args):
     try:
         return read_git(root, *args, check=True).stdout
     except subprocess.CalledProcessError as error:
+        if args[0] == 'log' and clone_mode(root) == 'partial':
+            raise object_problem('partial', 'local history') from error
         if args[0] == 'ls-tree' or args[:2] == ('cat-file', 'blob'):
             kind = 'tree' if args[0] == 'ls-tree' else 'blob'
             raise object_problem(clone_mode(root), f'{kind} for {args[-1][:12]}') from error
@@ -2361,7 +2363,7 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
                 continue
             try:
                 selected.append(('', git_output(root, 'cat-file', 'blob', oid)))
-            except subprocess.CalledProcessError as error:
+            except (subprocess.CalledProcessError, GitObjectUnavailable) as error:
                 problems.append((f'cannot read index blob ({error})', None))
         else:
             if working_file(name):

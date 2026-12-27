@@ -835,7 +835,7 @@ def deployment(home, root):
             shallow = False
             issues.append('shallow status unknown: ' + str(error))
         issues.append(f"git history: comments base {rules['comments']['base'][:12]} is unavailable"
-                      + ('; shallow clone, run `git fetch --unshallow`' if shallow else '; fetch the full history'))
+                      + ('; shallow clone, ask the owner to authorize and run `git fetch --unshallow`' if shallow else '; fetch the full history'))
     if 'restrictedApis' in rules and not core.has_commit(root, rules['restrictedApis']['base']):
         issues.append(f"git history: restrictedApis base {rules['restrictedApis']['base'][:12]} is unavailable; fetch the full history")
     for name in ('exceptionHandlers', 'restrictedDelays'):
