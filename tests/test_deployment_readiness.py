@@ -125,6 +125,98 @@ class CoreOrder(Dune):
         self.assertEqual(data.count(line), 1)
         return data.replace(line, b'')
 
+    def test_invalid_project_entry_cannot_be_overwritten(self):
+        for invalid in (None, {}, [], {'path': 'incomplete'}):
+            CORE.save(self.home / 'installation.json', {'schemaVersion': 1, 'agents': {},
+                                                       'claudeProjects': {str(self.repo): invalid}})
+            for action in ('install', 'update', 'remove'):
+                with self.subTest(action=action, entry=invalid):
+                    before = self.deployed()
+                    code, _, err = self.dune(action, '--agent', 'claude', '--project', self.repo)
+                    self.assertEqual(code, 1)
+                    self.assertIn('Invalid entry in installation manifest', err)
+                    self.assertIn('manual', err)
+                    self.assertEqual(before, self.deployed())
+                    self.assertFalse((self.repo / '.claude/settings.local.json').exists())
+
+    def test_reporting_isolates_bad_registrations_without_authorizing_writes(self):
+        self.ok('install', *self.scope)
+        file = self.home / 'installation.json'
+        state = json.loads(file.read_bytes())
+        other = str(self.directory / 'other')
+        for invalid in ({}, {k: v for k, v in state['agents']['claude'].items() if k != 'handler'}):
+            with self.subTest(invalid=invalid):
+                state['claudeProjects'] = {other: invalid}
+                state['agents']['codex'] = None
+                CORE.save(file, state)
+                before = self.deployed()
+                affected = {'global codex', 'claude project ' + other}
+                explicit = core.diagnose(self.home, codex_home=self.codex)
+                self.assertEqual(explicit['agents']['codex'].get('coreStatus'), 'invalid-registration')
+                for args in (('diagnose', '--project', self.repo), ('diagnose', '--all')):
+                    report = json.loads(self.ok(*args))
+                    self.assertTrue(report['agents']['claude']['definitionsIntact'])
+                    self.assertEqual(set(report.get('invalidRegistrations', [])), affected)
+                    self.assertEqual(report['agents']['codex'].get('coreStatus'), 'invalid-registration')
+                    self.assertIn('cli', report)
+                self.assertEqual(report['claudeProjects'][other].get('coreStatus'), 'invalid-registration')
+                preview = json.loads(self.ok('update', '--check', '--all'))
+                rows = {item['scope']: item for item in preview['scopes']}
+                self.assertEqual(set(rows), affected | {'global claude'})
+                self.assertEqual(rows['global claude']['coreStatus'], 'verified')
+                for scope in affected:
+                    self.assertEqual(rows[scope].get('coreStatus'), 'invalid-registration')
+                    self.assertFalse(rows[scope]['updateAvailable'])
+                code, _, err = self.dune('update', '--all')
+                self.assertEqual(code, 1)
+                self.assertIn('global codex', err)
+                self.assertEqual(before, self.deployed())
+
+    def test_project_only_damage_stops_batch_enumeration_before_install(self):
+        self.ok('install', *self.scope)
+        manifest = self.home / 'installation.json'
+        state = json.loads(manifest.read_bytes())
+        state['claudeProjects'] = {str(self.repo): {}}
+        CORE.save(manifest, state)
+        before = self.deployed()
+        with patch.object(core, 'install', wraps=core.install) as install:
+            code, _, err = self.dune('update', '--all')
+            self.assertEqual(code, 1)
+            install.assert_not_called()
+            self.assertIn('claude project ' + str(self.repo), err)
+        self.assertEqual(before, self.deployed())
+
+    def test_digest_prefix_is_not_consent(self):
+        self.ok('install', *self.scope)
+        candidate = self.current + b'\n# new candidate\n'
+        sha = CORE.digest(candidate)
+        before = self.deployed()
+        with self.using(candidate):
+            for action in ('install', 'update'):
+                for value in (sha[:12], sha[:63] + ('0' if sha[-1] != '0' else '1')):
+                    with self.subTest(action=action, value=value):
+                        code, _, err = self.dune(action, *self.scope, '--accept-core', value)
+                        self.assertEqual(code, 1)
+                        self.assertIn('unordered', err)
+                        self.assertEqual(before, self.deployed())
+            self.assertTrue(json.loads(self.ok('update', *self.scope, '--accept-core', sha))['changed'])
+
+    def test_modified_parseable_core_is_not_an_upgrade(self):
+        self.ok('install', *self.scope)
+        entry = json.loads((self.home / 'installation.json').read_bytes())['agents']['claude']
+        altered = released('0.1.0')
+        self.assertEqual(core.core_relation(altered, self.current), 'upgrade')
+        Path(entry['core']).write_bytes(altered)
+        before = self.deployed()
+        self.assertEqual(core.installed_relation(entry, self.current), 'unordered')
+        state = json.loads(self.ok('diagnose', '--all'))['agents']['claude']
+        self.assertEqual((state['coreStatus'], state['coreRelation'], state['coreHashValid']),
+                         ('modified', 'unordered', False))
+        preview = json.loads(self.ok('update', '--check', '--all'))['scopes'][0]
+        self.assertEqual((preview['coreStatus'], preview['updateAvailable']), ('modified', False))
+        self.assertIn('Immutable core modified', self.dune('update', *self.scope)[2])
+        self.assertEqual(before, self.deployed())
+
     def test_different_bytes_alone_are_never_newer(self):
         other = self.current + b'\n# other bytes\n'
         for old, new in ((self.current, other), (other, self.current)):
@@ -170,6 +262,16 @@ class CoreOrder(Dune):
             self.assertEqual((item['relation'], item['updateAvailable']), ('unordered', False))
             status = json.loads(self.ok('diagnose', '--all'))['agents']['claude']
             self.assertEqual((status['coreRelation'], status['coreHashValid']), ('unordered', False))
+            expected = 'missing' if data is None else 'modified'
+            self.assertEqual((item['coreStatus'], status['coreStatus']), (expected, expected))
+            self.assertNotIn('--accept-core', item['action'])
+            self.assertIn('exact missing target' if data is None else 'manually', item['action'])
+            if data is None:
+                with self.using(self.current + b'\n'):
+                    other = json.loads(self.ok('update', '--check', '--all'))['scopes'][0]
+                    self.assertIn('manually', other['action'])
+            with self.assertRaisesRegex(ValueError, expected + '.*Automatic recovery unsupported'):
+                core.check_replacement(record, self.current, None)
 
     def test_repair_only_the_missing_registered_target(self):
         self.ok('install', *self.scope)
@@ -452,6 +554,32 @@ class Encoding(Dune):
         path = self.directory / 'proposal.json'
         CORE.save(path, value)
         return path
+
+    def test_both_console_entry_points_redirect_json_and_errors(self):
+        for module in ('core', 'cli'):
+            for encoding in ('cp950', 'cp1252', 'ascii', 'utf-8', 'utf-16'):
+                with self.subTest(module=module, encoding=encoding):
+                    def invoke(*args):
+                        entry = f'from dune_hooks.{module} import main; raise SystemExit(main())'
+                        return subprocess.run([sys.executable, '-B', '-c', entry, 'diagnose', '--home', str(self.home),
+                                               *map(str, args)], env=self.environment({'PYTHONIOENCODING': encoding}),
+                                              cwd=self.directory, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+                    result = invoke('--project', self.named)
+                    self.assertEqual((result.returncode, result.stderr), (0, b''))
+                    self.assertTrue(result.stdout.isascii())
+                    self.assertEqual(json.loads(result.stdout.decode('utf-8'))['project']['root'], str(self.named))
+                    bad = invoke('--專案錯誤')
+                    self.assertEqual((bad.returncode, bad.stdout), (2, b''))
+                    self.assertIn('專案錯誤'.encode('utf-8'), bad.stderr)
+                    self.assertIn('專案錯誤', bad.stderr.decode('utf-8'))
+                    error = invoke('--project', self.named / '不存在')
+                    self.assertEqual(error.returncode, 1)
+                    if module == 'core':
+                        self.assertEqual(error.stderr, b'')
+                        self.assertIn('No Git project', str(json.loads(error.stdout.decode('utf-8'))))
+                    else:
+                        self.assertEqual(error.stdout, b'')
+                        self.assertIn('不存在', error.stderr.decode('utf-8'))
 
     def test_json_is_ascii_safe_utf8_in_every_environment(self):
         path = self.proposal()

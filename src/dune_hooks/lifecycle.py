@@ -19,10 +19,6 @@ SOURCE_RULES = ('comments', core.BOUNDARIES) + core.PYTHON_RULES
 AGENT_PROOF = 'dune:rule-contracts'
 
 
-def git_command(root, *args):
-    return ['git', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', str(root), *args]
-
-
 def resolve_commit(root, rev):
     """Full commit ID of one revision. An option-like or unknown revision is refused, never passed to Git."""
     if not isinstance(rev, str) or not rev or rev.startswith('-') or '\x00' in rev or '\n' in rev:
@@ -126,8 +122,7 @@ def parse(data):
 def git_batch(root, specs):
     """(type, bytes) of each object spec, or None when missing, from one git process."""
     request = ''.join(spec + '\n' for spec in specs).encode('ascii')
-    output = subprocess.run(git_command(root, 'cat-file', '--batch'), input=request, capture_output=True,
-                            timeout=60, check=True).stdout
+    output = core.read_git(root, 'cat-file', '--batch', input=request, timeout=60, check=True).stdout
     found, position = [], 0
     for spec in specs:
         end = output.index(b'\n', position)

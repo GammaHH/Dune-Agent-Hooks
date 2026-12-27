@@ -16,10 +16,10 @@ class Provenance(unittest.TestCase):
         for file in source['files']:
             self.assertRegex(file['sha256'], r'^[0-9a-f]{64}$')
         package = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8-sig'))
-        self.assertEqual(package['project']['version'], '0.2.0')
-        for file, line in (('src/dune_hooks/core.py', "VERSION = '0.2.0'"), ('src/dune_hooks/__init__.py', "__version__ = '0.2.0'")):
+        self.assertEqual(package['project']['version'], '0.2.1')
+        for file, line in (('src/dune_hooks/core.py', "VERSION = '0.2.1'"), ('src/dune_hooks/__init__.py', "__version__ = '0.2.1'")):
             self.assertIn(line, (ROOT / file).read_text(encoding='utf-8').splitlines())
-        self.assertEqual(json.loads((ROOT / 'npm/package.json').read_text(encoding='utf-8'))['version'], '0.2.0')
+        self.assertEqual(json.loads((ROOT / 'npm/package.json').read_text(encoding='utf-8'))['version'], '0.2.1')
         self.assertEqual(package['project']['requires-python'], '>=3.11')
 
     def test_ten_seed_regressions_remain_permanent(self):

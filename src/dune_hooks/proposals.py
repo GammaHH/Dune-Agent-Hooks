@@ -133,6 +133,8 @@ def inspection_status(command, result, root, policy):
                 or not isinstance(deployment.get('issues'), list)
                 or not isinstance(data.get('agents'), dict) or not isinstance(data.get('versions'), dict)):
             return 'invalid-report'
+        if deployment.get('tracking', {}).get('tracked', False) is None:
+            return 'invalid-report'
         if policy is None and deployment.get('adapter') == 'absent':
             return 'needs-init'
         return 'success' if deployment.get('adapter') == 'valid' else 'invalid-adapter'

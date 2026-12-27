@@ -31,6 +31,11 @@
 
 ## D. 部署（需 HH 本次授權）
 
+PATH 預檢 → 靜止確認 → 安裝前清單 → 授權安裝 → 安裝後清單 → 完整性與相容性驗證 → Native Hook Trust Review → Smoke Test → 恢復背景活動。失敗即停止，依 SOP §4.3 保存證據及回滾，重測後再恢復。
+
+- [ ] HH 已排除 PATH 漂移並重跑 A、B。-AddToPath 另含 pip 安裝，需獨立授權。
+- [ ] HH 確認 Agent Bridge、其他 Agent、同步及編輯器寫入已暫停。安裝量測保留 .agent-bridge，備份後依 SOP §7.2 比對 quiet.json 和 before.json。
+
 - [ ] D1 HH 已授權本次切換（逐次授權，不沿用上週）。
 - [ ] D2 `tools/Install-Dune.ps1 -CheckOnly` 結果已記錄。
 - [ ] D3 只執行 `trustedToExecute=true` 的 Core。`intact=false` 的 Core 不執行、不安裝、不信任。
@@ -41,6 +46,7 @@
 
 ## E. 升級後核准
 
+- [ ] HH 已重驗完整性並完成 Native Hook Trust Review。
 - [ ] E1 `deep[].predictedApproval` 為 `current`（`PASS`）。若為 `stale` 或 `missing`（`REAPPROVAL-REQUIRED`），**HH 在終端機自行執行** `dune approve`；Agent 不代為核准。
 - [ ] E2 核准前不以繞過 hook 代替；hook 未通過時記錄為預期的安全行為。
 

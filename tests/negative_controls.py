@@ -245,11 +245,20 @@ MUTATIONS += [
      'test_deployment_readiness.AnalyzerReadiness.test_unavailable_analyzer_without_node'),
     ('missing-target-no-repair', "if action != 'remove' and not repair:", "if action != 'remove':",
      'test_deployment_readiness.CoreOrder.test_repair_only_the_missing_registered_target'),
-    ('install-invalid-entry', 'if key in store and not (isinstance(previous, dict) and previous):', 'if False:',
+    ('install-invalid-entry', 'if key in store and not valid_registration(previous):', 'if False:',
      'test_deployment_readiness.CoreOrder.test_invalid_entries_cannot_create_an_installation'),
-    ('trust-release-folder', '    if data is None or digest(data) != path.parent.name:',
-     "    if path.parent.name == digest(candidate): return 'current'\n    if data is None or digest(data) != path.parent.name:",
+    ('trust-release-folder', '    path = Path(entry[\'core\'])\n    try:\n        data = path.read_bytes()',
+     "    path = Path(entry['core'])\n    if path.parent.name == digest(candidate): return 'current', 'verified'\n    try:\n        data = path.read_bytes()",
      'test_deployment_readiness.CoreOrder.test_matching_release_directory_does_not_prove_integrity'),
+    ('project-invalid-entry', 'if key in store and not valid_registration(previous):',
+     'if store is not local and key in store and not valid_registration(previous):',
+     'test_deployment_readiness.CoreOrder.test_invalid_project_entry_cannot_be_overwritten'),
+    ('digest-prefix', 'and accepted == sha)', 'and accepted and sha.startswith(accepted[:12]))',
+     'test_deployment_readiness.CoreOrder.test_digest_prefix_is_not_consent'),
+    ('modified-parseable', 'if digest(data) != path.parent.name:', 'if False:',
+     'test_deployment_readiness.CoreOrder.test_modified_parseable_core_is_not_an_upgrade'),
+    ('hooks-host-encoding', 'def main(argv=None):\n    use_utf8()', 'def main(argv=None):',
+     'test_deployment_readiness.Encoding.test_both_console_entry_points_redirect_json_and_errors'),
     ('lifecycle-mixed-update', "and all(info['relationToCli'] in ('current', 'upgrade') for info in cores)", 'and True',
      'test_deployment_readiness.CoreOrder.test_mixed_order_does_not_offer_batch_update'),
     ('cli-index-failure-untracked', 'if index.returncode not in (0, 1):', 'if False:',
@@ -270,9 +279,9 @@ MUTATIONS += [
      'test_deployment_readiness.Tracking.test_root_wildcard_with_its_rule_and_source'),
     ('cli-tracked-reported-ignored', "'ignored': bool(rule) and not tracked", "'ignored': bool(rule)",
      'test_deployment_readiness.Tracking.test_tracked_adapter_that_matches_a_pattern'),
-    ('cli-host-encoding', "stream.reconfigure(encoding='utf-8', errors='backslashreplace')", 'pass',
+    ('output-host-encoding', "stream.reconfigure(encoding='utf-8', errors='backslashreplace')", 'pass',
      'test_deployment_readiness.Encoding.test_text_output_is_utf8_in_every_environment'),
-    ('cli-unescaped-json', 'ensure_ascii=not sys.stdout.isatty()', 'ensure_ascii=False',
+    ('output-unescaped-json', 'ensure_ascii=not sys.stdout.isatty()', 'ensure_ascii=False',
      'test_deployment_readiness.Encoding.test_json_is_ascii_safe_utf8_in_every_environment'),
     ('proposal-rule-contract', "proposal['ruleContract'] != live['capabilities'][name]['contract']", 'False',
      SKILL + 'Proposals.test_unavailable_contract'),
@@ -985,10 +994,10 @@ MUTATIONS += [
      ET + 'TrustedNode.test_an_absolute_entry_inside_the_project_is_refused_and_a_later_one_is_used'),
     ('node-trust-written-location', 'for place in (written, folder, found) for inside in roots', 'for place in (folder, found) for inside in roots',
      ET + 'TrustedNode.test_an_entry_written_inside_the_project_is_refused_even_when_it_links_elsewhere'),
-    ('node-trust-link-resolution', '        folder = os.path.realpath(entry)\n        for node_name in NODE_NAMES:\n            found = os.path.realpath(os.path.join(folder, node_name))\n',
-     '        folder = os.path.abspath(entry)\n        for node_name in NODE_NAMES:\n            found = os.path.join(folder, node_name)\n',
+    ('node-trust-link-resolution', '        folder = os.path.realpath(entry)\n        for name in names:\n            found = os.path.realpath(os.path.join(folder, name))\n',
+     '        folder = os.path.abspath(entry)\n        for name in names:\n            found = os.path.join(folder, name)\n',
      ET + 'TrustedNode.test_a_link_from_outside_into_the_project_is_refused'),
-    ('node-trust-resolved-path-not-returned', '                return found, None', '                return os.path.join(entry, node_name), None',
+    ('node-trust-resolved-path-not-returned', '                return found, refused', '                return os.path.join(entry, name), refused',
      ET + 'TrustedNode.test_a_link_to_another_trusted_place_is_accepted_and_the_resolved_path_is_used'),
     ('node-trust-which-fallback', "    return None, ('no trusted node executable was found on PATH",
      "    if shutil.which('node'):\n        return shutil.which('node'), None\n    return None, ('no trusted node executable was found on PATH",
@@ -1135,6 +1144,85 @@ MUTATIONS += [
 ]
 
 
+MUTATIONS += [
+    ('git-monitor-enabled', "'core.fsmonitor=false'", "'core.fsmonitor='",
+     'test_diagnostic_integrity.Diagnostics.test_batch_and_plumbing_share_the_read_only_environment'),
+    ('git-missing-fetch-guard', "'GIT_NO_LAZY_FETCH': '1'", "'GIT_NO_LAZY_FETCH': '0'",
+     'test_diagnostic_integrity.Diagnostics.test_batch_and_plumbing_share_the_read_only_environment'),
+    ('cli-tracking-failure-hidden', "report['issues'].append(report['tracking']['message'])", "pass",
+     'test_diagnostic_integrity.Diagnostics.test_git_failures_preserve_registration_path_and_adapter_diagnostics'),
+]
+
+
+DIAGNOSTIC = 'test_diagnostic_integrity.Diagnostics.'
+REGISTRATION = 'test_deployment_readiness.CoreOrder.test_reporting_isolates_bad_registrations_without_authorizing_writes'
+MUTATIONS += [
+    ('registration-aborts-overview', 'if not reporting:\n                raise ValueError(f\'Invalid installation manifest entry for global',
+     'if True:\n                raise ValueError(f\'Invalid installation manifest entry for global', REGISTRATION),
+    ('registration-health-hidden', "if registered_scope and not valid_registration(installed):",
+     'if False:', REGISTRATION),
+    ('registration-report-omitted', "'coreStatus': 'invalid-registration',", '',
+     REGISTRATION),
+    ('git-directory-alias', 'for start in {written, Path(os.path.realpath(written))}:', 'for start in {written}:',
+     DIAGNOSTIC + 'test_git_selection_checks_both_sides_of_a_directory_link'),
+    ('nonrepo-git-child', "if (d / '.git').exists()), None)", "if (d / '.git').exists()), start)",
+     DIAGNOSTIC + 'test_outside_repository_stop_allows_git_in_a_child_directory'),
+    ('registration-local-batch', 'if not reporting:\n        for root, entry', 'if False:\n        for root, entry',
+     'test_deployment_readiness.CoreOrder.test_project_only_damage_stops_batch_enumeration_before_install'),
+    ('cli-registration-preview', "if not all_scopes:", 'if True:', REGISTRATION),
+    ('cli-recovery-advice', "if status in ('missing', 'modified', 'unavailable'):", 'if False:',
+     'test_deployment_readiness.CoreOrder.test_matching_release_directory_does_not_prove_integrity'),
+    ('git-implicit-search', 'command = [trusted_git(root),', "command = ['git',",
+     DIAGNOSTIC + 'test_git_selection_ignores_checkout_cwd_and_relative_entries'),
+    ('cli-root-mismatch', 'if root != marker:', 'if False:',
+     DIAGNOSTIC + 'test_wrong_root_does_not_redirect_diagnostics'),
+    ('cli-ignore-error', 'if ignored.returncode not in (0, 1):', 'if False:',
+     DIAGNOSTIC + 'test_ignore_probe_failure_cannot_authorize_a_write'),
+    ('proposal-unknown-tracking', "if deployment.get('tracking', {}).get('tracked', False) is None:", 'if False:',
+     DIAGNOSTIC + 'test_unknown_tracking_is_an_incomplete_discovery_report'),
+]
+if os.name == 'nt':
+    DOCUMENTS['deployment-reparse'] = 'tools/deploy/Invoke-CrossMachineCheck.ps1'
+    MUTATIONS.append(('deployment-reparse', 'if ($part) { continue }', 'if ($false) { continue }',
+                      'test_cross_machine_deploy.RefsAndCoreTests.test_tools_reached_through_a_junction_are_ineligible'))
+
+
+# Independent PR 24 R2 inventory mutations. Keep the original IDs and replacements.
+INV = 'test_deployment_inventory_extra.InventoryGuardTests.'
+WIN = 'test_deployment_inventory_extra.InventoryWindowTests.'
+ORIGINAL = 'test_cross_machine_deploy.InventoryTests.test_install_window_is_independent_of_check_window'
+MUTATIONS += [
+    ('inventory-N11', "    return stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT",
+     '    return False', INV + 'test_unreadable_vanished_or_linked_files_never_produce_a_result'),
+    ('inventory-N12', '            if tree:\n                raise\n',
+     '', INV + 'test_unreadable_vanished_or_linked_files_never_produce_a_result'),
+    ('inventory-N13', " or digest != prior['policySha256']",
+     '', ORIGINAL),
+    ('inventory-N14', "return 3 if report.get('unexpected') else 0",
+     'return 0', ORIGINAL),
+    ('inventory-N15', " and\n                      str(backup / path.relative_to(backup).parts[0] / 'restore.json') in after)",
+     ')', INV + 'test_only_new_journaled_backup_sessions_are_allowed'),
+    ('inventory-N16', '                      path.relative_to(backup).parts[0] not in previous_sessions and\n',
+     '', INV + 'test_only_new_journaled_backup_sessions_are_allowed'),
+    ('inventory-N17', "        raise ValueError('permission outside measured scope')",
+     '        pass', INV + 'test_permission_must_be_inside_the_measured_scope'),
+    ('inventory-N18', "        raise ValueError('store evidence outside measured trees')",
+     '        pass', INV + 'test_evidence_stays_outside_and_is_never_overwritten'),
+    ('inventory-N19', 'for k in before.keys() | after.keys()',
+     'for k in after.keys()', INV + 'test_deleted_tree_file_is_unexpected'),
+    ('inventory-N20', "args.output.open('x'",
+     "args.output.open('w'", INV + 'test_evidence_stays_outside_and_is_never_overwritten'),
+    ('inventory-N21', "prior['phase'] != 'before' or ",
+     '', INV + 'test_after_file_is_not_a_baseline'),
+    ('inventory-N22', 'before.get(k) != after.get(k)',
+     '(k in before) != (k in after)', ORIGINAL),
+    ('inventory-N23', 'len(path.relative_to(backup).parts) >= 2 and',
+     '', WIN + 'test_loose_file_cannot_inherit_a_journal_from_an_earlier_visit'),
+    ('inventory-N24', '            for child in path.iterdir():\n                visit(child, True)',
+     '            for child in path.iterdir():\n                try: visit(child, True)\n                except OSError: pass', INV + 'test_unreadable_vanished_or_linked_files_never_produce_a_result'),
+]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--evidence', type=Path)
@@ -1155,9 +1243,12 @@ def main():
         for directory in ['src', 'tests', 'tools', 'skills', 'docs', 'npm']:
             shutil.copytree(ROOT / directory, isolated / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        for filename in ('CHANGELOG.md', 'DEVELOPMENT_CHECKPOINT.md'):
+            shutil.copyfile(ROOT / filename, isolated / filename)
         for name, old, new, test in MUTATIONS:
             source = isolated / (DOCUMENTS[name] if name in DOCUMENTS
                                  else 'src/dune_hooks/proposals.py' if name.startswith('proposal-')
+                                 else 'tools/deploy/deployment_inventory.py' if name.startswith('inventory-N')
                                  else 'tools/build_dune_skill.py' if name.startswith('skill-')
                                  else 'tools/native_acceptance_lab.py' if name.startswith('lab-')
                                  else 'src/dune_hooks/lifecycle.py' if name.startswith('lifecycle-')
@@ -1174,7 +1265,7 @@ def main():
                                         cwd=isolated / 'tests', text=True, encoding='utf-8', env=sandbox,
                                         capture_output=True, timeout=90)
                 output = result.stdout + result.stderr
-                detected = (result.returncode != 0 and 'AssertionError' in output
+                detected = (result.returncode == 1 and 'FAIL: ' in output and 'AssertionError' in output
                             and 'SyntaxError' not in output and 'ImportError' not in output)
                 records.append({'control': name, 'test': test, 'exitCode': result.returncode, 'detected': detected})
                 if evidence:

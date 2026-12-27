@@ -334,3 +334,37 @@ source tree and runs `dune` from another directory.
 pinned files that differ only by line endings (fix checkout `eol`/`autocrlf`; do not re-pin),
 changed or missing pins, missing executables and `node_modules`, and stale or absent evidence.
 Evidence commands resolve like a shell would (`npm` finds `npm.cmd` on Windows).
+
+## Local Git queries in read-only commands
+
+Dune resolves Git to an absolute executable before invoking it. Empty and relative PATH entries,
+the current directory and the detected project tree are excluded, including resolved link
+targets. A deployment probe can supply its selected absolute Git path. Use trusted tool
+directories outside the project. Without a repository marker, Git may live below a
+non-repository working directory, but never directly in it. If a home directory is
+itself a checkout, its entire tree is excluded. Put a trusted Git outside that
+checkout or the hook will report an incomplete check. Local queries disable the filesystem
+monitor, optional locks, replacement objects, signature display, prompting, lazy fetch and
+transport protocols in the child only. They do not run a project checker or request a refresh
+to fill missing history. Use a trusted Git installation and environment. This is not a sandbox
+for an untrusted Git binary, host configuration, filesystem driver or concurrent writer.
+
+A completed `diagnose` report exits 0 even if a project fact is unavailable. Inspect
+`deployment.issues`. The tracking flags are null when Git cannot establish them. Missing
+history, a damaged index, and a failed query are not proof of an untracked file. When repository
+metadata prevents identification of the root, the adapter and approvals are unavailable.
+An ordinary non-repository or a fatal command error still exits 1 with a diagnostic on stderr.
+The field `invalidRegistrations` names broken entries even outside the selected project. The
+overview and batch update preview report `invalid-registration` on the affected scopes. A
+single-scope update preview rejects an invalid entry with a named error. Malformed JSON or
+invalid container types can still prevent the report. No write uses partial enumeration.
+Policy discovery treats unknown tracking as an incomplete report. Preview may refuse a draft
+if its inputs cannot be read safely. Fetch or repair history separately with authorization.
+
+### Redirected output
+
+Both Python console entry points (`dune` and `dune-hooks`) emit UTF-8 on redirected streams.
+JSON escapes non-ASCII characters and preserves the decoded path. Usage errors go to stderr
+with exit 2. For diagnostic failures the front end uses stderr with exit 1 and the lower-level
+entry point emits its incomplete JSON on stdout with exit 1. Hook responses retain their
+existing exit and payload rules. See [recovery status](versioning.md#reading-a-recovery-refusal).
