@@ -26,7 +26,7 @@ import tokenize
 import tomllib
 from typing import NamedTuple, Optional
 
-VERSION = '0.3.0-rc.1'
+VERSION = '0.3.0-rc.2'
 EVENTS = ('Stop', 'SubagentStop')
 AGENTS = ('codex', 'claude')
 BEGIN, END = '<!-- dune-hooks:begin -->', '<!-- dune-hooks:end -->'
@@ -337,6 +337,13 @@ def read_git(root, *args, timeout=15, **options):
 
 
 def project_root(cwd, *, required=False):
+    # Optional CLI probes historically return no project for a missing path.
+    # Stop verifies an existing directory separately and never skips on this basis.
+    if not required:
+        try:
+            Path(cwd).stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
     result = read_git(cwd, 'rev-parse', '--show-toplevel', text=True, encoding='utf-8', timeout=5)
     if result.returncode:
         if (not required and result.returncode == 128 and
@@ -3019,6 +3026,8 @@ def stop_root(cwd, home):
         raise ValueError('Cannot confirm redirected Git identity. Verify the worktree and Git environment.')
     try:
         root = project_root(cwd, required=marker is not None)
+        if root is None:
+            start.stat()  # Fail closed if the directory disappeared during discovery.
     except subprocess.CalledProcessError as error:
         # A work-tree-only command failing does not, by itself, prove a bare repo.
         if error.returncode != 128 or not any(

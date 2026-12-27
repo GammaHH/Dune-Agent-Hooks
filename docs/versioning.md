@@ -83,7 +83,8 @@ canonical worktree, agent and approved inputs. Native definition review remains 
 The four source strings match. Python distribution tools normalize the prerelease to
 0.2.2rc1 while npm retains the SemVer spelling. Never promote a test tarball to a release.
 
-STOP-GATE-01 uses 0.3.0-rc.1 (Python distribution spelling 0.3.0rc1).
+STOP-GATE-01 uses 0.3.0-rc.2 (Python distribution spelling 0.3.0rc2).
+The first candidate 0.3.0-rc.1 remains reserved for its original bytes.
 The new decision contract changes when a previously empty Stop response reports
 incomplete identity. It preserves existing host fields and policy proof inputs.
 This minor prerelease orders above the H02 patch and below 0.3.0. No version is

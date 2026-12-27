@@ -884,9 +884,11 @@ def cmd_diagnose(args, home, ask, tty):
     else:
         start = Path(args.project or '.').resolve()
         codex, claude, claude_projects, _ = core.registered(home, reporting=True)
+        if not start.is_dir():
+            raise ValueError('Not inside a Git repository or worktree: ' + str(start))
         marker = core.repository_marker(start)
         try:
-            if marker is None or not start.is_dir():
+            if marker is None:
                 root = detect(start)
             else:
                 root = core.project_root(start, required=True)

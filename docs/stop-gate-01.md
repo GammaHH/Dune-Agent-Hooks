@@ -55,6 +55,12 @@ dune release --project to end that registration. This uses the same transaction,
 backup and exact approval keys as normal release. No hook performs that action,
 and an implicit current-directory release cannot select an orphan.
 
+If an enclosing checkout would replace the lost project, refuse the operation.
+The owner must first recover a verified inner root from a known-good backup or
+separately re-establish that root before retiring it. Never change an enclosing
+project to clear this error. Hosts with safe.bareRepository=explicit may refuse
+bare discovery. Leave such cases incomplete and inspect the Git policy manually.
+
 ## Regression matrix
 
 | Fixture | Evidence required |

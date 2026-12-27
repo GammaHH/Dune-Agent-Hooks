@@ -79,6 +79,7 @@ class StopGate(Fixture):
 
     def test_unknown_identity_is_not_a_nonproject(self):
         other = self.directory / 'unknown'
+        self.incomplete(self.host(cwd=str(other)), 'identity')
         other.mkdir()
         (other / '.git').write_text('gitdir: ./missing\n', encoding='utf-8')
         self.incomplete(self.host(cwd=str(other)), 'metadata')
