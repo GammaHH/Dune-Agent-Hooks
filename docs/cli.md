@@ -371,7 +371,9 @@ or present. An unreadable configuration leaves the clone type unknown.
 Use `dune diagnose --project <root>` and then `dune check --project <root>` for
 the actual rules. Also check staged mode before relying on the index. Diagnosis
 alone does not verify all historical blobs. An unavailable required object leaves
-the check incomplete. Dune does not fetch or change Git metadata to recover it.
+the check incomplete. Staged checks retain other findings alongside an unreadable index blob.
+Policy history cannot classify an unavailable historical tree or blob as invalid policy.
+Dune does not fetch or change Git metadata to recover it.
 Preserve uncommitted work and ask the owner to check the remote and history, then
 restore the required objects separately from a trusted source or prepare a full
 clone. Repeat diagnosis and the intended checks. A new checkout requires its own

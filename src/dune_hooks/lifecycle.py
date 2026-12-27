@@ -122,7 +122,10 @@ def parse(data):
 def git_batch(root, specs):
     """(type, bytes) of each object spec, or None when missing, from one git process."""
     request = ''.join(spec + '\n' for spec in specs).encode('ascii')
-    output = core.read_git(root, 'cat-file', '--batch', input=request, timeout=60, check=True).stdout
+    try:
+        output = core.read_git(root, 'cat-file', '--batch', input=request, timeout=60, check=True).stdout
+    except subprocess.CalledProcessError as error:
+        raise core.object_problem(core.clone_mode(root), 'policy objects') from error
     found, position = [], 0
     for spec in specs:
         end = output.index(b'\n', position)
@@ -164,7 +167,9 @@ def blobs(root, commits):
         return {}
     entries = {}
     for commit, tree in zip(commits, git_batch(root, [f'{commit}^{{tree}}' for commit in commits])):
-        if tree is None or tree[0] != b'tree':
+        if tree is None:
+            raise core.object_problem(core.clone_mode(root), 'policy tree for ' + commit[:12])
+        if tree[0] != b'tree':
             raise ValueError('Not a commit with a tree: ' + commit)
         entries[commit] = tree_entry(tree[1], ADAPTER.encode(), len(commit) // 2)
     wanted = sorted({entry[1] for entry in entries.values() if entry and regular(entry[0])})
@@ -177,7 +182,9 @@ def blobs(root, commits):
             result[commit] = MODE_KINDS.get(entry[0], 'mode ' + entry[0].decode('ascii'))
         else:
             blob = contents[entry[1]]
-            result[commit] = blob[1] if blob and blob[0] == b'blob' else 'not a blob object'
+            if blob is None:
+                raise core.object_problem(core.clone_mode(root), 'policy blob for ' + commit[:12])
+            result[commit] = blob[1] if blob[0] == b'blob' else 'not a blob object'
     return result
 
 

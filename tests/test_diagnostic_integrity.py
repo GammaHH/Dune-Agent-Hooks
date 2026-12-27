@@ -98,6 +98,46 @@ class Diagnostics(Dune):
         self.assertEqual(self.observe(clone, ('check',))[0][0], 0)
         self.assertEqual(stop(), {})
 
+    def test_missing_index_blob_preserves_other_staged_findings(self):
+        base = self.git('rev-parse', 'HEAD')
+        self.write('.dune-hook.json', json.dumps({'schemaVersion': 1, 'rules': {'comments': {'base': base}}}))
+        self.write('one.py', 'x = 1  # added\n')
+        self.write('two.py', 'y = 123985\n')
+        self.git('add', 'one.py', 'two.py')
+        oid = self.git('rev-parse', ':two.py')
+        # This new object belongs only to this disposable fixture.
+        blob = self.repo / '.git' / 'objects' / oid[:2] / oid[2:]
+        blob.rename(blob.with_name('held-blob'))
+        code, out, err = self.dune('check', '--mode', 'staged', '--project', self.repo)
+        self.assertEqual(code, 1)
+        self.assertTrue(out, err)
+        findings = json.loads(out)['rules']['comments']['violations']
+        self.assertTrue(any(f['file'] == 'one.py' and 'comment' in f['message'] for f in findings))
+        self.assertTrue(any(f['file'] == 'two.py' and f['message'].startswith('cannot read index blob (')
+                            and 'restore' in f['message'] for f in findings))
+
+    def test_partial_policy_history_missing_is_not_invalid(self):
+        self.init()
+        self.commit('first policy')
+        first = self.git('rev-parse', 'HEAD')
+        self.write('.dune-hook.json', json.dumps({**self.adapter(), 'timeout': 30}))
+        self.commit('second policy')
+        self.git('config', 'uploadpack.allowFilter', 'true')
+        expected = json.loads(self.ok('policy', 'history', '--project', self.repo))['entries']
+        self.assertEqual(len(expected), 2)
+        self.assertEqual(expected[1]['adapter']['status'], 'structurally-valid')
+        clone = self.directory / 'history'
+        self.git('clone', '--no-local', '--filter=blob:none', self.repo.as_uri(), str(clone))
+        (code, out, err), = self.observe(clone, ('policy', 'history'))
+        self.assertEqual((code, out), (1, ''), err)
+        self.assertIn('required policy blob', err)
+        self.assertIn('full clone', err)
+        self.git('show', first + ':.dune-hook.json', root=clone)
+        self.assertEqual(json.loads(self.ok('policy', 'history', '--project', clone))['entries'], expected)
+        with patch.object(lifecycle, 'git_batch', return_value=[None]):
+            with self.assertRaisesRegex(core.GitObjectUnavailable, 'policy tree'):
+                lifecycle.blobs(clone, [first])
+
     def test_unclassified_clone_does_not_hide_a_required_read_failure(self):
         with patch.object(core, 'read_git', side_effect=subprocess.TimeoutExpired(['git'], 5)):
             self.assertEqual(core.clone_mode(self.repo), 'unknown')
