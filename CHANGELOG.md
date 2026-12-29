@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0-rc.3 (unreleased) - Installation integrity and Stop recovery
+
+- Report incomplete previews by scope, blocked recovery, interpreter drift and competing definitions.
+- Check distribution identity, new scope ordering and verified bytes before replacement.
+- Verify writes and restores, record interrupted rollback and preserve independent edits.
+- Return a terminal response on validation exceptions and report excessive Python nesting per file.
+- Exercise submodules, directory aliases, Git 2.43 partial history and deployment tooling in regression.
+
 ## 0.3.0-rc.2 (unreleased) - Missing path diagnostics
 
 - Preserve the existing missing-project errors in both CLI entry points. Missing event directories remain incomplete.

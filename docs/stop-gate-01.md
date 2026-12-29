@@ -72,3 +72,15 @@ bare discovery. Leave such cases incomplete and inspect the Git policy manually.
 | Diagnostics | Partial clone before and after restoring the necessary blob, read-only trace and lexical/physical tool exclusions |
 | Contract | Existing checker timeout, stale approval, native trust and continuation bounds |
 | Independent live UAT | NOT RUN. Observe each native host, loaded definition, user trust, interruption and repeated Stop only with separate authorization |
+
+## Recovery clarification for 0.3.0-rc.3
+
+If a marker is found between the working directory and the nearest Git root, check whether an
+inner checkout lost metadata. Preserve the adapter, restore the original metadata if applicable
+and check the exact root. Only after the owner has verified a misplaced file may they back it
+up and relocate it. An orphan release cannot remove this marker. Run `dune diagnose` and retry
+both events. A nested project must never silently fall through to the outer policy.
+
+Excessive nesting during Python comment analysis is a per-file parse failure. Unexpected
+validation exceptions in `run` must return a terminal incomplete response. A host completing,
+exit zero, missing output and a bare `{}` are insufficient evidence for a governed PASS.

@@ -1,5 +1,14 @@
 # Development checkpoint
 
+## HARDENING-V3 · pre-release review
+
+Branch codex/dune-hardening-v3 starts at ca7a7fd98faf2a82399ad4c710bf677ebb0ea17d
+after #26, #27 and #28. The [release gates and finding matrix](docs/hardening-v3.md)
+apply to this candidate. Track exact commit, tree, CI, cross-review, package identity and
+private machine evidence separately. Recheck pins on any change. Native observations,
+independent acceptance and owner approval are required before deployment. No live change,
+T3 implementation, release or merge is part of this checkpoint.
+
 ## STOP-GATE-01 · isolated review
 
 codex/stop-gate-01 layers a separate identity and recovery decision on HARDENING-02.

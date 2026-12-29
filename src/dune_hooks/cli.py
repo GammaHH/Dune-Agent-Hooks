@@ -386,6 +386,8 @@ def cmd_install(args, home, ask, tty):
     if getattr(args, 'check', False):
         emit(update_check(home, codex, claude, claude_projects, codex_projects, all_scopes=args.all))
         return 0
+    if args.command != 'remove' and not aligned_distribution(distribution()):
+        raise ValueError('Package, CLI or Core versions differ. Repair the installation before updating.')
     result = core.install(home, args.command, codex, claude, (), (), False, claude_projects, codex_projects,
                           getattr(args, 'accept_core', None))
     if result.get('backup'):
@@ -396,6 +398,8 @@ def cmd_install(args, home, ask, tty):
         else:
             flags = f'--agent {args.agent} --project "{(claude_projects or codex_projects)[0]}"'
         result['rollback'] = f"dune restore {flags} --backup \"{result['backup']}\""
+        if args.home:
+            result['rollback'] += f' --home "{home}"'
     emit(result)
     return 0
 
@@ -522,16 +526,14 @@ def cmd_check(args, home, ask, tty):
     return 1 if failed or incomplete else 0
 
 
-def adapter_compat(root):
-    try:
-        core.adapter(root)
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        return 'incompatible: ' + str(error)
-    return 'compatible'
-
-
-def approval_reason(home, root, agent, proof):
-    recorded = core.read_json(home / 'approvals.json', {}).get(core.approval_key(root, agent))
+def approval_reason(home, root, agent, proof, database=None):
+    records = core.read_json(home / 'approvals.json', {}) if database is None else database
+    if not isinstance(records, dict):
+        raise ValueError('Invalid approvals database')
+    key = core.approval_key(root, agent)
+    recorded = records.get(key)
+    if key in records and not isinstance(recorded, dict):
+        raise ValueError('Invalid approval for ' + agent)
     if recorded is None:
         return 'missing'
     if recorded == proof:
@@ -554,6 +556,23 @@ def installed_version(entry):
         return None
 
 
+PREVIEW_ERRORS = (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError)
+
+
+def unregistered_issues(agents):
+    issues = []
+    for agent in core.AGENTS:
+        if agent in agents:
+            continue
+        path = agent_home(agent) / ('hooks.json' if agent == 'codex' else 'settings.json')
+        try:
+            if core.other_dune(core.settings(core.read_json(core.safe_path(path), {}))):
+                issues.append(f'Unregistered {agent} Dune hook at {path}. Review manually.')
+        except PREVIEW_ERRORS as error:
+            issues.append(f'{agent} settings unreadable: {error}')
+    return issues
+
+
 def update_check(home, codex, claude, claude_projects, codex_projects, *, all_scopes=False):
     """Read-only preview: nothing is written, locked or approved."""
     state = core.read_json(home / 'installation.json', {'agents': {}})
@@ -564,46 +583,100 @@ def update_check(home, codex, claude, claude_projects, codex_projects, *, all_sc
     current = core.digest(content)
     scopes = []
 
-    def compared(scope, entry, present=True):
-        if present and not core.valid_registration(entry):
+    issues = unregistered_issues(state['agents']) if all_scopes else []
+    pending = core.recovery_state(home)
+    locked = (home / 'operation.lock').exists()
+    if pending or locked:
+        issues.append('Pending recovery or operation lock. Inspect the writer and backups before updating.')
+
+    def compared(scope, agent, path, entry, present=True):
+        row = {'scope': scope, 'installedCore': None, 'installedVersion': None, 'relation': None,
+               'coreStatus': None, 'updateAvailable': False, 'action': None, 'nativeReviewRequired': False}
+        if not present:
+            return row
+        if agent not in core.AGENTS or not core.valid_registration(entry):
             if not all_scopes:
                 raise ValueError('Invalid installation manifest entry for ' + scope)
-            return {'scope': scope, 'installedCore': None, 'installedVersion': None, 'relation': 'unordered',
-                    'coreStatus': 'invalid-registration', 'updateAvailable': False,
+            issues.append(scope + ': invalid registration')
+            return {**row, 'relation': 'unordered', 'coreStatus': 'invalid-registration',
                     'action': 'Automatic recovery unsupported. Review the registration manually.'}
-        relation, status = core.installed_assessment(entry, content) if entry else (None, None)
-        action = UPDATE_ACTIONS.get(relation)
-        if status in ('missing', 'modified', 'unavailable'):
-            action = f'Registered Core {status}. Preserve the manifest and inspect the backup manually.'
-            if status == 'missing' and entry['core'] == str(core.safe_path(home) / 'releases' / current / 'core.py'):
-                action = 'An authorized same-byte update can restore this exact missing target.'
-        return {'scope': scope, 'installedCore': Path(entry['core']).parent.name if entry else None,
-                'installedVersion': installed_version(entry), 'relation': relation, 'coreStatus': status,
-                'updateAvailable': relation == 'upgrade', 'action': action}
+        try:
+            target = path or Path(entry['path']).parent / ('hooks.json' if agent == 'codex' else 'settings.json')
+            if not target.is_absolute():
+                raise ValueError('Relative registration path')
+            info = core.definition_status(home, target, entry, agent)
+            status, relation = info['coreStatus'], info['coreRelation']
+            action = UPDATE_ACTIONS[relation]
+            row.update(installedCore=Path(entry['core']).parent.name, installedVersion=installed_version(entry),
+                       coreStatus=status, relation=relation, definitionsIntact=info['definitionsIntact'],
+                       interpreter=info['interpreter'], interpreterPresent=info['interpreterPresent'],
+                       interpreterMatchesCli=info['interpreterMatchesCli'])
+            if status in ('missing', 'modified', 'unavailable'):
+                action = f'Registered Core {status}. Preserve the manifest and inspect the backup manually.'
+                if status == 'missing' and Path(entry['core']) == core.safe_path(home) / 'releases' / current / 'core.py':
+                    action = 'An authorized same-byte update can restore this exact missing target.'
+            elif not info['definitionsIntact']:
+                action = 'Inspect missing, modified, disabled or duplicate definitions and the pinned interpreter.'
+            elif relation == 'current' and not info['interpreterMatchesCli']:
+                action = 'Update changes the Python interpreter. Re-review native hooks.'
+            if not info['definitionsIntact']:
+                issues.append(scope + ': ' + action)
+            return {**row, 'action': action, 'updateAvailable': relation == 'upgrade' and info['definitionsIntact'],
+                    'nativeReviewRequired': relation == 'upgrade' or not info['interpreterMatchesCli']}
+        except PREVIEW_ERRORS as error:
+            issues.append(scope + ': ' + str(error))
+            return {**row, 'coreStatus': 'unavailable', 'action': 'Inspect settings: ' + str(error)}
+
     for agent, entry in sorted(state.get('agents', {}).items()):
-        if all_scopes or (agent == 'codex' and codex) or (agent == 'claude' and claude):
-            scopes.append(compared('global ' + agent, entry))
+        folder = {'codex': codex, 'claude': claude}.get(agent)
+        if all_scopes or folder:
+            path = folder / ('hooks.json' if agent == 'codex' else 'settings.json') if folder else None
+            scopes.append(compared('global ' + agent, agent, path, entry))
+    local = state.get('claudeProjects', {})
     for root in claude_projects:
-        entry = state.get('claudeProjects', {}).get(str(Path(root)))
-        scopes.append(compared(f'claude project {root}', entry, str(Path(root)) in state.get('claudeProjects', {})))
+        scopes.append(compared(f'claude project {root}', 'claude', Path(root) / '.claude/settings.local.json',
+                               local.get(str(root)), str(root) in local))
     for root in codex_projects:
-        scopes.append(compared(f'codex guidance {root}', None, False))
-    malformed = {Path(k) for k, v in state.get('claudeProjects', {}).items() if not core.valid_registration(v)}
-    roots = {Path(r) for r in claude_projects} | {Path(r) for r in codex_projects}
-    roots |= {Path(k.partition(':')[2]) for k in core.read_json(home / 'approvals.json', {})}
-    projects = []
-    for root in sorted(roots - malformed):
-        if not root.is_dir() or core.project_root(root) != root or not core.adapter_present(root):
+        scopes.append(compared(f'codex guidance {root}', 'codex', None, None, False))
+
+    roots = {Path(r) for r in (*claude_projects, *codex_projects)}
+    records = core.read_json(home / 'approvals.json', {})
+    if not isinstance(records, dict):
+        raise ValueError('Invalid approvals database')
+    for key in records:
+        agent, _, name = key.partition(':')
+        if agent not in core.AGENTS or not Path(name).is_absolute():
+            issues.append('Invalid approval key. Review the database manually.')
             continue
-        compat = adapter_compat(root)
-        item = {'root': str(root), 'adapter': compat}
-        if compat == 'compatible':
-            proof = core.adapter(root)[3]
-            item['approval'] = {a: approval_reason(home, root, a, proof) for a in core.AGENTS}
-            item['reapprovalRequired'] = [a for a, s in item['approval'].items() if s.startswith('stale')]
+        roots.add(Path(name))
+    projects = []
+    for root in sorted(roots):
+        item = {'root': str(root)}
+        try:
+            if not root.is_absolute() or not root.is_dir() or core.project_root(root) != root:
+                raise ValueError('Exact worktree unavailable')
+            if not core.adapter_present(root):
+                if core.governed(home, root):
+                    raise ValueError('Governed adapter missing')
+                item['adapter'] = 'absent'
+            else:
+                snapshot = core.adapter_snapshot(root)
+                proof = snapshot.proof
+                item.update(adapter='compatible', adapterSha256=core.digest(snapshot.raw),
+                            proofSha256=core.digest(core.encode(proof)), rules=sorted(snapshot.rules))
+                item['approval'] = {a: approval_reason(home, root, a, proof, records) for a in core.AGENTS}
+                item['reapprovalRequired'] = [a for a, s in item['approval'].items() if s.startswith('stale')]
+        except PREVIEW_ERRORS as error:
+            item.update(adapter='incompatible: ' + str(error), error=str(error))
+            issues.append(str(root) + ': ' + str(error))
+            for scope in scopes:
+                if scope['scope'] in (f'claude project {root}', f'codex guidance {root}'):
+                    scope.update(updateAvailable=False, action='Review project: ' + str(error))
         projects.append(item)
-    return {'versions': versions(), 'availableCore': current, 'cliWarnings': path_report()['warnings'], 'scopes': scopes, 'projects': projects,
-            'nativeReviewRequired': any(s['updateAvailable'] for s in scopes), 'writes': 'none (read-only preview)'}
+    return {'versions': versions(), 'availableCore': current, 'cliWarnings': path_report()['warnings'],
+            'scopes': scopes, 'projects': projects, 'issues': issues, 'previewComplete': not issues,
+            'recoveryRequired': pending, 'operationLockPresent': locked,
+            'nativeReviewRequired': any(s['nativeReviewRequired'] for s in scopes), 'writes': 'none (read-only preview)'}
 
 
 def describe(root, agent, home, snapshot=None):
@@ -702,9 +775,10 @@ def launchers():
         entry = entry.strip('"') if windows else entry
         if not entry or not core.absolute_entry(entry):
             continue
-        path = next((p for p in (Path(entry, n) for n in names) if p.is_file() and (windows or os.access(p, os.X_OK))), None)
-        if path:
-            found.setdefault(os.path.normcase(os.path.abspath(path)), path)
+        for name in names:
+            path = Path(entry, name)
+            if path.is_file() and (windows or os.access(path, os.X_OK)):
+                found.setdefault(os.path.normcase(os.path.abspath(path)), path)
     return list(found.values())
 
 
@@ -763,24 +837,40 @@ def distribution():
     return {'kind': 'source', 'name': None, 'version': None}
 
 
+def aligned_distribution(owner):
+    from . import __version__
+    expected = re.sub(r'-rc\.(\d+)$', r'rc\1', core.VERSION) if owner['kind'] == 'pip' else core.VERSION
+    return __version__ == core.VERSION and (owner['kind'] == 'source' or expected == owner['version'])
+
+
 def path_report():
     running = Path(core.__file__).read_bytes()
     installations = [describe_launcher(launcher, running) for launcher in launchers()]
     warnings = []
     if len(installations) > 1:
-        warnings.append(f'{len(installations)} dune commands are on PATH; `dune` starts the first: ' + installations[0]['command'])
+        warnings.append(f'{len(installations)} dune commands are on PATH; first absolute candidate: ' + installations[0]['command'])
     if installations and installations[0]['comparedWithThisCli'] != 'same':
         first = installations[0]
         warnings.append(f"`dune` on PATH is not this CLI ({first['comparedWithThisCli']}: {first['command']}, version "
                         f"{first['version'] or 'unknown'}, Core {(first['coreSha256'] or 'unknown')[:12]}); this CLI is Core "
                         f'{core.VERSION} {core.digest(running)[:12]}. An older dune keeps its own behaviour, including offering '
                         'its older Core as an update; call the intended one by its full path')
+    for entry in installations[1:]:
+        if entry['comparedWithThisCli'] != 'same':
+            warnings.append(f"Additional CLI ({entry['comparedWithThisCli']}): {entry['command']}")
     found = shutil.which('dune')
+    if found and (not installations or Path(found).absolute() != Path(installations[0]['command']).absolute()):
+        warnings.append('PATH resolution differs from the absolute candidates. Use a reviewed absolute launcher.')
+    owner = distribution()
+    if not aligned_distribution(owner):
+        warnings.append('Package, CLI or Core versions differ. Repair the installation before updating.')
     folders = {sysconfig.get_path('scripts'), sysconfig.get_path('scripts', os.name + '_user')}
     report = {'onPath': bool(found), 'command': found, 'scriptsDirectories': sorted(folders),
               'running': {'launcher': os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else None,
                           'interpreter': sys.executable, 'core': str(Path(core.__file__).resolve()), 'version': core.VERSION,
-                          'coreSha256': core.digest(running), 'distribution': distribution()},
+                          'coreSha256': core.digest(running), 'distribution': owner,
+                          'cliSha256': core.digest(Path(__file__).read_bytes()),
+                          'packageAligned': aligned_distribution(owner)},
               'installations': installations, 'duplicates': len(installations) > 1, 'warnings': warnings}
     if not found:
         report['hint'] = 'dune is not on PATH; add one of scriptsDirectories (tools/Install-Dune.ps1 -CheckOnly explains)'
@@ -880,7 +970,13 @@ def deployment(home, root):
 
 def cmd_diagnose(args, home, ask, tty):
     if args.all:
-        result = core.diagnose(home)
+        try:
+            result = core.diagnose(home)
+        except PREVIEW_ERRORS as error:
+            # A broken shared database invalidates the overview. Preserve independent CLI evidence.
+            emit({'versions': versions(), 'cli': path_report(), 'overviewComplete': False,
+                  'installationIssues': [str(error)], 'acceptance': 'incomplete', 'writes': 'none'})
+            return 1
     else:
         start = Path(args.project or '.').resolve()
         codex, claude, claude_projects, _ = core.registered(home, reporting=True)
@@ -909,6 +1005,16 @@ def cmd_diagnose(args, home, ask, tty):
             result = core.diagnose(home, codex, claude, root, local)
             result['deployment'] = deployment(home, root)
     result['cli'] = path_report()
+    result['installationIssues'] = []
+    for label, details in [*result.get('agents', {}).items(), *result.get('claudeProjects', {}).items()]:
+        if not details.get('definitionsIntact') or details.get('interpreter') != sys.executable:
+            result['installationIssues'].append(label + ': review the native hook, interpreter and registered Core.')
+    if result.get('recoveryRequired') or result.get('operationLockPresent'):
+        result['installationIssues'].append('Check writer ownership and the interrupted transaction before updating.')
+    if args.all:
+        result['installationIssues'].extend(unregistered_issues(result['agents']))
+    if 'deployment' in result:
+        result['deployment']['issues'].extend(result['installationIssues'])
     result['versions'] = versions()
     emit(result)
     return 0
@@ -938,7 +1044,7 @@ def parser():
         item = sub.add_parser(name, parents=[common, where])
         if name != 'remove':
             item.add_argument('--accept-core', metavar='SHA256', help='let exactly this CLI Core replace an installed Core whose '
-                              'order is unknown. Blocks known downgrades. Missing or modified bytes cannot be ordered.')
+                              'order is unknown. Blocks known downgrades. Missing or modified bytes require recovery.')
         if name == 'update':
             item.add_argument('--all', action='store_true', help='every scope recorded in this Dune home')
             item.add_argument('--check', action='store_true', help='read-only preview of the update')
@@ -1069,8 +1175,9 @@ def main(argv=None, ask=input, interactive=None):
         home = core.safe_path(args.home or default_home())
         return COMMANDS[args.command](args, home, ask, tty)
     except (KeyboardInterrupt, EOFError):
-        print('dune: no confirmation received; nothing was changed', file=sys.stderr)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        print('dune: no confirmation received; nothing was changed' if args.command in ('approve', 'init') else
+              'dune: interrupted. Inspect dune diagnose --all for incomplete transactions before retrying.', file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError) as error:
         print('dune: ' + str(error), file=sys.stderr)
     return 1
 

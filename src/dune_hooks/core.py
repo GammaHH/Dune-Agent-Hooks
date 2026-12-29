@@ -26,7 +26,7 @@ import tokenize
 import tomllib
 from typing import NamedTuple, Optional
 
-VERSION = '0.3.0-rc.2'
+VERSION = '0.3.0-rc.3'
 EVENTS = ('Stop', 'SubagentStop')
 AGENTS = ('codex', 'claude')
 BEGIN, END = '<!-- dune-hooks:begin -->', '<!-- dune-hooks:end -->'
@@ -184,7 +184,7 @@ def check_replacement(entry, candidate, accepted):
         raise ValueError('Invalid Core in installation manifest')
     relation, status = installed_assessment(entry, candidate)
     sha = digest(candidate)
-    if relation in ('current', 'upgrade') or (relation != 'downgrade' and accepted == sha):
+    if status == 'verified' and (relation in ('current', 'upgrade') or (relation != 'downgrade' and accepted == sha)):
         return
     detail = f'installed Core {Path(entry["core"]).parent.name[:12]}, this Core {VERSION} {sha[:12]}'
     if relation == 'downgrade':
@@ -238,7 +238,10 @@ def locked(home):
     home = safe_path(home)
     home.mkdir(parents=True, exist_ok=True)
     lock = home / 'operation.lock'
-    fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError as error:
+        raise FileExistsError(f'Operation lock present: {lock}. Verify writer ownership and run dune diagnose --all.') from error
     try:
         os.close(fd)
         yield
@@ -246,11 +249,59 @@ def locked(home):
         lock.unlink()
 
 
+def same_home(recorded, home):
+    """Allow Windows case variants only for the same directory, never a copied state."""
+    if not isinstance(recorded, str) or Path(recorded) != home:
+        return False
+    if recorded == str(home):
+        return True
+    try:
+        return safe_path(recorded).samefile(home)
+    except (ValueError, OSError):
+        return False
+
+
+def recovery_state(home):
+    pending = []
+    for path in sorted((home / 'backups').glob('*/restore.json')):
+        try:
+            journal = read_json(safe_path(path))
+            if (not isinstance(journal, dict) or journal.get('schemaVersion') != 1 or
+                    not same_home(journal.get('home'), home) or not isinstance(journal.get('files'), list) or
+                    journal.get('phase') not in ('prepared', 'complete', 'restored')):
+                raise ValueError('Invalid restore journal')
+            if journal['phase'] == 'prepared':
+                pending.append({'backup': str(path.parent), 'action': 'Recover interrupted transaction'})
+        except (OSError, ValueError) as error:
+            pending.append({'backup': str(path.parent), 'action': 'Review journal manually: ' + str(error)})
+    return pending
+
+
+def require_recovered(home, restoring=None):
+    for item in recovery_state(home):
+        if restoring is None or not same_home(item['backup'], restoring):
+            raise ValueError(item['action'] + ' before writing: ' + item['backup'])
+
+
 def transaction(home, changes, expected=None):
+    try:
+        return write_transaction(home, changes, expected)
+    except (OSError, ValueError) as error:
+        pending = recovery_state(home)
+        if pending:
+            backup = pending[0]['backup']
+            detail = (f'Inspect {backup}. After owner review use dune restore --backup "{backup}" '
+                      'with the original home and explicit targets.')
+            if isinstance(error, OSError) and error.errno is not None:
+                error.strerror = f'{error.strerror}. {detail}'
+            else:
+                error.args = (f'{error}. {detail}',)
+        raise
+
+
+def write_transaction(home, changes, expected):
     """Seed backups strengthened into write-ahead, content-checked recovery."""
-    for pending in (home / 'backups').glob('*/restore.json'):
-        if read_json(pending).get('phase') == 'prepared':
-            raise ValueError('Recover interrupted transaction before writing: ' + str(pending.parent))
+    require_recovered(home)
     changes = [(safe_path(p), snapshot(p), data) for p, data in changes]
     if expected is not None and any(before != expected[path] for path, before, _ in changes):
         raise ValueError('Concurrent edit before transaction; no changes written')
@@ -278,6 +329,8 @@ def transaction(home, changes, expected=None):
             path.unlink()
         else:
             atomic_bytes(path, after)
+    if any(snapshot(path) != after for path, _, after in changes):
+        raise ValueError('Post-write verification failed; recover transaction: ' + str(directory))
     journal['phase'] = 'complete'
     save(directory / 'restore.json', journal)
     return {'changed': True, 'backup': str(directory)}
@@ -2566,7 +2619,7 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
                 continue
             try:
                 comments = result['comments'] if result else comment_lines(name, data)
-            except (SyntaxError, ValueError, tokenize.TokenError) as error:
+            except (SyntaxError, ValueError, tokenize.TokenError, RecursionError) as error:
                 note(name, f'cannot parse{where} ({error})', fix='fix the file')
                 continue
             for first, last in comments:
@@ -3020,6 +3073,10 @@ def stop_root(cwd, home):
         if folder == marker:
             break
         if marker_exists(folder / '.dune-hook.json') or governed(home, folder):
+            if marker_exists(folder / '.dune-hook.json'):
+                raise ValueError('Cannot confirm the governed worktree. Have the owner verify the intended root. '
+                                 'Restore missing Git metadata. For a misplaced .dune-hook.json only, preserve a '
+                                 'backup and relocate it after review. Run dune diagnose and retry the original event.')
             raise ValueError('Cannot confirm the governed worktree. Restore its Git metadata and run dune diagnose. '
                              'Only the owner may end governance with release --project at the exact root.')
     if marker is None and any(os.environ.get(key) for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')):
@@ -3157,15 +3214,57 @@ def ps_quote(value):
 
 
 def handler(core, home, codex_home, agent):
+    return pinned_handler(core, home, codex_home, agent, digest(Path(__file__).read_bytes()), sys.executable)
+
+
+def pinned_handler(core, home, codex_home, agent, sha, python):
     if agent not in AGENTS:
         raise ValueError('Unknown agent')
     args = ['-I', '-X', 'utf8', str(core), 'run', '--home', str(home),
-            '--agent', agent, '--core-sha', digest(Path(__file__).read_bytes())]
+            '--agent', agent, '--core-sha', sha]
     if agent == 'codex':
         args += ['--codex-home', str(codex_home)]
-        return {'type': 'command', 'command': shlex.join([sys.executable, *args]),
-                'commandWindows': '& ' + ' '.join(ps_quote(a) for a in [sys.executable, *args]), 'timeout': 60}
-    return {'type': 'command', 'command': sys.executable, 'args': args, 'timeout': 60, 'onFailure': 'block'}
+        return {'type': 'command', 'command': shlex.join([python, *args]),
+                'commandWindows': '& ' + ' '.join(ps_quote(a) for a in [python, *args]), 'timeout': 60}
+    return {'type': 'command', 'command': python, 'args': args, 'timeout': 60, 'onFailure': 'block'}
+
+
+def binding(entry, path, home, agent):
+    """Reconstruct both native command forms without starting the recorded interpreter."""
+    if not valid_registration(entry) or entry['path'] != str(path) or agent not in AGENTS:
+        return None
+    core = Path(entry['core'])
+    sha = core.parent.name
+    if (not re.fullmatch('[0-9a-f]{64}', sha) or core != home / 'releases' / sha / 'core.py'
+            or not same_home(str(core.parents[2]), home)):
+        return None
+    home = core.parents[2]  # Native commands are compared with their original spelling.
+    safe_path(core)
+    command = entry['handler'].get('command')
+    if not isinstance(command, str) or not command:
+        return None
+    try:
+        python = shlex.split(command)[0] if agent == 'codex' else command
+    except (ValueError, IndexError):
+        return None
+    if not Path(python).is_absolute() or entry['handler'] != pinned_handler(core, home, path.parent, agent, sha, python):
+        return None
+    return python
+
+
+def other_dune(config, owned=None):
+    """Recognize a managed invocation or the pre-release user hook. Leave unrelated commands alone."""
+    for event in EVENTS:
+        for group in config.get('hooks', {}).get(event, []):
+            for h in group['hooks']:
+                if h == owned:
+                    continue
+                text = ' '.join(str(h.get(k, '')) for k in ('command', 'commandWindows', 'args')).lower()
+                text = text.replace('\\', '/').replace('//', '/')
+                if (legacy(h) or '/dune/core.py' in text or
+                        'core.py' in text and '--core-sha' in text and '--agent' in text):
+                    return True
+    return False
 
 
 def local_settings(root):
@@ -3219,12 +3318,19 @@ def restore(directory, home, codex_home=None, claude_home=None, projects=(), cla
         raise ValueError('Backup must be directly inside this home/backups')
     with locked(home):
         journal = read_json(directory / 'restore.json')
-        if (not isinstance(journal, dict) or journal.get('schemaVersion') != 1 or journal.get('home') != str(home)
+        if (not isinstance(journal, dict) or journal.get('schemaVersion') != 1 or not same_home(journal.get('home'), home)
                 or journal.get('phase') not in ('prepared', 'complete', 'restored') or not isinstance(journal.get('files'), list)):
             raise ValueError('Invalid restore journal')
+        require_recovered(home, directory)
         changes = []
         allowed = targets(home, codex_home, claude_home, projects, claude_projects, codex_projects)
         for index, entry in enumerate(journal['files']):
+            if (not isinstance(entry, dict) or not isinstance(entry.get('path'), str)
+                    or not Path(entry['path']).is_absolute() or 'backup' not in entry
+                    or not all(k in entry and (entry[k] is None or
+                               isinstance(entry[k], str) and re.fullmatch('[a-f0-9]{64}', entry[k]))
+                               for k in ('before', 'after'))):
+                raise ValueError('Invalid restore journal entry')
             path = permitted_target(Path(entry['path']), home, allowed)
             if entry['backup'] != str(index) + '.bin':
                 raise ValueError('Invalid backup filename')
@@ -3236,6 +3342,14 @@ def restore(directory, home, codex_home=None, claude_home=None, projects=(), cla
             changes.append((path, before, entry))
         if len({p for p, _, _ in changes}) != len(changes):
             raise ValueError('Duplicate restore targets')
+        # Reuse the existing recovery phase so earlier compatible CLIs also see the barrier.
+        if journal['phase'] == 'restored':
+            if any(snapshot(path) != before for path, before, _ in changes):
+                raise ValueError('Independent edit; already restored backup cannot be reused')
+            return {'restored': str(directory)}
+        if journal['phase'] == 'complete':
+            journal['phase'] = 'prepared'
+            save(directory / 'restore.json', journal)
         for path, before, entry in reversed(changes):
             if fingerprint(snapshot(path)) not in (entry['before'], entry['after']):
                 raise ValueError('Concurrent edit during rollback: ' + str(path))
@@ -3244,6 +3358,8 @@ def restore(directory, home, codex_home=None, claude_home=None, projects=(), cla
                     path.unlink()
             else:
                 atomic_bytes(path, before)
+        if any(snapshot(path) != before for path, before, _ in changes):
+            raise ValueError('Rollback verification failed; recover transaction: ' + str(directory))
         journal['phase'] = 'restored'
         save(directory / 'restore.json', journal)
     return {'restored': str(directory)}
@@ -3259,6 +3375,7 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
         raise ValueError('Supply at least one explicit agent home or Claude/Codex project')
     roots = list(dict.fromkeys(local_root(p, action) for p in claude_projects))
     with locked(home):
+        require_recovered(home)
         state_file = home / 'installation.json'
         expected_bytes = {state_file: snapshot(state_file)}
         state = read_json(state_file, {'schemaVersion': 1, 'agents': {}})
@@ -3288,7 +3405,10 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
             raise ValueError('Duplicate registration targets')
         for agent, path, store, key in scopes:
             expected_bytes[path] = snapshot(path)
-            config = settings(read_json(path, {}))
+            try:
+                config = settings(read_json(path, {}))
+            except (OSError, ValueError, RecursionError) as error:
+                raise ValueError(f'Cannot read settings {path}: {error}') from error
             if projects and agent == 'codex' and config.get('disableAllHooks'):
                 raise ValueError('Global hooks are disabled; legacy migration refused')
             previous = store.get(key)
@@ -3297,6 +3417,13 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
             if action == 'remove' and store is local and not Path(key).exists():
                 store.pop(key, None)  # Deleted worktree: only the manifest entry remains.
                 continue
+            if previous is None and action != 'remove':
+                # A first registration must not use an older CLI to expand an existing installation.
+                existing = [*original['agents'].values(), *original.get('claudeProjects', {}).values()]
+                for recorded in existing:
+                    if not valid_registration(recorded):
+                        raise ValueError('Invalid installation manifest entry. Review manually before adding a scope.')
+                    check_replacement(recorded, content, accept_core)
             if previous:
                 if previous['path'] != str(path):
                     raise ValueError('Agent home differs from installation manifest')
@@ -3308,21 +3435,28 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
                     for group in current:
                         if any(h == expected for h in group['hooks']) and set(group) != {'hooks'}:
                             raise ValueError('Owned hook group modified; explicit review required')
+                if not binding(previous, path, home, agent):
+                    raise ValueError('Registered handler or Core path differs from its pin. Review manually.')
                 # Only repair a missing copy of the exact registered target.
-                repair = previous.get('core') == str(core) and expected_bytes[core] is None
+                repair = Path(previous['core']) == core and expected_bytes[core] is None
                 if action != 'remove' and not repair:
                     check_replacement(previous, content, accept_core)
                 config = remove_handlers(config, lambda h: h == previous['handler'])
             if action == 'remove':
                 store.pop(key, None)
             else:
-                new_handler = handler(core, home, homes.get('codex'), agent)
+                # Preserve the approved command when a caller uses another spelling of the same home.
+                scope_home = Path(previous['core']).parents[2] if previous else home
+                target_core = scope_home / 'releases' / digest(content) / 'core.py'
+                new_handler = handler(target_core, scope_home, homes.get('codex'), agent)
                 if previous is None and any(h == new_handler for e in EVENTS
                                            for g in config.get('hooks', {}).get(e, []) for h in g['hooks']):
                     raise ValueError('Unowned identical Dune definition; restore the manifest or review manually')
+                if other_dune(config):
+                    raise ValueError('Unowned Dune definition. Preserve it and review the existing installation manually.')
                 for event in EVENTS:
                     config.setdefault('hooks', {}).setdefault(event, []).append({'hooks': [new_handler]})
-                store[key] = {'path': str(path), 'handler': new_handler, 'core': str(core)}
+                store[key] = {'path': str(path), 'handler': new_handler, 'core': str(target_core)}
             if previous or action != 'remove':
                 changes.append((path, encode(config)))
         if local:
@@ -3415,11 +3549,11 @@ def registered(home, *, reporting=False):
         raise ValueError('Invalid installation manifest')
     homes = {}
     for agent, entry in state['agents'].items():
-        if not valid_registration(entry):
+        if agent not in AGENTS or not valid_registration(entry):
             if not reporting:
                 raise ValueError(f'Invalid installation manifest entry for global {agent}. Review manually.')
         elif agent in AGENTS:
-            homes[agent] = safe_path(entry['path']).parent
+            homes[agent] = Path(entry['path']).parent if reporting else safe_path(entry['path']).parent
     if not reporting:
         for root, entry in state.get('claudeProjects', {}).items():
             if not valid_registration(entry):
@@ -3442,7 +3576,7 @@ def governance(home, root, agent):
         recorded = read_json(home / 'approvals.json', {}).get(approval_key(root, agent))
         return {'adapter': 'valid', 'approval': 'missing' if recorded is None
                 else 'current' if recorded == proof else 'stale'}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError) as error:
         return {'adapter': 'invalid', 'approval': 'unavailable', 'error': str(error)}
 
 
@@ -3459,6 +3593,29 @@ def guidance_state(path, entry):
         return 'outdated' if current == entry['sha'] else 'modified'
     except (OSError, ValueError, KeyError, TypeError) as error:
         return 'invalid: ' + str(error)
+
+
+def definition_status(home, path, installed, agent):
+    config = settings(read_json(safe_path(path), {}))
+    interpreter = binding(installed, path, home, agent)
+    additional = other_dune(config, installed.get('handler') if installed else None)
+    counts = {event: sum(h == installed['handler'] for g in config.get('hooks', {}).get(event, []) for h in g['hooks'])
+              if installed else 0 for event in EVENTS}
+    relation, status = installed_assessment(installed, Path(__file__).read_bytes()) if installed else (None, None)
+    core_ok = status == 'verified'
+    present = bool(interpreter and Path(interpreter).is_file() and os.access(interpreter, os.X_OK))
+    return {'registrations': counts, 'coreHashValid': core_ok, 'coreStatus': status,
+            'updateAvailable': relation == 'upgrade', 'coreRelation': relation,
+            'disableAllHooks': config.get('disableAllHooks', False),
+            'corePath': installed['core'] if installed else None,
+            'interpreter': interpreter, 'interpreterMatchesCli': interpreter == sys.executable,
+            'interpreterPresent': present,
+            'bindingValid': bool(interpreter), 'otherDuneDefinition': additional,
+            'definitionsIntact': bool(core_ok and present and not additional and not config.get('disableAllHooks')
+                                      and all(n == 1 for n in counts.values())
+                                      and all(set(g) == {'hooks'} for e in EVENTS
+                                              for g in config.get('hooks', {}).get(e, [])
+                                              if installed['handler'] in g['hooks']))}
 
 
 def diagnose(home, codex_home=None, claude_home=None, project=None, claude_projects=()):
@@ -3480,28 +3637,29 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
                 'coreRelation': 'unordered', 'updateAvailable': False,
                 'error': 'Invalid installation manifest entry. Automatic recovery unsupported. Review manually.'}
 
-    def inspect(path, installed, registered_scope):
+    if not isinstance(state.get('guidance', {}), dict):
+        raise ValueError('Invalid installation manifest guidance')
+    result['recoveryRequired'] = recovery_state(home)
+    result['operationLockPresent'] = (home / 'operation.lock').exists()
+
+    def inspect(path, installed, registered_scope, agent):
         if registered_scope and not valid_registration(installed):
             return invalid_registration()
-        config = settings(read_json(path, {}))
-        counts = {event: sum(h == installed['handler'] for g in config.get('hooks', {}).get(event, []) for h in g['hooks'])
-                  if installed else 0 for event in EVENTS}
-        relation, status = installed_assessment(installed, Path(__file__).read_bytes()) if installed else (None, None)
-        core_ok = status == 'verified'
-        return {'registrations': counts, 'coreHashValid': core_ok, 'coreStatus': status,
-                'updateAvailable': relation == 'upgrade', 'coreRelation': relation,
-                'disableAllHooks': config.get('disableAllHooks', False),
-                'definitionsIntact': core_ok and all(n == 1 for n in counts.values())}
+        detail = definition_status(home, path, installed, agent)
+        # The registered deployment must look the same from every launcher.
+        result.setdefault('interpreterMatchesCli', {})[str(path)] = detail.pop('interpreterMatchesCli')
+        return detail
 
-    invalid = [f'global {agent}' for agent, entry in state['agents'].items() if not valid_registration(entry)]
+    invalid = [f'global {agent}' for agent, entry in state['agents'].items()
+               if agent not in AGENTS or not valid_registration(entry)]
     for agent, agent_home in [('codex', codex_home), ('claude', claude_home)]:
         if agent_home is None and agent in state['agents'] and not valid_registration(state['agents'][agent]):
             result['agents'][agent] = invalid_registration()
         elif agent_home is not None:
             path = agent_home / ('hooks.json' if agent == 'codex' else 'settings.json')
             try:
-                result['agents'][agent] = inspect(path, state['agents'].get(agent), agent in state['agents'])
-            except (OSError, ValueError, KeyError, TypeError) as error:
+                result['agents'][agent] = inspect(path, state['agents'].get(agent), agent in state['agents'], agent)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
                 if not overview:
                     raise
                 result['agents'][agent] = {'definitionsIntact': False, 'error': str(error)}
@@ -3515,10 +3673,11 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
         if str(value) in local and not valid_registration(local[str(value)]):
             result.setdefault('claudeProjects', {})[str(value)] = invalid_registration()
             continue
-        root = safe_path(value).resolve()
+        root = Path(value)
         try:
-            entry = inspect(local_settings(root), local.get(str(root)), str(root) in local)
-        except (OSError, ValueError, KeyError, TypeError) as error:
+            root = safe_path(value).resolve()
+            entry = inspect(local_settings(root), local.get(str(root)), str(root) in local, 'claude')
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
             if not overview:
                 raise
             entry = {'definitionsIntact': False, 'error': str(error)}
@@ -3582,7 +3741,7 @@ def main(argv=None):
     parser.add_argument('--registered', action='store_true',
                         help='update: every scope already recorded in this Dune home')
     parser.add_argument('--accept-core', metavar='SHA256',
-                        help='install/update: this exact Core may replace one whose order is unknown. Blocks known downgrades. Missing or modified bytes cannot be ordered.')
+                        help='install/update: this exact Core may replace one whose order is unknown. Blocks known downgrades. Missing or modified bytes require manual recovery.')
     parser.add_argument('--legacy-handler-sha', action='append', default=[])
     parser.add_argument('--native-review-confirmed', action='store_true')
     parser.add_argument('--backup', type=Path)
@@ -3637,8 +3796,9 @@ def main(argv=None):
         if args.action != 'run':
             emit(response)
             return 1
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        message = str(error)
+    except Exception as error:
+        # The native run protocol must return a terminal, machine-readable decision on validation errors.
+        message = str(error) or type(error).__name__
         if args.action == 'run':
             message += ' Inspect the failed check, repair it manually and retry.'
         response = incomplete(message)

@@ -42,6 +42,91 @@ class StopGate(Fixture):
         for agent in CORE.AGENTS:
             self.assertEqual(self.host(agent), {})
 
+    def test_misplaced_adapter_recovery_preserves_outer_governance(self):
+        inner = self.repo / 'inner'
+        inner.mkdir()
+        stray = inner / '.dune-hook.json'
+        stray.write_bytes(b'{}')
+        for event in CORE.EVENTS:
+            reply = self.host(event=event, cwd=str(inner))
+            self.incomplete(reply, 'misplaced')
+            self.assertNotIn('release --project', reply['stopReason'])
+        stray.rename(self.directory / 'preserved.json')
+        self.assertEqual(self.host(cwd=str(inner))['decision'], 'block')
+
+    def test_absorbed_submodule_and_directory_alias_enforce_both_events(self):
+        module = self.repo / 'nested'
+        self.git('init', str(module))
+        for name in ('.dune-hook.json', 'checker.py'):
+            (module / name).write_bytes((self.repo / name).read_bytes())
+        self.git('add', '.', root=module)
+        self.git('-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false',
+                 'commit', '-m', 'module', root=module)
+        (self.repo / '.gitmodules').write_bytes(b'[submodule "nested"]\n\tpath = nested\n\turl = ./nested\n')
+        self.git('add', '.gitmodules', 'nested')
+        self.git('submodule', 'absorbgitdirs', '--', 'nested')
+        self.assertTrue((module / '.git').is_file())
+        self.assertTrue(self.git('ls-files', '--stage', 'nested').stdout.startswith('160000 '))
+        alias = self.directory / 'alias'
+        if os.name == 'nt':
+            # Keep shell metacharacters from the parent directory out of the command.
+            subprocess.run([os.environ['COMSPEC'], '/d', '/c', 'mklink', '/J', 'alias', 'nested'],
+                           cwd=self.repo, timeout=15, check=True, capture_output=True)
+            alias = self.repo / 'alias'
+            self.addCleanup(alias.rmdir)
+        else:
+            alias.symlink_to(module, target_is_directory=True)
+        self.assertEqual(alias.resolve(), module)
+        self.trust(module)
+        self.incomplete(self.host(cwd=str(alias)), 'approval')
+        self.approve_both(module)
+        for path in (module, alias):
+            for agent in CORE.AGENTS:
+                for event in CORE.EVENTS:
+                    self.assertEqual(self.host(agent, event, cwd=str(path))['decision'], 'block')
+        (module / 'checker.py').write_bytes(b'print("{}")\n')
+        self.incomplete(self.host(cwd=str(alias)), 'approval')
+        self.approve_both(module)
+        self.assertEqual(self.host(cwd=str(alias)), {})
+
+    def test_deep_json_and_unexpected_validator_failure_are_terminal(self):
+        # CPython's recursion boundary varies across runtimes and stack sizes.
+        deep = b'[' * 100000 + b']' * 100000
+        for file in (self.repo / '.dune-hook.json', self.home / 'approvals.json'):
+            original = file.read_bytes()
+            file.write_bytes(deep)
+            try:
+                for event in CORE.EVENTS:
+                    self.incomplete(self.host(event=event), 'repair')
+            finally:
+                file.write_bytes(original)
+        self.write_checker('print("[" * 100000 + "]" * 100000)\n')
+        self.approve_both()
+        for event in CORE.EVENTS:
+            self.incomplete(self.host('codex', event), 'repair')
+        with (patch.object(CORE, 'dispatch', side_effect=RuntimeError('check failed')),
+              patch('sys.stdin', io.StringIO(json.dumps(self.payload()))),
+              contextlib.redirect_stdout(io.StringIO()) as stream):
+            self.assertEqual(CORE.main([*self.args_for('claude'), '--home', str(self.home)]), 0)
+            self.incomplete(json.loads(stream.getvalue()), 'repair')
+
+    def test_deep_comments_parse_error_is_a_finding(self):
+        self.git('add', 'checker.py')
+        self.git('-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false',
+                 'commit', '-m', 'base')
+        base = self.git('rev-parse', 'HEAD').stdout.strip()
+        self.write_checker('print("{}")\n', rules={'comments': {'base': base}})
+        self.approve_both()
+        file = self.repo / 'deep.py'
+        file.write_bytes(b'# new\nx = ' + b'1+' * 30000 + b'1\n')
+        for event in CORE.EVENTS:
+            reply = self.host(event=event)
+            self.assertEqual(reply.get('decision'), 'block', reply)
+            self.assertIn('deep.py', reply['reason'])
+            self.assertIn('cannot parse', reply['reason'])
+        file.write_bytes(b'x = 1\n')
+        self.assertEqual(self.host(), {})
+
     def test_corrupt_metadata_is_incomplete_until_repaired(self):
         self.write_checker('from pathlib import Path\nPath("ran").touch()\nprint("{}")\n')
         self.approve_both()
