@@ -559,6 +559,20 @@ def installed_version(entry):
 PREVIEW_ERRORS = (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError)
 
 
+def unregistered_issues(agents):
+    issues = []
+    for agent in core.AGENTS:
+        if agent in agents:
+            continue
+        path = agent_home(agent) / ('hooks.json' if agent == 'codex' else 'settings.json')
+        try:
+            if core.other_dune(core.settings(core.read_json(core.safe_path(path), {}))):
+                issues.append(f'Unregistered {agent} Dune hook at {path}. Review manually.')
+        except PREVIEW_ERRORS as error:
+            issues.append(f'{agent} settings unreadable: {error}')
+    return issues
+
+
 def update_check(home, codex, claude, claude_projects, codex_projects, *, all_scopes=False):
     """Read-only preview: nothing is written, locked or approved."""
     state = core.read_json(home / 'installation.json', {'agents': {}})
@@ -569,7 +583,7 @@ def update_check(home, codex, claude, claude_projects, codex_projects, *, all_sc
     current = core.digest(content)
     scopes = []
 
-    issues = []
+    issues = unregistered_issues(state['agents']) if all_scopes else []
     pending = core.recovery_state(home)
     locked = (home / 'operation.lock').exists()
     if pending or locked:
@@ -599,7 +613,7 @@ def update_check(home, codex, claude, claude_projects, codex_projects, *, all_sc
                        interpreterMatchesCli=info['interpreterMatchesCli'])
             if status in ('missing', 'modified', 'unavailable'):
                 action = f'Registered Core {status}. Preserve the manifest and inspect the backup manually.'
-                if status == 'missing' and entry['core'] == str(core.safe_path(home) / 'releases' / current / 'core.py'):
+                if status == 'missing' and Path(entry['core']) == core.safe_path(home) / 'releases' / current / 'core.py':
                     action = 'An authorized same-byte update can restore this exact missing target.'
             elif not info['definitionsIntact']:
                 action = 'Inspect missing, modified, disabled or duplicate definitions and the pinned interpreter.'
@@ -998,15 +1012,7 @@ def cmd_diagnose(args, home, ask, tty):
     if result.get('recoveryRequired') or result.get('operationLockPresent'):
         result['installationIssues'].append('Check writer ownership and the interrupted transaction before updating.')
     if args.all:
-        for agent in core.AGENTS:
-            if agent in result['agents']:
-                continue
-            path = agent_home(agent) / ('hooks.json' if agent == 'codex' else 'settings.json')
-            try:
-                if core.other_dune(core.settings(core.read_json(core.safe_path(path), {}))):
-                    result['installationIssues'].append(f'Unregistered {agent} Dune hook at {path}. Review manually.')
-            except PREVIEW_ERRORS as error:
-                result['installationIssues'].append(f'{agent} settings unreadable: {error}')
+        result['installationIssues'].extend(unregistered_issues(result['agents']))
     if 'deployment' in result:
         result['deployment']['issues'].extend(result['installationIssues'])
     result['versions'] = versions()

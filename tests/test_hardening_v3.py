@@ -1,5 +1,7 @@
 """Hardening V3. All approvals, executable paths and transaction faults are fixtures."""
 import json
+import os
+import shutil
 from pathlib import Path
 import sys
 from unittest.mock import patch
@@ -40,7 +42,10 @@ class Updates(Dune):
                 rows = {item['scope']: item for item in result['scopes']}
                 self.assertTrue(rows['claude project ' + str(self.repo)]['updateAvailable'])
                 self.assertFalse(rows['claude project ' + str(broken)]['updateAvailable'])
-                self.assertEqual(self.dune('update', '--all')[0], 1)
+                status, _, message = self.dune('update', '--all')
+                self.assertEqual(status, 1)
+                if data == b'{':
+                    self.assertIn(str(path), message)
                 self.assertEqual({str(p): p.read_bytes() for p in watched}, before)
             finally:
                 path.write_bytes(original)
@@ -125,6 +130,9 @@ class Updates(Dune):
         with patch.object(cli, 'agent_home', return_value=self.codex):
             report = json.loads(self.ok('diagnose', '--all'))
             self.assertTrue(any('Unregistered codex' in item for item in report['installationIssues']))
+            preview = self.preview()
+            self.assertFalse(preview['previewComplete'])
+            self.assertTrue(any('Unregistered codex' in item for item in preview['issues']))
         self.assertTrue(core.diagnose(self.home, self.codex)['agents']['codex']['otherDuneDefinition'])
         with self.assertRaisesRegex(ValueError, 'Unowned Dune'):
             core.install(self.home, 'install', self.codex)
@@ -186,6 +194,31 @@ class Updates(Dune):
         self.assertEqual(file.read_bytes(), original)
         self.assertEqual(core.diagnose(self.home)['recoveryRequired'], [])
         self.assertFalse((self.home / 'operation.lock').exists())
+
+    def test_home_identity_preserves_case_and_refuses_a_copied_home(self):
+        homes = [self.home]
+        if os.name == 'nt':
+            homes.append(Path(str(self.home).swapcase()))
+        for index, installed in enumerate(homes):
+            alternate = homes[-1 - index]
+            result = core.install(installed, 'install', self.codex, self.claude)
+            config = self.codex / 'hooks.json'
+            commands = config.read_bytes()
+            report = core.diagnose(alternate)
+            self.assertEqual(report['recoveryRequired'], [])
+            self.assertTrue(all(v['definitionsIntact'] for v in report['agents'].values()))
+            self.assertFalse(core.install(alternate, 'update', self.codex, self.claude)['changed'])
+            self.assertEqual(config.read_bytes(), commands)
+            copy = self.directory / f'other-{index}'
+            shutil.copytree(installed, copy)
+            other = core.diagnose(copy)
+            self.assertTrue(other['recoveryRequired'])
+            self.assertFalse(other['agents']['codex']['definitionsIntact'])
+            with self.assertRaises(ValueError):
+                core.install(copy, 'update', self.codex, self.claude)
+            self.assertEqual(config.read_bytes(), commands)
+            core.restore(Path(result['backup']), alternate, self.codex, self.claude)
+            self.assertFalse(config.exists())
 
     def test_stale_cli_cannot_expand_a_newer_installation(self):
         core.install(self.home, 'install', self.codex)

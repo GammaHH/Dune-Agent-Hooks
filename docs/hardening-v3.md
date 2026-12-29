@@ -19,6 +19,10 @@ No step here approves a project or changes a live trust setting.
 | V3-06 | Never grant acceptance from an empty response or host completion | Native evidence gate below remains open |
 | H01-05 | Return independent CLI evidence and failure status on damaged shared JSON in `diagnose --all` | Updates.test_shared_json_failure_keeps_cli_evidence_without_certifying_installations. Other commands may still reject invalid shared inputs |
 | DH-04 | Remaining output, link, backup, traversal, relative and type cases plus old Git selection | InventoryWindowTests, RehearsalTests.test_historical_import_binds_git_calls_to_the_selected_executable and the historical rollback rehearsal |
+| V3-08 | Use recursion fixtures that exercise both Windows and Ubuntu | Both deep StopGate tests on both platforms |
+| V3-09 | Compare native home identity while retaining registered command spelling | Updates.test_home_identity_preserves_case_and_refuses_a_copied_home |
+| V3-10 / V3-11 | Check legacy definitions in both overviews and identify a damaged settings file | Updates.test_legacy_coexistence_requires_owner_review and partial preview test |
+| V3-12 | Owner recovery for a lost registered Core | See recovery notes below |
 | Version drift | Refuse known downgrades, unverifiable replacements, package disagreement and older new scopes | CoreOrder, Installations and test_hardening_v3.Updates |
 
 ## Installation window for the owner
@@ -54,6 +58,17 @@ No step here approves a project or changes a live trust setting.
    If it no longer does, reconstruct explicit scope arguments from owner records for the
    portable Core restore, never infer permission from the journal. Preserve independent edits
    and stop on mismatch. Repeat inventory, pin, trust, native and behavior checks after restore.
+
+### Lost release recovery
+
+When an exact missing-copy repair and a verified rollback are both unavailable, the owner
+may separately authorize removal of the affected registration followed by a fresh install
+during an offline maintenance window. First preserve settings, approvals, project documents,
+manifest, release inventory and backups. Verify ownership of both native commands and every
+scope sharing the missing bytes. Preserve the removal backup and the new installation backup.
+Stop if any file has changed independently. Do not run governed sessions between those steps.
+Recheck approval proofs, native trust and both events before reopening. No automatic recovery
+or bulk removal is authorized.
 
 ## Native evidence for T3-EVAL-03-R1
 

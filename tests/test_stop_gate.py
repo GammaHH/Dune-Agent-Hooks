@@ -90,7 +90,8 @@ class StopGate(Fixture):
         self.assertEqual(self.host(cwd=str(alias)), {})
 
     def test_deep_json_and_unexpected_validator_failure_are_terminal(self):
-        deep = b'[' * 8000 + b']' * 8000
+        # CPython's recursion boundary varies across runtimes and stack sizes.
+        deep = b'[' * 100000 + b']' * 100000
         for file in (self.repo / '.dune-hook.json', self.home / 'approvals.json'):
             original = file.read_bytes()
             file.write_bytes(deep)
@@ -99,7 +100,7 @@ class StopGate(Fixture):
                     self.incomplete(self.host(event=event), 'repair')
             finally:
                 file.write_bytes(original)
-        self.write_checker('print("[" * 8000 + "]" * 8000)\n')
+        self.write_checker('print("[" * 100000 + "]" * 100000)\n')
         self.approve_both()
         for event in CORE.EVENTS:
             self.incomplete(self.host('codex', event), 'repair')
@@ -117,7 +118,7 @@ class StopGate(Fixture):
         self.write_checker('print("{}")\n', rules={'comments': {'base': base}})
         self.approve_both()
         file = self.repo / 'deep.py'
-        file.write_bytes(b'# new\nx = ' + b'1+' * 6000 + b'1\n')
+        file.write_bytes(b'# new\nx = ' + b'1+' * 30000 + b'1\n')
         for event in CORE.EVENTS:
             reply = self.host(event=event)
             self.assertEqual(reply.get('decision'), 'block', reply)

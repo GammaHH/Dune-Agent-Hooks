@@ -249,13 +249,25 @@ def locked(home):
         lock.unlink()
 
 
+def same_home(recorded, home):
+    """Allow Windows case variants only for the same directory, never a copied state."""
+    if not isinstance(recorded, str) or Path(recorded) != home:
+        return False
+    if recorded == str(home):
+        return True
+    try:
+        return safe_path(recorded).samefile(home)
+    except (ValueError, OSError):
+        return False
+
+
 def recovery_state(home):
     pending = []
     for path in sorted((home / 'backups').glob('*/restore.json')):
         try:
             journal = read_json(safe_path(path))
             if (not isinstance(journal, dict) or journal.get('schemaVersion') != 1 or
-                    journal.get('home') != str(home) or not isinstance(journal.get('files'), list) or
+                    not same_home(journal.get('home'), home) or not isinstance(journal.get('files'), list) or
                     journal.get('phase') not in ('prepared', 'complete', 'restored')):
                 raise ValueError('Invalid restore journal')
             if journal['phase'] == 'prepared':
@@ -3223,8 +3235,10 @@ def binding(entry, path, home, agent):
         return None
     core = Path(entry['core'])
     sha = core.parent.name
-    if not re.fullmatch('[0-9a-f]{64}', sha) or str(home / 'releases' / sha / 'core.py') != entry['core']:
+    if (not re.fullmatch('[0-9a-f]{64}', sha) or core != home / 'releases' / sha / 'core.py'
+            or not same_home(str(core.parents[2]), home)):
         return None
+    home = core.parents[2]  # Native commands are compared with their original spelling.
     safe_path(core)
     command = entry['handler'].get('command')
     if not isinstance(command, str) or not command:
@@ -3304,7 +3318,7 @@ def restore(directory, home, codex_home=None, claude_home=None, projects=(), cla
         raise ValueError('Backup must be directly inside this home/backups')
     with locked(home):
         journal = read_json(directory / 'restore.json')
-        if (not isinstance(journal, dict) or journal.get('schemaVersion') != 1 or journal.get('home') != str(home)
+        if (not isinstance(journal, dict) or journal.get('schemaVersion') != 1 or not same_home(journal.get('home'), home)
                 or journal.get('phase') not in ('prepared', 'complete', 'restored') or not isinstance(journal.get('files'), list)):
             raise ValueError('Invalid restore journal')
         require_recovered(home, directory)
@@ -3391,7 +3405,10 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
             raise ValueError('Duplicate registration targets')
         for agent, path, store, key in scopes:
             expected_bytes[path] = snapshot(path)
-            config = settings(read_json(path, {}))
+            try:
+                config = settings(read_json(path, {}))
+            except (OSError, ValueError, RecursionError) as error:
+                raise ValueError(f'Cannot read settings {path}: {error}') from error
             if projects and agent == 'codex' and config.get('disableAllHooks'):
                 raise ValueError('Global hooks are disabled; legacy migration refused')
             previous = store.get(key)
@@ -3421,14 +3438,17 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
                 if not binding(previous, path, home, agent):
                     raise ValueError('Registered handler or Core path differs from its pin. Review manually.')
                 # Only repair a missing copy of the exact registered target.
-                repair = previous.get('core') == str(core) and expected_bytes[core] is None
+                repair = Path(previous['core']) == core and expected_bytes[core] is None
                 if action != 'remove' and not repair:
                     check_replacement(previous, content, accept_core)
                 config = remove_handlers(config, lambda h: h == previous['handler'])
             if action == 'remove':
                 store.pop(key, None)
             else:
-                new_handler = handler(core, home, homes.get('codex'), agent)
+                # Preserve the approved command when a caller uses another spelling of the same home.
+                scope_home = Path(previous['core']).parents[2] if previous else home
+                target_core = scope_home / 'releases' / digest(content) / 'core.py'
+                new_handler = handler(target_core, scope_home, homes.get('codex'), agent)
                 if previous is None and any(h == new_handler for e in EVENTS
                                            for g in config.get('hooks', {}).get(e, []) for h in g['hooks']):
                     raise ValueError('Unowned identical Dune definition; restore the manifest or review manually')
@@ -3436,7 +3456,7 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
                     raise ValueError('Unowned Dune definition. Preserve it and review the existing installation manually.')
                 for event in EVENTS:
                     config.setdefault('hooks', {}).setdefault(event, []).append({'hooks': [new_handler]})
-                store[key] = {'path': str(path), 'handler': new_handler, 'core': str(core)}
+                store[key] = {'path': str(path), 'handler': new_handler, 'core': str(target_core)}
             if previous or action != 'remove':
                 changes.append((path, encode(config)))
         if local:
