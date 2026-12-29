@@ -108,6 +108,30 @@ class InventoryWindowTests(InventoryFixture):
         self.inv = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.inv)
 
+    def test_protected_output_and_protected_link_cannot_be_written(self):
+        protected = Path(self.policy['files'][0])
+        self.assertFalse(protected.exists())
+        self.assertEqual(self.run_tool('never', output=protected), 1)
+        self.assertFalse(protected.exists())
+        protected.write_bytes(b'protected')
+        real = self.inv.is_link
+        with mock.patch.object(self.inv, 'is_link', side_effect=lambda st:
+                               st.st_ino == protected.lstat().st_ino or real(st)):
+            with self.assertRaisesRegex(ValueError, 'link in scope'):
+                self.inv.snapshot(self.policy)
+        self.assertEqual(protected.read_bytes(), b'protected')
+
+    def test_inventory_rejects_unowned_backup_and_odd_paths(self):
+        for path, message in ((self.root / 'backups', 'below a measured tree'),
+                              (self.home / 'other', 'expected the backups directory')):
+            with self.assertRaisesRegex(ValueError, message):
+                self.inv.compare({**self.policy, 'newBackupRoot': str(path)}, {}, {})
+        for path in ('relative', str(self.home / 'folder' / '..' / 'keep')):
+            with self.assertRaisesRegex(ValueError, 'expected absolute path'):
+                self.inv.absolute(path)
+        with self.assertRaisesRegex(ValueError, 'unexpected type'):
+            self.inv.snapshot({**self.policy, 'files': [str(self.old)]})
+
     def test_only_explicit_change_and_fresh_backup_are_accepted(self):
         allowed = self.home / 'keep'
         self.policy['allowFiles'] = [str(allowed)]

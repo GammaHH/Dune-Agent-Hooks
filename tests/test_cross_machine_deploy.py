@@ -1002,6 +1002,20 @@ class InventoryTests(unittest.TestCase):
 
 
 class RehearsalTests(unittest.TestCase):
+    def test_historical_import_binds_git_calls_to_the_selected_executable(self):
+        rh = load_helper(REHEARSAL)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "historical.py"
+            path.write_bytes(b"import subprocess\ndef version(): return subprocess.run(['git', '--version'])\n")
+            chosen = rh.resolve_git()
+            name = "fixture_historical_binding"
+            with mock.patch.dict(sys.modules), mock.patch.object(rh, "resolve_git", return_value=chosen):
+                historical = rh.load_module(path, name)
+                with mock.patch.object(rh.subprocess, "run") as called:
+                    historical.version()
+                    called.assert_called_once_with([chosen, "--version"])
+            self.assertTrue(Path(chosen).is_absolute())
+
     def test_no_relative_checkout_or_current_directory_git(self):
         rh = load_helper(REHEARSAL)
         with tempfile.TemporaryDirectory() as tmp:

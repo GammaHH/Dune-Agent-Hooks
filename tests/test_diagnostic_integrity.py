@@ -130,7 +130,9 @@ class Diagnostics(Dune):
         self.git('clone', '--no-local', '--filter=blob:none', self.repo.as_uri(), str(clone))
         (code, out, err), = self.observe(clone, ('policy', 'history'))
         self.assertEqual((code, out), (1, ''), err)
-        self.assertIn('required policy blob', err)
+        # Git 2.43 can fail the batch before naming a specific missing blob.
+        self.assertRegex(err, r'Incomplete Git check \(partial clone\): required policy '
+                              r'(?:blob for [0-9a-f]{12}|objects) unavailable locally\. No automatic fetch\.')
         self.assertIn('full clone', err)
         self.git('show', first + ':.dune-hook.json', root=clone)
         self.assertEqual(json.loads(self.ok('policy', 'history', '--project', clone))['entries'], expected)

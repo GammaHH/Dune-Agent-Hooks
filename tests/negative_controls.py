@@ -271,7 +271,7 @@ MUTATIONS += [
      'test_deployment_readiness.CoreOrder.test_update_refuses_a_downgrade_and_writes_nothing'),
     ('downgrade-accepted-by-name', "(relation != 'downgrade' and accepted == sha)", '(accepted == sha)',
      'test_deployment_readiness.CoreOrder.test_update_refuses_a_downgrade_and_writes_nothing'),
-    ('cli-update-preview-by-hash', "'updateAvailable': relation == 'upgrade', 'action'", "'updateAvailable': relation != 'current', 'action'",
+    ('cli-update-preview-by-hash', "'updateAvailable': relation == 'upgrade' and", "'updateAvailable': relation != 'current' and",
      'test_deployment_readiness.CoreOrder.test_preview_never_offers_an_older_core'),
     ('cli-duplicates-hidden', "if len(installations) > 1:", 'if False:',
      'test_deployment_readiness.Installations.test_duplicates_are_listed_in_path_order_with_their_identity'),
@@ -1261,6 +1261,47 @@ MUTATIONS += [
      '', WIN + 'test_loose_file_cannot_inherit_a_journal_from_an_earlier_visit'),
     ('inventory-N24', '            for child in path.iterdir():\n                visit(child, True)',
      '            for child in path.iterdir():\n                try: visit(child, True)\n                except OSError: pass', INV + 'test_unreadable_vanished_or_linked_files_never_produce_a_result'),
+]
+
+
+V3 = 'test_hardening_v3.Updates.'
+STOP_V3 = 'test_stop_gate.StopGate.'
+WINDOW = 'test_deployment_inventory_extra.InventoryWindowTests.'
+DOCUMENTS['rehearsal-historical-git'] = 'tools/deploy/rollback_rehearsal.py'
+MUTATIONS += [
+    ('v3-exception-boundary', 'except Exception as error:\n        # The native run protocol',
+     'except ValueError as error:\n        # The native run protocol',
+     STOP_V3 + 'test_deep_json_and_unexpected_validator_failure_are_terminal'),
+    ('v3-recursive-comments', 'except (SyntaxError, ValueError, tokenize.TokenError, RecursionError) as error:',
+     'except (SyntaxError, ValueError, tokenize.TokenError) as error:',
+     STOP_V3 + 'test_deep_comments_parse_error_is_a_finding'),
+    ('v3-misplaced', 'For a misplaced .dune-hook.json only', 'For release --project',
+     STOP_V3 + 'test_misplaced_adapter_recovery_preserves_outer_governance'),
+    ('cli-v3-partial', "'previewComplete': not issues", "'previewComplete': True",
+     V3 + 'test_partial_preview_retains_healthy_projects_and_refuses_partial_batch'),
+    ('cli-v3-interpreter-review', "or not info['interpreterMatchesCli']", 'or False',
+     V3 + 'test_interpreter_drift_disabled_and_forged_pin_never_intact'),
+    ('v3-disabled', "and not additional and not config.get('disableAllHooks')", 'and not additional',
+     V3 + 'test_interpreter_drift_disabled_and_forged_pin_never_intact'),
+    ('v3-no-python', 'bool(core_ok and present and not additional', 'bool(core_ok and not additional',
+     V3 + 'test_interpreter_drift_disabled_and_forged_pin_never_intact'),
+    ('v3-unowned', "or '/dune/core.py' in text", 'or False', V3 + 'test_legacy_coexistence_requires_owner_review'),
+    ('v3-missing-override', "if status == 'verified' and (relation in", "if (relation in",
+     V3 + 'test_package_version_mismatch_and_no_override_for_lost_pin'),
+    ('v3-restore-barrier', "if journal['phase'] == 'complete':", 'if False:',
+     V3 + 'test_occupied_file_recovery_and_interrupted_restore'),
+    ('v3-new-scope', '                    check_replacement(recorded, content, accept_core)', '                    pass',
+     V3 + 'test_stale_cli_cannot_expand_a_newer_installation'),
+    ('v3-write-validation', 'if any(snapshot(path) != after for path, _, after in changes):', 'if False:',
+     V3 + 'test_lock_visibility_and_last_write_verification'),
+    ('inventory-N-protected', "if args.output.resolve() in {absolute(name) for name in policy['files']}:",
+     'if False:', WINDOW + 'test_protected_output_and_protected_link_cannot_be_written'),
+    ('inventory-N-scope', 'if not any(root in backup.parents for root in trees):', 'if False:',
+     WINDOW + 'test_inventory_rejects_unowned_backup_and_odd_paths'),
+    ('inventory-N-odd', 'raise ValueError(f\'unexpected type: {path}\')', 'pass',
+     WINDOW + 'test_inventory_rejects_unowned_backup_and_odd_paths'),
+    ('rehearsal-historical-git', '    module.subprocess = FixtureProcesses(resolve_git())', '    pass',
+     'test_cross_machine_deploy.RehearsalTests.test_historical_import_binds_git_calls_to_the_selected_executable'),
 ]
 
 

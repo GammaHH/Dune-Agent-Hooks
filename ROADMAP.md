@@ -10,4 +10,6 @@
    and adapter ownership, preview and preserve custom rules, verify backups, require owner
    authorization and validate rollback without automatic approval.
 
-Keep invalid JSON diagnostics, broader performance work and inventory coverage backlog separate.
+6. [HARDENING-V3](docs/hardening-v3.md) covers scope isolation, version drift, recovery and
+   the remaining inventory and historical Git coverage. Require exact candidate evidence for
+   both native hosts and the independent decision before promotion. Keep performance work separate.

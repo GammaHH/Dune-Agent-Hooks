@@ -20,11 +20,11 @@ analyzers) that each Core declares in its source text, without importing it.
 
 | Relation | Meaning | `updateAvailable` | `dune update`, `dune install` |
 |---|---|---|---|
-| `current` | Same bytes | false | No change |
-| `upgrade` | Higher version, or same version with added contracts, and no contract lost | true | Allowed |
+| `current` | Same Core bytes | false | Interpreter or definition changes still require native review |
+| `upgrade` | Higher version, or same version with added contracts, and no contract lost | true for intact target | Check all prerequisites |
 | `downgrade` | Lower version, or same version with only fewer or older contracts | false | Refused, with no override |
 | `divergent` | Version is not lower, but a contract the installed Core has is missing | false | Refused unless named |
-| `unordered` | Nothing declared separates the two, or one cannot be read | false | Refused unless named |
+| `unordered` | Nothing declared separates the two, or one cannot be read | false | Consent applies only to verified bytes |
 
 To accept a divergent or unordered Core after reviewing it, name its exact bytes: `--accept-core <sha256>`. To go back to
 an earlier Core, use `dune restore` with a recorded backup.
@@ -56,8 +56,9 @@ field separates integrity from the version comparison.
 | null | No registered Core for this scope. |
 
 Missing, unreadable or altered bytes cannot prove order. Known downgrades remain blocked.
-Explicit human acceptance of a full candidate digest can allow a different, unordered target,
-including one older than the lost bytes. This is no substitute for recovery. Do not automate it.
+From 0.3.0-rc.3 even the exact candidate digest cannot authorize replacing an unverified target.
+Only the same-byte missing-copy repair remains available. New registrations must also respect
+the order of the Cores in existing scopes. Resolve unknown order with the owner.
 Use a reviewed backup and the original scope for a separately authorized restore. Verify the
 manifest, hashes and native trust again. Never rewrite approvals to clear a warning.
 
@@ -91,3 +92,8 @@ This minor prerelease orders above the H02 patch and below 0.3.0. No version is
 reused from main. A final release needs its own reviewed source and artifact hashes.
 
 Rule 1 is a review rule. No automated check compares a pull request with the versions already on `main`.
+
+HARDENING-V3 uses 0.3.0-rc.3 (pip 0.3.0rc3). See [installation and validation](hardening-v3.md).
+PATH resolution here means the executable search of this process. Shell aliases, functions and
+native host environments require separate observation. A package version match alone cannot
+certify unmodified files.
