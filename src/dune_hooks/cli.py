@@ -215,6 +215,8 @@ def adapter_tracking(root):
         return core.read_git(root, *args, timeout=30, **options)
 
     def problem(operation, result):
+        if operation in ('ls-tree', 'log') and core.clone_mode(root) == 'partial':
+            return TrackingError(str(core.object_problem('partial', 'history for ' + operation)))
         detail = result.stderr.decode('utf-8', 'replace').strip()
         return TrackingError(f'Adapter tracking unknown: git {operation} '
                              f'failed ({result.returncode}): {detail}')
@@ -803,6 +805,12 @@ def deployment(home, root):
     active = sorted(set(state.get('agents', {})) | ({'claude'} if str(root) in state.get('claudeProjects', {}) else set()))
     report = {'root': str(root), 'approval': {a: core.governance(home, root, a)['approval'] for a in core.AGENTS},
               'issues': [], 'next': []}
+    mode = core.clone_mode(root)
+    if mode == 'partial':
+        report['next'].append('Partial clone: run dune check for the intended scope. Stop and CLI require '
+                              'local objects and never fetch. Restore missing objects manually before deployment.')
+    elif mode == 'unknown':
+        report['issues'].append('Git clone type unknown. Verify local Git configuration and run dune check.')
     try:
         report['tracking'] = adapter_tracking(root)
     except (TrackingError, OSError, subprocess.SubprocessError) as error:
@@ -827,7 +835,7 @@ def deployment(home, root):
             shallow = False
             issues.append('shallow status unknown: ' + str(error))
         issues.append(f"git history: comments base {rules['comments']['base'][:12]} is unavailable"
-                      + ('; shallow clone, run `git fetch --unshallow`' if shallow else '; fetch the full history'))
+                      + ('; shallow clone, ask the owner to authorize and run `git fetch --unshallow`' if shallow else '; fetch the full history'))
     if 'restrictedApis' in rules and not core.has_commit(root, rules['restrictedApis']['base']):
         issues.append(f"git history: restrictedApis base {rules['restrictedApis']['base'][:12]} is unavailable; fetch the full history")
     for name in ('exceptionHandlers', 'restrictedDelays'):

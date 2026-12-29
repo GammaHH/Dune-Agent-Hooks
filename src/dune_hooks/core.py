@@ -26,7 +26,7 @@ import tokenize
 import tomllib
 from typing import NamedTuple, Optional
 
-VERSION = '0.2.1'
+VERSION = '0.2.2-rc.1'
 EVENTS = ('Stop', 'SubagentStop')
 AGENTS = ('codex', 'claude')
 BEGIN, END = '<!-- dune-hooks:begin -->', '<!-- dune-hooks:end -->'
@@ -312,9 +312,12 @@ def trusted_git(root, search=None):
 def read_git(root, *args, timeout=15, **options):
     """Local plumbing only. Do not ask the repository to refresh, sign, prompt or fetch."""
     env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': '', 'GIT_TERMINAL_PROMPT': '0'}
-    command = [trusted_git(root), '--no-pager', '--no-optional-locks', '--no-replace-objects',
+    command = ['git', '--no-pager', '--no-optional-locks', '--no-replace-objects',
                '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-C', str(root), *args]
-    return subprocess.run(command, capture_output=True, env=env, timeout=timeout, **options)
+    # A multicall binary dispatches on argv[0]. Only the checked absolute path
+    # selects the executable (also on Windows, where it is lpApplicationName).
+    return subprocess.run(command, executable=trusted_git(root), capture_output=True,
+                          env=env, timeout=timeout, **options)
 
 
 def project_root(cwd, *, required=False):
@@ -500,8 +503,55 @@ def validate_rules(rules):
             relative_name(entry['record'])
 
 
+def clone_mode(root):
+    """A configuration hint, never evidence of object availability."""
+    try:
+        result = read_git(root, 'config', '--local', '--get-regexp',
+                          r'^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$',
+                          timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return 'unknown'
+    if result.returncode == 1 and not result.stdout:
+        return 'ordinary'
+    if result.returncode or not result.stdout:
+        return 'unknown'
+    for line in result.stdout.splitlines():
+        key, sep, value = line.partition(b' ')
+        if key.endswith(b'.promisor'):
+            if not sep or value.lower() in (b'1', b'true', b'on', b'yes'):
+                return 'partial'
+            if value.lower() not in (b'', b'0', b'false', b'no', b'off'):
+                return 'unknown'
+        elif value and (key == b'extensions.partialclone' or key.endswith(b'.partialclonefilter')):
+            return 'partial'
+        else:
+            return 'unknown'
+    return 'ordinary'
+
+
+class GitObjectUnavailable(subprocess.SubprocessError):
+    """A required local Git object could not be read. Never initiate a fetch."""
+
+
+def object_problem(mode, operation):
+    context = {'partial': 'partial clone', 'ordinary': 'local repository',
+               'unknown': 'clone type unknown'}[mode]
+    return GitObjectUnavailable(
+        f'Incomplete Git check ({context}): required {operation} unavailable locally. '
+        'No automatic fetch. Have the owner verify repository integrity and restore the required '
+        'objects from a trusted source or use a full clone, then rerun dune check.')
+
+
 def git_output(root, *args):
-    return read_git(root, *args, check=True).stdout
+    try:
+        return read_git(root, *args, check=True).stdout
+    except subprocess.CalledProcessError as error:
+        if args[0] == 'log' and clone_mode(root) == 'partial':
+            raise object_problem('partial', 'local history') from error
+        if args[0] == 'ls-tree' or args[:2] == ('cat-file', 'blob'):
+            kind = 'tree' if args[0] == 'ls-tree' else 'blob'
+            raise object_problem(clone_mode(root), f'{kind} for {args[-1][:12]}') from error
+        raise
 
 
 def git_names(root, *args):
@@ -2218,6 +2268,9 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
     if mode != 'inventory':
         base = rule['base']
         if not has_commit(root, base):
+            mode_hint = clone_mode(root)
+            if mode_hint != 'ordinary':
+                raise object_problem(mode_hint, 'base commit ' + base[:12])
             return [violation(rule_name, '.dune-hook.json', f'base commit {base[:12]} is unavailable',
                               fix='restore that history', scope=mode)], []
         original = tree_files(root, base)
@@ -2310,7 +2363,7 @@ def scan_source(root, rule, mode, rule_name, advisories=None, analysis=None, run
                 continue
             try:
                 selected.append(('', git_output(root, 'cat-file', 'blob', oid)))
-            except subprocess.CalledProcessError as error:
+            except (subprocess.CalledProcessError, GitObjectUnavailable) as error:
                 problems.append((f'cannot read index blob ({error})', None))
         else:
             if working_file(name):

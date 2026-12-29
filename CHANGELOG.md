@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2-rc.1 (unreleased) - Local Git object checks
+
+- Preserve the Git dispatch name with a checked absolute executable.
+- Explain missing objects without fetching. Retain other staged findings and distinguish incomplete policy history from invalid content.
+- Verify negative control baselines, separate assertion and error evidence and add outward-link coverage.
+
 ## 0.2.1 (unreleased candidate) - Diagnostic and deployment hardening
 
 - Restrict shared Git reads to local objects without invoking filesystem monitors. Report unavailable tracking separately from unrelated hook and CLI health.

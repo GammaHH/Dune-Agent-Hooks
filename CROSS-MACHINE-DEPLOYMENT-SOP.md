@@ -16,6 +16,15 @@
 
 ## 0. 平台與適用範圍
 
+### 部分複製與必要 Git 物件
+
+在原有工具來源與版本預檢後，對每個目標工作樹執行唯讀的
+`dune diagnose --project <root>` 和 `dune check --project <root>`。
+依賴暫存區時另驗證 staged 模式。Partial Clone 設定只提供線索，必要物件在本機齊全即可繼續。
+無法判定 Git 狀態或缺少必要物件時，該範圍的治理檢查仍未完成，暫停部署。
+請擁有者先保全工作、核對來源，再另行授權補齊歷史或準備完整 Clone，重跑原檢查。
+Stop 和 CLI 不會自行下載。新工作樹仍需獨立信任及核准，不搬移既有核准。
+
 - **僅支援 Windows + PowerShell 7（`pwsh`）。** 工具在非 Windows 上以 exit 4 拒絕執行，不會給出部分結果。
 - 桌機若要以 WSL 執行，需另案設計並另行驗證；本 SOP 不涵蓋 WSL 內執行。
 - Python 只用於 Core 與 `rollback_rehearsal.py`，以 `-I -B -X utf8` 執行，不讀取工作目錄中的程式。
