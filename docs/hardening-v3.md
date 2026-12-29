@@ -23,6 +23,9 @@ No step here approves a project or changes a live trust setting.
 | V3-09 | Compare native home identity while retaining registered command spelling | Updates.test_home_identity_preserves_case_and_refuses_a_copied_home |
 | V3-10 / V3-11 | Check legacy definitions in both overviews and identify a damaged settings file | Updates.test_legacy_coexistence_requires_owner_review and partial preview test |
 | V3-12 | Owner recovery for a lost registered Core | See recovery notes below |
+| V3-13 | Resume prepared transactions across equivalent home and backup spellings | Updates.test_occupied_file_recovery_and_interrupted_restore |
+| V3-14 | Require the recorded long Windows path. Short 8.3 aliases remain unsupported | Use the original absolute long paths for home, scopes and backup |
+| Package parity | Keep the installed definition view identical across launchers and report interpreter comparison separately | npm lifecycle checks mixed package refusal, matched upgrade and pip coexistence |
 | Version drift | Refuse known downgrades, unverifiable replacements, package disagreement and older new scopes | CoreOrder, Installations and test_hardening_v3.Updates |
 
 ## Installation window for the owner

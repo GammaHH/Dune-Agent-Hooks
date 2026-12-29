@@ -279,7 +279,7 @@ def recovery_state(home):
 
 def require_recovered(home, restoring=None):
     for item in recovery_state(home):
-        if item['backup'] != str(restoring):
+        if restoring is None or not same_home(item['backup'], restoring):
             raise ValueError(item['action'] + ' before writing: ' + item['backup'])
 
 
@@ -3645,7 +3645,10 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
     def inspect(path, installed, registered_scope, agent):
         if registered_scope and not valid_registration(installed):
             return invalid_registration()
-        return definition_status(home, path, installed, agent)
+        detail = definition_status(home, path, installed, agent)
+        # The registered deployment must look the same from every launcher.
+        result.setdefault('interpreterMatchesCli', {})[str(path)] = detail.pop('interpreterMatchesCli')
+        return detail
 
     invalid = [f'global {agent}' for agent, entry in state['agents'].items()
                if agent not in AGENTS or not valid_registration(entry)]

@@ -1007,7 +1007,7 @@ def cmd_diagnose(args, home, ask, tty):
     result['cli'] = path_report()
     result['installationIssues'] = []
     for label, details in [*result.get('agents', {}).items(), *result.get('claudeProjects', {}).items()]:
-        if not details.get('definitionsIntact') or not details.get('interpreterMatchesCli'):
+        if not details.get('definitionsIntact') or details.get('interpreter') != sys.executable:
             result['installationIssues'].append(label + ': review the native hook, interpreter and registered Core.')
     if result.get('recoveryRequired') or result.get('operationLockPresent'):
         result['installationIssues'].append('Check writer ownership and the interrupted transaction before updating.')

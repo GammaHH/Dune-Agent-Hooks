@@ -35,7 +35,7 @@ function variantPack(version, coreVersion) {
 
 const A = h.pack(h.PKG, path.join(out, 'a'));
 const B = variantPack('0.3.0', null); // npm-only change
-const C = variantPack('0.4.0', '0.4.0-poc'); // simulated future Core inside the package
+const C = variantPack('0.4.0-poc', '0.4.0-poc'); // simulated future Core inside the package
 const proj = h.project(sb);
 const dune = (args, opts) => h.shim(sb, 'dune', [...args, '--home', sb.dune], { cwd: proj.dir, ...opts });
 
@@ -107,6 +107,10 @@ test('upgrade to a newer npm package leaves deployment, approval and hooks untou
   assert.equal(JSON.parse(h.shim(sb, 'dune-npm', ['info']).stdout).packageVersion, '0.3.0');
   assert.equal(snapshot(), baseline.state);
   assert.deepEqual(runHook(), baseline.blocked);
+  const refused = dune(['update', '--agent', 'claude', '--global']);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Package, CLI or Core versions differ/);
+  assert.equal(snapshot(), baseline.state, 'mixed version update must leave deployment unchanged');
 });
 
 test('upgrade to a package with a newer Core does not update any deployed Core', () => {
@@ -159,7 +163,9 @@ test('coexists with the pip-installed CLI: same Core, same rules, same deploymen
     const r = cmd === 'npm' ? h.shim(sb, 'dune', args, { cwd: proj.dir }) :
       h.run(pipDune, args, { cwd: proj.dir, env: { ...sb.env, PYTHONIOENCODING: 'utf-8' } });
     assert.equal(r.status, 0, r.stderr);
-    return JSON.parse(r.stdout).agents;
+    const report = JSON.parse(r.stdout);
+    assert.deepEqual(Object.values(report.interpreterMatchesCli), [cmd === 'npm']);
+    return report.agents;
   };
   assert.deepEqual(view('npm', ['diagnose', '--home', sb.dune]), view('pip', ['diagnose', '--home', sb.dune]));
 });

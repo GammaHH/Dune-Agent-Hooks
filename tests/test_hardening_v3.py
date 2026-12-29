@@ -95,6 +95,9 @@ class Updates(Dune):
         result = self.preview()
         self.assertTrue(result.get('nativeReviewRequired'))
         self.assertTrue(all('interpreter' in s['action'] for s in result['scopes']))
+        overview = core.diagnose(self.home)
+        self.assertEqual(list(overview['interpreterMatchesCli'].values()), [False, False])
+        self.assertTrue(all('interpreterMatchesCli' not in row for row in overview['agents'].values()))
         target.unlink()
         self.assertFalse(self.preview()['previewComplete'])
         report = core.diagnose(self.home)
@@ -179,7 +182,9 @@ class Updates(Dune):
         self.assertEqual(file.read_bytes(), original)
         with self.assertRaisesRegex(ValueError, 'Recover interrupted'):
             core.install(self.home, 'install', self.codex, self.claude)
-        core.restore(backup, self.home, self.codex, self.claude)
+        alternate = Path(str(backup).swapcase()) if os.name == 'nt' else backup
+        self.assertTrue(core.same_home(str(backup), alternate))
+        core.restore(alternate, self.home, self.codex, self.claude)
         installed = core.install(self.home, 'install', self.codex, self.claude)
         backup = Path(installed['backup'])
         with patch.object(core, 'atomic_bytes', side_effect=occupied), self.assertRaises(PermissionError):
@@ -189,7 +194,8 @@ class Updates(Dune):
         self.assertFalse(self.preview()['previewComplete'])
         with self.assertRaisesRegex(ValueError, 'Recover interrupted'):
             core.install(self.home, 'install', self.codex)
-        core.restore(backup, self.home, self.codex, self.claude)
+        alternate = Path(str(self.home).swapcase()) if os.name == 'nt' else self.home
+        core.restore(backup, alternate, self.codex, self.claude)
         core.restore(backup, self.home, self.codex, self.claude)
         self.assertEqual(file.read_bytes(), original)
         self.assertEqual(core.diagnose(self.home)['recoveryRequired'], [])
