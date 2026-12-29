@@ -171,7 +171,12 @@ class Fixture(unittest.TestCase):
         self.scripts = Path(where)
         self.scripts.mkdir(parents=True, exist_ok=True)
         (self.scripts / "dune.cmd").write_text("@exit /b 0\r\n", encoding="utf-8")
-        self.path_env = os.pathsep.join([str(self.scripts), os.environ.get("PATH", "")])
+        # A developer may already have a real Dune on PATH. Keep only the
+        # fixture launcher plus tool directories without a Dune application.
+        self.tool_paths = [folder for folder in os.get_exec_path() if os.path.isabs(folder)
+                           and not any((Path(folder) / ('dune' + ext)).is_file()
+                                       for ext in ('', '.com', '.exe', '.cmd', '.bat'))]
+        self.path_env = os.pathsep.join([str(self.scripts), *self.tool_paths])
         return self.scripts
 
 
@@ -922,7 +927,7 @@ class MutationKillerTests(Fixture):
         other.mkdir()
         (other / "dune.cmd").write_text("@exit /b 0\r\n", encoding="utf-8")
         # PATH keeps a dune outside Scripts and no Scripts entry at all.
-        self.path_env = os.pathsep.join([str(other), os.environ.get("PATH", "")])
+        self.path_env = os.pathsep.join([str(other), *self.tool_paths])
         code, data, _ = self.check()
         self.assertIn("user Scripts directory is not on PATH", data["drift"])
         self.assertEqual(code, 2)

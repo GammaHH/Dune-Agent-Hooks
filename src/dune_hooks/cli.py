@@ -397,6 +397,8 @@ def cmd_install(args, home, ask, tty):
             flags = f'--agent {args.agent} --global' + (f' --agent-home "{args.agent_home}"' if args.agent_home else '')
         else:
             flags = f'--agent {args.agent} --project "{(claude_projects or codex_projects)[0]}"'
+        result['rollbackPrecaution'] = ('Close all Codex and Claude sessions before restore. Retain the outgoing '
+                                        'release and inspect native trust again after rollback.')
         result['rollback'] = f"dune restore {flags} --backup \"{result['backup']}\""
         if args.home:
             result['rollback'] += f' --home "{home}"'
@@ -406,6 +408,8 @@ def cmd_install(args, home, ask, tty):
 
 def cmd_restore(args, home, ask, tty):
     codex, claude, claude_projects, codex_projects = targets(args, home, 'restore')
+    print('Close all Codex and Claude sessions before rollback. Review native hooks again afterwards.',
+          file=sys.stderr)
     emit(core.restore(args.backup, home, codex, claude, (), claude_projects, codex_projects))
     return 0
 
@@ -1006,7 +1010,12 @@ def cmd_diagnose(args, home, ask, tty):
             result['deployment'] = deployment(home, root)
     result['cli'] = path_report()
     result['installationIssues'] = []
+    if result.get('installationSchema') == 1 and (result['agents'] or result.get('claudeProjects')):
+        result['installationIssues'].append('Legacy schema 1 permits historical writers. Review the CLI and all scopes before migration.')
     for label, details in [*result.get('agents', {}).items(), *result.get('claudeProjects', {}).items()]:
+        if details.get('coreRelation') == 'upgrade':
+            result['installationIssues'].append(label + ': registered Core is older than this CLI. Possible downgrade. '
+                                                'Check the approved SHA-256 and native trust before updating.')
         if not details.get('definitionsIntact') or details.get('interpreter') != sys.executable:
             result['installationIssues'].append(label + ': review the native hook, interpreter and registered Core.')
     if result.get('recoveryRequired') or result.get('operationLockPresent'):
@@ -1048,7 +1057,7 @@ def parser():
         if name == 'update':
             item.add_argument('--all', action='store_true', help='every scope recorded in this Dune home')
             item.add_argument('--check', action='store_true', help='read-only preview of the update')
-    restore = sub.add_parser('restore', parents=[common, where], help='roll back one backup')
+    restore = sub.add_parser('restore', parents=[common, where], help='roll back one backup after closing all Codex and Claude sessions')
     restore.add_argument('--backup', type=Path, required=True)
     restore.add_argument('--all', action='store_true', help='the scopes recorded in this Dune home (batch update)')
     sub.add_parser('rules', parents=[common], help='built-in rules, supported scope and contract versions')

@@ -352,8 +352,8 @@ function Read-Manifest([string]$Path) {
     $names = @($o.PSObject.Properties.Name)
     # ConvertFrom-Json returns JSON integers as Int64 in PowerShell 7; both integer types are accepted, nothing else.
     $isInteger = ($o.schemaVersion -is [int]) -or ($o.schemaVersion -is [long])
-    if ($names -notcontains 'schemaVersion' -or -not $isInteger -or $o.schemaVersion -ne 1) {
-        $out.Problems.Add('schemaVersion must be the integer 1'); return $out
+    if ($names -notcontains 'schemaVersion' -or -not $isInteger -or $o.schemaVersion -notin @(1, 2)) {
+        $out.Problems.Add('schemaVersion must be the integer 1 or 2'); return $out
     }
     if ($names -notcontains 'agents' -or $o.agents -isnot [System.Management.Automation.PSCustomObject]) {
         $out.Problems.Add('agents must be an object'); return $out

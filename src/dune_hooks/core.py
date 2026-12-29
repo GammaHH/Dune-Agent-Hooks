@@ -26,7 +26,8 @@ import tokenize
 import tomllib
 from typing import NamedTuple, Optional
 
-VERSION = '0.3.0-rc.3'
+VERSION = '0.3.0-rc.4'
+MANIFEST_SCHEMA = 2
 EVENTS = ('Stop', 'SubagentStop')
 AGENTS = ('codex', 'claude')
 BEGIN, END = '<!-- dune-hooks:begin -->', '<!-- dune-hooks:end -->'
@@ -3102,11 +3103,15 @@ def stop_root(cwd, home):
     return root
 
 
-def dispatch(payload, home, agent='codex', codex_home=None):
+def dispatch(payload, home, agent='codex', codex_home=None, *, audit=None):
+    # Only the actual run boundary persists evidence. No implicit success.
+    if audit is None:
+        audit = {}
     if not isinstance(payload, dict):
         raise ValueError('Hook payload must be an object')
     event = payload.get('hook_event_name')
     if event == 'Interrupt':
+        audit['decision'] = 'SKIP_NOT_APPLICABLE'
         return {}
     if event not in EVENTS:
         raise ValueError('Unsupported or missing hook event')
@@ -3126,13 +3131,17 @@ def dispatch(payload, home, agent='codex', codex_home=None):
         return incomplete(f'Project identity unavailable: {error}. Check Dune records, Git, PATH and metadata, '
                           'then run dune diagnose.')
     if root is None:
+        audit['decision'] = 'SKIP_NOT_APPLICABLE'
         return {}
+    audit['root'] = str(root)
     if not adapter_present(root):
         if governed(home, root):
             return incomplete('Dune adapter .dune-hook.json is missing from a governed project. Restore it; '
                               'only the user may end governance (release).')
+        audit['decision'] = 'SKIP_NOT_APPLICABLE'
         return {}
     snapshot = adapter_snapshot(root)
+    audit['proofSha256'] = digest(encode(snapshot.proof))
     checker, timeout, guidance, proof = snapshot.checker, snapshot.timeout, snapshot.guidance, snapshot.proof
     if agent == 'codex' and not trusted(root, codex_home or home):
         return incomplete('Dune project adapter requires normal Codex project trust review.')
@@ -3164,14 +3173,20 @@ def dispatch(payload, home, agent='codex', codex_home=None):
         response['systemMessage'] = '\n'.join(filter(None, [response.get('systemMessage'), *notes]))
     if adapter_snapshot(root).proof != proof:
         raise ValueError('Project adapter/checker changed during validation')
+    audit['checkerExecuted'] = checker is not None
+    audit['rules'] = sorted(rules or {})
     if response.get('decision') == 'block':
+        audit['decision'] = 'REMEDIATE'
         if guidance:
             response['reason'] += '\nAcceptance guidance: ' + ', '.join(map(str, guidance))
         if payload.get('stop_hook_active'):
             stopped = incomplete(response['reason'] + '\nDune remains blocked after continuation.')
             if advisories:
                 stopped['systemMessage'] += '\n' + response['systemMessage']
+            audit['decision'] = 'STOP'
             return stopped
+    elif response.get('continue') is not False:
+        audit['decision'] = 'PASS'
     return response
 
 
@@ -3217,10 +3232,23 @@ def handler(core, home, codex_home, agent):
     return pinned_handler(core, home, codex_home, agent, digest(Path(__file__).read_bytes()), sys.executable)
 
 
-def pinned_handler(core, home, codex_home, agent, sha, python):
+# A cached native command can outlive its release during rollback. The isolated
+# interpreter verifies the very bytes it runs and can stop even if the Core vanished.
+BOOTSTRAP = (
+    "import sys,hashlib,json;sys.argv.pop(0);"
+    "p=sys.argv[0];s=sys.argv[sys.argv.index('--core-sha')+1];"
+    "exec('try:\\n b=open(p, \\'rb\\').read()\\nexcept OSError:\\n b=None');"
+    "exec(compile(b,p,'exec'),dict(__name__='__main__',__file__=p)) "
+    "if b is not None and hashlib.sha256(b).hexdigest()==s else "
+    "print(json.dumps(dict({'continue':False},stopReason='Dune Core missing or changed. Close sessions and inspect recovery.')))"
+)
+
+
+def pinned_handler(core, home, codex_home, agent, sha, python, *, legacy_command=False):
     if agent not in AGENTS:
         raise ValueError('Unknown agent')
-    args = ['-I', '-X', 'utf8', str(core), 'run', '--home', str(home),
+    prefix = [] if legacy_command else ['-c', BOOTSTRAP]
+    args = ['-I', '-X', 'utf8', *prefix, str(core), 'run', '--home', str(home),
             '--agent', agent, '--core-sha', sha]
     if agent == 'codex':
         args += ['--codex-home', str(codex_home)]
@@ -3247,7 +3275,9 @@ def binding(entry, path, home, agent):
         python = shlex.split(command)[0] if agent == 'codex' else command
     except (ValueError, IndexError):
         return None
-    if not Path(python).is_absolute() or entry['handler'] != pinned_handler(core, home, path.parent, agent, sha, python):
+    if not Path(python).is_absolute() or not any(
+            entry['handler'] == pinned_handler(core, home, path.parent, agent, sha, python, legacy_command=old)
+            for old in (False, True)):
         return None
     return python
 
@@ -3379,7 +3409,8 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
         state_file = home / 'installation.json'
         expected_bytes = {state_file: snapshot(state_file)}
         state = read_json(state_file, {'schemaVersion': 1, 'agents': {}})
-        if not isinstance(state, dict) or state.get('schemaVersion') != 1 or not isinstance(state.get('agents'), dict):
+        if (not isinstance(state, dict) or type(state.get('schemaVersion')) is not int
+                or state['schemaVersion'] not in (1, MANIFEST_SCHEMA) or not isinstance(state.get('agents'), dict)):
             raise ValueError('Invalid installation manifest')
         original = copy.deepcopy(state)
         local = state.get('claudeProjects', {})
@@ -3523,6 +3554,9 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
             changes.append((path, encode(remove_handlers(config, selected))))
         if matched != wanted:
             raise ValueError('Every legacy hash must match an exact known legacy handler')
+        # Promote in the same transaction as the definitions. Historical writers only accept v1.
+        if action != 'remove' and (state['agents'] or local):
+            state['schemaVersion'] = MANIFEST_SCHEMA
         if state != original:
             changes.append((state_file, encode(state)))
         result = transaction(home, changes, expected_bytes)
@@ -3606,6 +3640,10 @@ def definition_status(home, path, installed, agent):
     present = bool(interpreter and Path(interpreter).is_file() and os.access(interpreter, os.X_OK))
     return {'registrations': counts, 'coreHashValid': core_ok, 'coreStatus': status,
             'updateAvailable': relation == 'upgrade', 'coreRelation': relation,
+            'nativeTrustStatus': 'unverified',
+            'nativeReview': ('Review the exact Stop and SubagentStop commands in /hooks after each update. '
+                             'Untrusted Codex definitions may not run.' if agent == 'codex'
+                             else 'Inspect native Claude hook settings and execution.'),
             'disableAllHooks': config.get('disableAllHooks', False),
             'corePath': installed['core'] if installed else None,
             'interpreter': interpreter, 'interpreterMatchesCli': interpreter == sys.executable,
@@ -3623,7 +3661,9 @@ def diagnose(home, codex_home=None, claude_home=None, project=None, claude_proje
     if not isinstance(state, dict) or not isinstance(state.get('agents'), dict):
         raise ValueError('Invalid installation manifest')
     result = {'version': VERSION, 'agents': {},
-              'nativeTrust': 'Inspect native /hooks; Dune cannot attest native enabled/trusted status.',
+              'nativeTrust': 'Inspect native /hooks; Dune cannot attest native enabled/trusted status. '
+                             'After a command change, Codex requires fresh review before execution.',
+              'installationSchema': state.get('schemaVersion'),
               'ownership': 'global; legacy declarations never suppress validation',
               'acceptance': 'incomplete until native lifecycle observed'}
     overview = codex_home is None and claude_home is None and project is None and not claude_projects
@@ -3724,6 +3764,20 @@ def emit(value):
     print(json.dumps(value, ensure_ascii=not sys.stdout.isatty()))
 
 
+def decision_receipt(home, agent, payload, audit, wire, started):
+    """Private, per-invocation evidence outside the monitored home. Never store prompts or reasons."""
+    invocation = os.urandom(16).hex()
+    event = payload if isinstance(payload, dict) else {}
+    fields = ('hook_event_name', 'session_id', 'turn_id', 'prompt_id', 'agent_id', 'stop_hook_active')
+    host = {k: event[k] for k in fields if k in event and type(event[k]) in (str, bool)}
+    record = {'schemaVersion': 1, 'invocation': invocation, 'agent': agent, 'host': host,
+              'coreVersion': VERSION, 'startedAt': started, 'finishedAt': datetime.now(timezone.utc).isoformat(),
+              'responseSha256': digest(wire), **audit}
+    directory = safe_path(home.with_name(home.name + '-receipts'))
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    save(directory / (invocation + '.json'), record)
+
+
 def main(argv=None):
     use_utf8()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -3749,16 +3803,23 @@ def main(argv=None):
     parser.add_argument('--adapter-sha')
     parser.add_argument('--checker-sha')
     args = parser.parse_args(argv)
+    started = datetime.now(timezone.utc).isoformat()
+    audit = {'decision': 'INCOMPLETE'}
+    payload = home = None
     try:
         home = safe_path(args.home)
         codex_home = safe_path(args.codex_home) if args.codex_home else None
         claude_home = safe_path(args.claude_home) if args.claude_home else None
         if args.action == 'run':
-            if args.core_sha != digest(Path(__file__).read_bytes()):
+            audit['coreSha256'] = digest(Path(__file__).read_bytes())
+            if args.core_sha != audit['coreSha256']:
                 raise ValueError('Dune Core changed; reinstall and review the updated hook')
             if args.agent == 'codex' and codex_home is None:
                 raise ValueError('--codex-home is required for Codex project trust')
-            response = dispatch(strict_json(sys.stdin.read()), home, args.agent, codex_home)
+            raw = sys.stdin.read()
+            audit['inputSha256'] = digest(raw.encode('utf-8'))
+            payload = strict_json(raw)
+            response = dispatch(payload, home, args.agent, codex_home, audit=audit)
         elif args.action in ('install', 'update', 'remove'):
             if args.registered:
                 if (args.action != 'update' or codex_home or claude_home or args.project or args.claude_project
@@ -3805,7 +3866,21 @@ def main(argv=None):
         if args.action != 'run':
             emit(response)
             return 1
-    emit(response)
+    if args.action == 'run' and home is not None:
+        if response.get('continue') is False and audit['decision'] != 'STOP':
+            audit['decision'] = 'INCOMPLETE'
+        wire = (json.dumps(response, ensure_ascii=True) + '\n').encode('ascii')
+        try:
+            decision_receipt(home, args.agent, payload, audit, wire, started)
+        except (OSError, ValueError, RuntimeError) as error:
+            # Never turn a violation into success or generate a retry loop for a skipped project.
+            print('dune: decision receipt unavailable; evidence incomplete: ' + str(error), file=sys.stderr)
+        if hasattr(sys.stdout, 'buffer'):
+            sys.stdout.buffer.write(wire)
+        else:
+            sys.stdout.write(wire.decode('ascii'))
+    else:
+        emit(response)
     return 0
 
 

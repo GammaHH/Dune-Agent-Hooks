@@ -657,6 +657,7 @@ class Updates(Dune):
             result = json.loads(self.ok('update', '--all'))
         self.assertTrue(result['changed'])
         self.assertTrue(result['rollback'].startswith('dune restore --all --backup'))
+        self.assertIn('Close all Codex and Claude sessions', result['rollbackPrecaution'])
         changed = self.snapshot(*watched)
         self.assertNotEqual(changed[str(watched[1])], before[str(watched[1])])
         self.assertNotEqual(changed[str(watched[2])], before[str(watched[2])])

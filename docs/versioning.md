@@ -93,6 +93,9 @@ reused from main. A final release needs its own reviewed source and artifact has
 
 Rule 1 is a review rule. No automated check compares a pull request with the versions already on `main`.
 
+The [decision evidence candidate](rc4.md) uses 0.3.0-rc.4 (pip 0.3.0rc4).
+Installation schema 2 is separate from adapter schema 1 and recovery journal schema 1.
+
 HARDENING-V3 uses 0.3.0-rc.3 (pip 0.3.0rc3). See [installation and validation](hardening-v3.md).
 PATH resolution here means the executable search of this process. Shell aliases, functions and
 native host environments require separate observation. A package version match alone cannot
