@@ -191,6 +191,9 @@ Dune therefore returns structured incomplete JSON on handled infrastructure
 failures. A missing Python executable or killed process cannot provide that JSON.
 No claim of fail-closed native behavior is made for such startup/process failures.
 
+The [Stop gate decision table](stop-gate-01.md) defines root discovery,
+uncertain identities, cancellation and manual recovery for both agents.
+
 ## Acceptance boundary
 
 Tests execute the CLI, Git/worktrees, checker processes, POSIX shell on Linux,

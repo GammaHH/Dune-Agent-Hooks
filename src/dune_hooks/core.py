@@ -26,7 +26,7 @@ import tokenize
 import tomllib
 from typing import NamedTuple, Optional
 
-VERSION = '0.2.2-rc.1'
+VERSION = '0.3.0-rc.2'
 EVENTS = ('Stop', 'SubagentStop')
 AGENTS = ('codex', 'claude')
 BEGIN, END = '<!-- dune-hooks:begin -->', '<!-- dune-hooks:end -->'
@@ -287,6 +287,19 @@ def transaction(home, changes, expected=None):
 GIT_EXECUTABLE = None
 
 
+def marker_exists(path):
+    """Dangling entries still signal a workspace. Access errors are not absence."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def repository_marker(start):
+    return next((d for d in (start, *start.parents) if marker_exists(d / '.git')), None)
+
+
 def trusted_git(root, search=None):
     """Select Git without an implicit current-directory search, including before rev-parse."""
     # A link can enter a checkout below its .git marker. Check both paths, but
@@ -294,7 +307,7 @@ def trusted_git(root, search=None):
     written = Path(root).absolute()
     projects = set()
     for start in {written, Path(os.path.realpath(written))}:
-        project = next((d for d in (start, *start.parents) if (d / '.git').exists()), None)
+        project = repository_marker(start)
         if project is not None:
             projects.add(project)
     binary = 'git.exe' if os.name == 'nt' else 'git'
@@ -312,6 +325,9 @@ def trusted_git(root, search=None):
 def read_git(root, *args, timeout=15, **options):
     """Local plumbing only. Do not ask the repository to refresh, sign, prompt or fetch."""
     env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': '', 'GIT_TERMINAL_PROMPT': '0'}
+    if args == ('rev-parse', '--show-toplevel'):
+        # Only the ordinary outside-repository diagnostic permits a skip.
+        env.update(LC_ALL='C', LANGUAGE='C')
     command = ['git', '--no-pager', '--no-optional-locks', '--no-replace-objects',
                '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-C', str(root), *args]
     # A multicall binary dispatches on argv[0]. Only the checked absolute path
@@ -321,10 +337,27 @@ def read_git(root, *args, timeout=15, **options):
 
 
 def project_root(cwd, *, required=False):
+    # Optional CLI probes historically return no project for a missing path.
+    # Stop verifies an existing directory separately and never skips on this basis.
+    if not required:
+        try:
+            Path(cwd).stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
     result = read_git(cwd, 'rev-parse', '--show-toplevel', text=True, encoding='utf-8', timeout=5)
-    if required:
+    if result.returncode:
+        if (not required and result.returncode == 128 and
+                any(line.startswith('fatal: not a git repository') for line in result.stderr.splitlines()) and
+                repository_marker(Path(cwd).resolve()) is None):
+            return None
         result.check_returncode()
-    return Path(result.stdout.strip()).resolve() if result.returncode == 0 else None
+    name = result.stdout.removesuffix('\n')
+    if not Path(name).is_absolute() or '\n' in name:
+        raise ValueError('Git returned an invalid worktree root. Verify Git and the worktree metadata.')
+    root = Path(name).resolve(strict=True)
+    if repository_marker(Path(cwd).resolve(strict=True)) != root:
+        raise ValueError('Git resolved a different root from the nearest repository metadata')
+    return root
 
 
 def trusted(root, home):
@@ -2885,11 +2918,14 @@ def governed(home, root):
     return any(approval_key(root, agent) in approvals for agent in AGENTS) or bool(guided_documents(home, root))
 
 
-def release(home, project):
+def release(home, project, *, explicit=True):
     """Explicit end of governance for one exact root; restorable like any other write."""
     root = safe_path(project).resolve()
-    if root.exists() and project_root(root) != root:
-        raise ValueError('release requires the exact Git/worktree root')
+    actual = project_root(root) if root.exists() else None
+    orphan = root.exists() and actual is None and explicit and not adapter_present(root)
+    if root.exists() and actual != root and not orphan:
+        raise ValueError(f'release requires the exact Git/worktree root {root}, found {actual}. '
+                         'Restore the original metadata first.')
     with locked(home):
         if guided_documents(home, root):
             raise ValueError('Remove the project guidance first (remove --claude-project/--codex-project)')
@@ -2899,6 +2935,8 @@ def release(home, project):
         if not isinstance(value, dict):
             raise ValueError('Invalid approvals database')
         keys = [approval_key(root, agent) for agent in AGENTS]
+        if orphan and not any(key in value for key in keys):
+            raise ValueError('No retained approval at this exact path. Restore the original metadata.')
         released = [key.partition(':')[0] for key in keys if value.pop(key, None) is not None]
         result = transaction(home, [(path, encode(value))] if released else [], {path: before})
     return {**result, 'project': str(root), 'released': released}
@@ -2972,6 +3010,41 @@ def incomplete(message):
             'systemMessage': 'Dune acceptance is incomplete; inspect diagnostics or interrupt manually.'}
 
 
+def stop_root(cwd, home):
+    """Resolve a worktree without silently substituting a parent for lost metadata."""
+    start = Path(cwd).resolve(strict=True)
+    if not start.is_dir():
+        raise ValueError('Hook cwd is not a directory. Restore the intended worktree.')
+    marker = repository_marker(start)
+    for folder in (start, *start.parents):
+        if folder == marker:
+            break
+        if marker_exists(folder / '.dune-hook.json') or governed(home, folder):
+            raise ValueError('Cannot confirm the governed worktree. Restore its Git metadata and run dune diagnose. '
+                             'Only the owner may end governance with release --project at the exact root.')
+    if marker is None and any(os.environ.get(key) for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')):
+        raise ValueError('Cannot confirm redirected Git identity. Verify the worktree and Git environment.')
+    try:
+        root = project_root(cwd, required=marker is not None)
+        if root is None:
+            start.stat()  # Fail closed if the directory disappeared during discovery.
+    except subprocess.CalledProcessError as error:
+        # A work-tree-only command failing does not, by itself, prove a bare repo.
+        if error.returncode != 128 or not any(
+                line == 'fatal: this operation must be run in a work tree'
+                for line in (error.stderr or '').splitlines()):
+            raise
+        bare = read_git(cwd, 'rev-parse', '--is-bare-repository', timeout=5)
+        if bare.returncode or bare.stdout.strip() != b'true':
+            raise
+        if marker is not None and (marker_exists(marker / '.dune-hook.json') or governed(home, marker)):
+            raise ValueError('A governed project resolved to a bare repository. Restore its worktree.')
+        return None
+    if root != marker:
+        raise ValueError('Cannot confirm Git worktree identity. Verify the nearest metadata and run dune diagnose.')
+    return root
+
+
 def dispatch(payload, home, agent='codex', codex_home=None):
     if not isinstance(payload, dict):
         raise ValueError('Hook payload must be an object')
@@ -2984,10 +3057,19 @@ def dispatch(payload, home, agent='codex', codex_home=None):
         raise ValueError('Hook cwd must be an absolute path')
     if 'stop_hook_active' in payload and type(payload['stop_hook_active']) is not bool:
         raise ValueError('stop_hook_active must be boolean')
-    root = project_root(payload['cwd'])
+    try:
+        root = stop_root(payload['cwd'], home)
+    except subprocess.TimeoutExpired:
+        return incomplete('Git worktree discovery timed out. Inspect local Git, then retry dune diagnose.')
+    except subprocess.CalledProcessError as error:
+        ownership = 'Check repository ownership manually. ' if 'dubious ownership' in (error.stderr or '') else ''
+        return incomplete(f'Git worktree discovery failed (exit {error.returncode}). {ownership}Verify the trusted Git '
+                          'installation and worktree metadata, then run dune diagnose.')
+    except (OSError, ValueError, RuntimeError) as error:
+        return incomplete(f'Project identity unavailable: {error}. Check Dune records, Git, PATH and metadata, '
+                          'then run dune diagnose.')
     if root is None:
         return {}
-    config_path = root / '.dune-hook.json'
     if not adapter_present(root):
         if governed(home, root):
             return incomplete('Dune adapter .dune-hook.json is missing from a governed project. Restore it; '
@@ -3556,7 +3638,10 @@ def main(argv=None):
             emit(response)
             return 1
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        response = incomplete(str(error))
+        message = str(error)
+        if args.action == 'run':
+            message += ' Inspect the failed check, repair it manually and retry.'
+        response = incomplete(message)
         if args.action != 'run':
             emit(response)
             return 1

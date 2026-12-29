@@ -1,5 +1,12 @@
 # Development checkpoint
 
+## STOP-GATE-01 · isolated review
+
+codex/stop-gate-01 layers a separate identity and recovery decision on HARDENING-02.
+Contract a391405 and the [host matrix](docs/stop-gate-01.md) define the delta.
+Only fixture acceptance is in scope. Cross-review, exact-head CI and independent
+acceptance require separate evidence. Release and deployment remain blocked.
+
 ## HARDENING-02 · isolated review
 
 Development on codex/dune-hardening-02 starts from the reviewed H01 source e5d836b.

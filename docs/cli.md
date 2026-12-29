@@ -379,6 +379,13 @@ restore the required objects separately from a trusted source or prepare a full
 clone. Repeat diagnosis and the intended checks. A new checkout requires its own
 trust and approval review. Never copy approvals or treat an incomplete check as success.
 
+### Worktree recovery
+
+Use the [Stop gate table](stop-gate-01.md#owner-recovery) for a missing Git root.
+Name the exact project root for project removal and explicit release. A parent
+checkout is never an implicit substitute for lost project metadata. Restore
+metadata before removing guidance. Stop never releases or approves a project.
+
 ### Redirected output
 
 Both Python console entry points (`dune` and `dune-hooks`) emit UTF-8 on redirected streams.

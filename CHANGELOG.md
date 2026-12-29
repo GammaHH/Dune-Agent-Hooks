@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0-rc.2 (unreleased) - Missing path diagnostics
+
+- Preserve the existing missing-project errors in both CLI entry points. Missing event directories remain incomplete.
+- Explicit project removal and release require an exact root. The CLI refuses a path through a junction or symlink.
+
+## 0.3.0-rc.1 (unreleased) - Stop gate
+
+- Report uncertain Git identity through the existing incomplete response. Verify bare repositories independently.
+- Prevent parent substitution on project removal and release. Support explicit retirement of an orphaned approval.
+
 ## 0.2.2-rc.1 (unreleased) - Local Git object checks
 
 - Preserve the Git dispatch name with a checked absolute executable.

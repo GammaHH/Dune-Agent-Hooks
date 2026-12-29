@@ -46,7 +46,7 @@ class Cli(Fixture):
         removed = self.cli('remove', '--codex-home', self.codex, '--claude-home', self.claude)
         self.cli('restore', '--backup', json.loads(removed.stdout)['backup'], '--codex-home', self.codex, '--claude-home', self.claude)
         self.cli('restore', '--backup', backup, '--codex-home', self.codex, '--claude-home', self.claude)
-        self.assertEqual(self.cli('--version').stdout.strip(), '0.2.2-rc.1')
+        self.assertEqual(self.cli('--version').stdout.strip(), '0.3.0-rc.2')
 
     def test_cli_approval_and_errors(self):
         result = self.cli('approve', '--agent', 'claude', '--project', self.repo,
