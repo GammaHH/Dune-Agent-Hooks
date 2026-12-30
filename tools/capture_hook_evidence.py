@@ -101,7 +101,13 @@ def child_source(message):
     if type(source) is dict:
         require('subagent' not in source)
         if 'subAgent' in source:
-            spawn = source['subAgent']['thread_spawn']
+            kind = source['subAgent']
+            if kind in ('review', 'compact', 'memory_consolidation') or (
+                    type(kind) is dict and set(kind) == {'other'} and obs.text(kind['other'])):
+                # Auxiliary threads are never evidence of a spawned child, even with a parent.
+                return thread['id'], None
+            require(type(kind) is dict and set(kind) == {'thread_spawn'})
+            spawn = kind['thread_spawn']
             require(type(spawn['depth']) is int and spawn['depth'] == 1)
             require(obs.text(spawn['parent_thread_id']))
             require(parent is None or parent == spawn['parent_thread_id'])
@@ -109,9 +115,27 @@ def child_source(message):
     return thread['id'], parent
 
 
+def final_summary(turn):
+    """Only the optional single final assistant reply can accompany the private end record."""
+    items = turn.get('items', [])
+    if type(items) is not list:
+        return False
+    if not items:
+        return True
+    if len(items) != 1 or turn.get('itemsView') != 'summary':
+        return False
+    item = items[0]
+    return (type(item) is dict and item.get('type') == 'agentMessage'
+            and obs.text(item.get('id')) and type(item.get('text')) is str
+            and item.keys() <= {'type', 'id', 'text', 'phase', 'memoryCitation', 'moderation', 'delivery', 'questions'}
+            and item.get('phase') in (None, 'final_answer', 'finalAnswer')
+            and item.get('memoryCitation') is None and item.get('questions') in (None, []))
+
+
 def boundary(message, raw, arrived):
-    """Retain exact metadata lines only. Reject a thread preview or conversation items."""
-    require(set(message) <= {'method', 'params', 'jsonrpc'} and raw.endswith(b'\n') and raw.count(b'\n') == 1)
+    """Preserve a whole line from a private fixture. Never retain a thread history."""
+    require(type(message.get('emittedAtMs', 0)) is int)
+    require(set(message) <= {'method', 'params', 'jsonrpc', 'emittedAtMs'} and raw.endswith(b'\n') and raw.count(b'\n') == 1)
     p = message['params']
     if message['method'] == 'thread/started':
         t = p['thread']
@@ -119,11 +143,17 @@ def boundary(message, raw, arrived):
         require(t.keys() <= set(('id sessionId forkedFromId parentThreadId preview ephemeral section '
                                 'sectionEnteredAt projectId historyMode modelProvider model reasoningEffort '
                                 'createdAt updatedAt recencyAt status path cwd cliVersion originator source '
-                                'threadSource agentNickname agentRole gitInfo name turns').split()))
+                                'threadSource agentNickname agentRole gitInfo name turns environments extra '
+                                'attachedToThreadId canAcceptDirectInput daybreakEnabled '
+                                'daybreakProgramPropagationEnrolled').split()))
+        require(t.get('extra') in (None, {}) and type(t.get('environments')) in (type(None), list))
+        require(t.get('attachedToThreadId') is None or obs.text(t['attachedToThreadId']))
+        require(all(t.get(k) is None or type(t[k]) is bool for k in
+                    ('canAcceptDirectInput', 'daybreakEnabled', 'daybreakProgramPropagationEnrolled')))
     else:
         require(message['method'] == 'turn/completed' and set(p) == {'threadId', 'turn'})
         t = p['turn']
-        require(t['status'] == 'completed' and not t.get('items') and t.get('error') is None
+        require(t['status'] == 'completed' and final_summary(t) and t.get('error') is None
                 and t.keys() <= set(('id clientTurnId rootTurnId items itemsView status '
                                      'error startedAt completedAt durationMs').split()))
     return dict(arrived=arrived, sha256=digest(raw), line=b64encode(raw).decode('ascii'))

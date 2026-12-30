@@ -20,6 +20,8 @@
 
 ## HH 專用的事件來源
 
+**子代理取證尚未證實，S01、S02 不得執行。** 未證實模型衍生的子層會送出 thread/started。須另案經 HH 明確授權先取得一筆隔離的真實子層通知，核對關聯來源再決定是否開放。下列子層格式只供離線驗證。Stop 試行若另獲批准，錄製時禁止產生子代理。
+
 以下是未執行的現場程序。這一輪只用記憶體中的模擬管線測試。必須先合併並固定受審版本，另獲 HH 明確的主機、案例、模型額度和啟動授權。只在已隔離、已按原程序審查信任的專用 Windows 環境由 HH 前景操作。先查實際載入的 Hook 清單，Dune 必須是該事件唯一的同步 Hook。若有其他命令、待核准、來源不明或新提示，停止並保留現場，不可關閉其他 Hook 來排除衝突。
 
 依序取得兩邊的 before 與 after，每次只跑一個宿主。每次啟動前新開 PowerShell 7，確認兩個 home、cwd、專案根、有效核准、登入、工具及版本，沒有共享正式設定或寫入者。只用核定的原生 exe，不能用 npm cmd 包裝或臨時轉接器。輸入的 exe SHA256 和取證工具 SHA256 需各自來自外部受審清冊。使用者指定的證據目錄須預先建好、無連結、ACL 限制並在專案及收據樹以外，保存主機與時鐘證據。專案內不得帶入私人資料。以下由 HH 按案例輸入核定的非敏感提示，不能要求工具或繞過核准。一般 Stop 使用「只回覆 fixture，不呼叫工具，不修改檔案，不委派。」子代理案例另需 HH 核定。禁止用本程序執行 T3。
@@ -90,7 +92,8 @@ with (d/"index.json").open("xb") as out, (d/"host.err").open("xb") as err, (d/"e
 - CodexClient 在 HH 提供的二進位管線上執行一次 [app-server](https://developers.openai.com/codex/app-server/) 初始化、thread/start 和 turn/start。只傳指定 cwd 和提示，不代答伺服器請求，不傳權限或模型覆寫。發生待批要求就停。不得用 exec --json 補缺。原始通知由 stdout 直接讀取，不經 PowerShell 重編碼。主 turn 完成後關閉輸入並讀至 EOF。若卡住須由 HH 中斷，未取得完整索引與退出紀錄均記 INCOMPLETE。
 - 對照 [Thread](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server-protocol/schema/typescript/v2/Thread.ts)、[v2 SessionSource](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server-protocol/schema/typescript/v2/SessionSource.ts) 和 [SubAgentSource](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server-protocol/schema/typescript/SubAgentSource.ts) 核對當機版本。根取 thread/start 的 thread.id，第一代子層取 thread/started 的 params.thread.id 及 parentThreadId 或 source.subAgent.thread_spawn.parent_thread_id。並存必須一致，深度只接受 1。不要套用內部協定的小寫鍵名。Windows 的 cwd 必須逐字相符，遇到路徑前綴差異請停止並確認，不自行重寫。
 - 在私人索引 provider.children 下依 childThread 找到 start，再依 hook/completed 的子 turnId 找到 ends 中該筆子 turn/completed。兩端各有原始 line 的 Base64、sha256、arrived。獨立複算兩行摘要、子與父身分、子 turn 和完成狀態。確認主機在同一受控時鐘內。以 start.sha256 作 sourceSha256，start.arrived 與子回件 arrived 分別作 validFrom、validUntil，原值填入 [lineage 附件](rc4-observer.md)。這是接收端觀測窗，不能當成代理實際生存時間。另核對獨立宿主原件、根 session 和 agent_id。prepare 驗證兩行與附件，不得從收據推導或改用根 turn 結束時間。
-- 只有在預先確認隔離 fixture 不含機密的環境才能收取這些原行。子層邊界資料總量最多 512 KiB。非空 preview、turns、items、子回件錯誤或未取得子完成通知時停判，禁止為通過檢查而刪節原行。真實版本若不發送子層事件，保留 NOT RUN 或 INCOMPLETE，不能改用根事件代替。上述父子索引只適用 HH 的 CodexClient 管線。被動 record 仍須另有獨立可覆核的父子原件。
+- 只有在預先確認隔離 fixture 不含機密的環境才能收取這些原行。子層邊界資料總量最多 512 KiB。依 [通知時間戳](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server/src/outgoing_message.rs) 與 [Thread 序列化](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server-protocol/src/protocol/v2/thread_data.rs) 保留整數 emittedAtMs 和六項實驗欄位，包括環境與路徑。不能用該毫秒值替代接收時窗。review、compact、memory_consolidation、other 不能作為 spawn 的身分證據。
+- [完成通知](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server/src/bespoke_event_handling.rs) 的 items 可空，或僅有一筆 itemsView 為 summary 的 agentMessage。這會把子代理最後回覆全文保存在私人索引。禁止對真實業務對話使用，禁止上傳原件。非空 preview、turns、多筆或其他類型的 items、記憶引用、問題、子回件錯誤或未取得子完成通知時停判，禁止刪節原行。真實版本若不發送子層事件，保留 NOT RUN 或 INCOMPLETE，不能改用根事件代替。上述父子索引只適用 HH 的 CodexClient 管線。被動 record 仍須另有獨立可覆核的父子原件。
 - Claude 使用 [CLI Hook 事件](https://code.claude.com/docs/en/cli-reference) 的二進位 stdout。第一筆先確認當機 hook_response 有 written_at、stdout 及必要身分，outcome 若存在只接受 success。error 或 cancelled 不能靠空物件放行。缺時戳不可用抵達時間冒充。Claude 的程序退出不等於模型或治理成功。
 - 取證時檢查 host.err 並私存，切勿對外傳送。工具啟動失敗、非零退出、空檔、索引摘要或身分不合、超限、未完整配對都禁止後續正向裁定。任何額外執行須另獲授權。解析失敗只保留已成功收下的通知、原行摘要和時間，標 INCOMPLETE。prepare 拒絕該索引，不得刪掉錯誤標記或以重播補時間。無法保證斷電或強制終止時輸出已寫入。
 

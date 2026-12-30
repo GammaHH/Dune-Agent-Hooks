@@ -207,6 +207,82 @@ class Intake(unittest.TestCase):
             self.assertEqual(result.get('status'), 'INCOMPLETE')
             self.assertNotIn('private-text', json.dumps(result))
 
+    def test_server_boundaries(self):
+        setup, start, pair, end, finish = self.scenario()
+        extra = dict(environments=None, extra=None, attachedToThreadId=None, canAcceptDirectInput=True,
+                     daybreakEnabled=None, daybreakProgramPropagationEnrolled=None)
+        reply = dict(type='agentMessage', id='i', text='fixture 測試', phase=None,
+                     moderation=None, delivery=None, questions=None, memoryCitation=None)
+        for stamped, fields, summary in [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)]:
+            thread = dict(start['params']['thread'], **(extra if fields else {}))
+            turn = dict(end['params']['turn'], items=[reply] if summary else [],
+                        itemsView='summary' if summary else 'notLoaded')
+            a = dict(start, params=dict(thread=thread))
+            b = dict(end, params=dict(threadId='c', turn=turn))
+            events = [a]+pair+[b]+self.lines('codex')+[finish]
+            if stamped:
+                for i, event in enumerate(events):
+                    event['emittedAtMs'] = 1767110400000+i
+            data, closed = self.simulate(setup+events)
+            self.assertTrue(closed)
+            self.assertIn('provider', data)
+            record = data['provider']['children']['c']
+            for item, original in [(record['start'], a), (record['ends']['other'], b)]:
+                self.assertEqual(cap.b64decode(item['line']), wire(original))
+                self.assertEqual(item['sha256'], digest(wire(original)))
+            self.assertEqual(record['ends']['other']['arrived'], '2026-02-28T23:59:51Z')
+        self.assertEqual(self.simulate(setup+events[1:])[0].get('status'), 'INCOMPLETE')
+
+    def test_auxiliary_source(self):
+        setup, start, pair, end, finish = self.scenario()
+        for source in ('review', 'compact', 'memory_consolidation', {'other': 'fixture'}):
+            thread = dict(id='c', parentThreadId='s', source=dict(subAgent=source))
+            begin = setup+[dict(start, params=dict(thread=thread))]
+            data, _ = self.simulate(begin+self.lines('codex')+[finish])
+            self.assertIn('provider', data)
+            self.assertEqual(data['provider']['children'], {})
+            self.assertEqual(self.simulate(begin+pair+[end, finish])[0].get('status'), 'INCOMPLETE')
+        child = start['params']['thread']
+        for value in (True, 0, 2):
+            kind = dict(thread_spawn=dict(parent_thread_id='s', depth=value))
+            with self.assertRaises(ValueError):
+                cap.child_source(dict(start, params=dict(thread=dict(child, source=dict(subAgent=kind)))))
+        child['source']['subAgent']['thread_spawn']['parent_thread_id'] = ''
+        with self.assertRaises(ValueError):
+            cap.child_source(start)
+
+    def test_boundary_rejections(self):
+        setup, start, pair, end, finish = self.scenario()
+        for item in (start, end):
+            for bad in (dict(item, emittedAtMs=True), dict(item, emittedAtMs='1'), dict(item, history=[]),
+                        dict(item, params=dict(item['params'], prompt='private'))):
+                with self.assertRaises(ValueError):
+                    cap.boundary(bad, wire(bad), START)
+            with self.assertRaises(ValueError):
+                cap.boundary(item, wire(item)+b'\n', START)
+        for edit in (dict(other=[]), dict(extra={'prompt': 'private'}), dict(canAcceptDirectInput=1)):
+            bad = dict(start, params=dict(thread=dict(start['params']['thread'], **edit)))
+            with self.assertRaises(ValueError):
+                cap.boundary(bad, wire(bad), START)
+        reply = dict(type='agentMessage', id='i', text='fixture')
+        for edit in (dict(items=[reply, reply]), dict(items=[dict(reply, type='userMessage')]),
+                     dict(items=[dict(reply, text=0)]), dict(items=[dict(reply, history=[])]),
+                     dict(items=[dict(reply, memoryCitation={'entries': []})]), dict(items=None),
+                     dict(itemsView='full'), dict(error={'reason': 'private'}), dict(unknown=None)):
+            turn = dict(end['params']['turn'], itemsView='summary', items=[reply])
+            turn.update(edit)
+            bad = dict(end, params=dict(threadId='c', turn=turn))
+            with self.assertRaises(ValueError):
+                cap.boundary(bad, wire(bad), START)
+        for events in ([start]+pair+[end, end], [start]+pair+[end, finish, end]):
+            self.assertEqual(self.simulate(setup+events)[0].get('status'), 'INCOMPLETE')
+
+    def test_subagent_plan_is_held(self):
+        for name in ('rc4-evidence.md', 'rc4-windows-uat.md'):
+            doc = (capture.ROOT / 'docs' / name).read_text('utf8')
+            self.assertIn('S01、S02 不得執行', doc)
+            self.assertIn('thread/started', doc)
+
     def test_recomputable_lineage(self):
         setup, start, pair, end, finish = self.scenario()
         data, _ = self.simulate(setup+[start]+pair+[end, finish])
@@ -231,6 +307,23 @@ class Intake(unittest.TestCase):
                                              before={}, after={}, history=[])))
             return cap.prepare(index, self.trace)
         self.assertEqual(check(data, sidecar)['events'][0]['session_id'], 's')
+        for target, key in ((record, 'parent'), (record, 'sourceSha256'), (data['provider'], 'rootThread')):
+            original = target[key]
+            target[key] = 'f'*64
+            with self.assertRaises(ValueError):
+                check(data, sidecar)
+            target[key] = original
+        saved = last.copy()
+        for p in [dict(end['params'], threadId='s'), dict(threadId='c', turn=dict(id='t', status='completed'))]:
+            other = dict(end, params=p)
+            last.update(cap.boundary(other, wire(other), saved['arrived']))
+            with self.assertRaises(ValueError):
+                check(data, sidecar)
+            last.update(saved)
+        last['sha256'] = 'f'*64
+        with self.assertRaises(ValueError):
+            check(data, sidecar)
+        last.update(saved)
         for edit in (dict(validFrom='2026-02-28T23:00:00Z'), dict(validUntil=END), dict(sourceSha256='f'*64)):
             with self.assertRaises(ValueError):
                 check(data, dict(sidecar, **edit))

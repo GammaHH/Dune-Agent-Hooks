@@ -46,6 +46,8 @@ pwsh -NoProfile -File tools/deploy/Prepare-Rc4Uat.ps1 -Machine HH-5060 -Agent cl
 
 ## 人工驗收與子代理
 
+**SubagentStop 取證尚未證實，S01、S02 不得執行。** 以下兩項僅保留計畫。模型產生的子代理可能沒有 thread/started。須另案經 HH 授權取得一筆隔離的真實原始通知並確認父子關聯來源，經重新審查後才能解除限制。Stop 試行另須 HH 核准，期間不得產生子代理。
+
 U04 首次通過後跑 U05，再跑 U06、U07，修復後另取一份 U04。每步執行 U08、U09，U10 單獨成批，預期 INCOMPLETE，必須另證核准缺失及未放行。U12 在拋棄式副本另驗 Core 缺失及身分錯誤。依[取證步驟及人工驗收表](rc4-evidence.md)分欄，缺原始請求時由 HH 決定是否接受受限行為證據。禁止改寫工具裁定。未授權前所有案例維持 NOT RUN。
 
 原 56 格只測 Stop。另用 `pwsh -NoProfile -File tools/deploy/Prepare-Rc4Uat.ps1 -SubagentStop` 產生兩機、兩宿主各兩格的獨立計畫。下列案例共用 U01、U13、U14，另逐項檢查 U02 至 U12 中適用的事件身分、核准、持久化、隔離及重啟條件。僅 HH 額外授權的原生子工作階段可實測。不支援或缺親子證據時停判，Stop 不能替代。
