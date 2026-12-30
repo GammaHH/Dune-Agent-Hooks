@@ -50,7 +50,7 @@ Stop 和 CLI 不會自行下載。新工作樹仍需獨立信任及核准，不�
 - 桌機位址、金鑰檔名與使用者名稱只保存在操作者的本機筆記，**不寫入本 repo**（由 `tests/test_cross_machine_deploy.py` 檢查）。
 - 檢查腳本對遠端使用固定的安全選項：`BatchMode=yes`、`StrictHostKeyChecking=yes`、`UpdateHostKeys=no`、`ControlMaster=no`、`ControlPath=none`、`PermitLocalCommand=no`、`ForwardAgent=no`，並設定連線逾時與 `ServerAlive*`。
 - 首次連線的主機金鑰信任是一次性的人工初始化步驟（由 HH 在終端機完成），腳本不會接受未知主機金鑰。
-- 目前狀態：桌機已斷電，**無法連線**。這不代表 SSH 配置失效。在桌機開機並由 HH 確認前，所有遠端項目標記 **NOT RUN**。
+- 表格為歷史基線。每次以 HH 設備清冊、機器指紋及 GPU 重核。無法連線時遠端項目維持 NOT RUN。SSH 可達與 WSL 盤點都不能證明 Windows 原生 Hook 已載入。
 - 桌機 Dune home 位於 WSL 還是 Windows 側尚未確定；預設 `-RemoteLeasePath` 為 `~/.dune-hooks/deploy-lease.json`，雙機驗證時必須以實際路徑校正。
 
 ---
@@ -156,8 +156,15 @@ git.exe 或深入檢查所需 tar.exe 缺失時回傳精簡 JSON，exit 3、BLOC
 
 ### 4.3 回滾
 
+啟動器、直譯器、命令摘要或範圍不符，寫入越界、驗證失敗、遺失收據或無法恢復信任時，立即停止新 invocation，保全失敗紀錄並請 HH 決定是否還原。
+**先關閉所有 Codex 與 Claude Code 對話及相關宿主，再次確認沒有 Hook、Writer、安裝、還原或 Recovery 在執行。**
+舊版命令仍可能快取已消失的 Core。舊 Codex 可能反覆續行，Claude 可能直接結束。rc.4 的防護也不能處理直譯器消失。無法確認靜止、存在其他 pending 日誌或獨立變更時，停止並交 HH，不強制清鎖。
+
+使用同一核准 CLI 的絕對路徑，核對原始 scope、home、restore.json、檔案與備份摘要。依安裝結果中的 rollback 參數，選定原範圍執行。單一全域例為 `dune restore --agent codex --global --home HOME --backup BACKUP`，專案例為 `dune restore --agent claude --project ROOT --home HOME --backup BACKUP`。曾指定 agent home 時照原值加上 `--agent-home DIR`。批次僅在現有清單與原批完全相同時能用 `--all`。
+還原會帶回原 schema，若回到 1 視為失去 schema 2 舊版拒寫保護。保留既有權限及核准，核對全部登記、設定、CLI、Core、Proof、檔案摘要、回復日誌與殘留程序。先重新人工審查再開全新測試對話。還原失敗不得連續嘗試不同版本。
+
 - 安裝前的 Dune home 備份存在於 `backups/<時間戳>/`（含 `restore.json` 日誌）。
-- `dune restore <備份目錄>` 會還原 `installation.json` 與其他被改動的檔案，**也會移除本次安裝新建立的 `releases/<新 Core sha>/`**（已於隔離演練中實際驗證，見 `rollback_rehearsal.py` 的 `upgrade.newReleaseExistsAfterRollback`）。
+- `dune restore <原範圍> --backup <備份目錄>` 會還原 `installation.json` 與其他被改動的檔案，**也會移除本次安裝新建立的 `releases/<新 Core sha>/`**（已於隔離演練中實際驗證，見 `rollback_rehearsal.py` 的 `upgrade.newReleaseExistsAfterRollback`）。
 - 因此，回滾前須先把新 release 複製到 `.local`（不入 repo），作為失敗現場的證據。
 - 不得手動刪除 `releases/`；若無備份可用，保留現場並停止。
 - 回滾屬於寫入，需 HH 授權。回滾後重跑 §8 並保存結果。
@@ -229,6 +236,9 @@ PATH 預檢 → 靜止確認 → 安裝前清單 → 授權安裝 → 安裝後�
 
 ### 7.1 寫入範圍
 
+**執行期另有收據。** 實際 home 同層的 `<home>-receipts`（預設 `%USERPROFILE%\.dune-hooks-receipts`）由 rc.4 Hook 執行時寫入。它在原 home 量測之外。每個 home 單獨列冊，指定私有 ACL，逐層用 `Get-Item -Force` 檢查 reparse、link、junction，並用 `Get-Acl` 審查擁有者、繼承及有效讀寫權。拒絕共用寫入、非必要讀取、無法判定的父層或連結。既有目錄不會自動修復。權限調整另需 HH 授權。
+安裝前、安裝後、原生驗收前後及回滾前後分別保存私有清冊與差集。沒有目錄時須獨立記錄確實不存在，不能把拒絕存取當空目錄。安裝或診斷本身不應新增執行收據。保存期限與人工清理依 §8.1。
+
 依登記與參數，安裝或升級可能寫入下列位置（單一專案演練只涵蓋部分，見 `rollback_rehearsal.py` 的 `upgrade.writeSet`）：
 
 | 位置 | 內容 | 授權 |
@@ -245,6 +255,15 @@ PATH 預檢 → 靜止確認 → 安裝前清單 → 授權安裝 → 安裝後�
 **注意：** 安裝器會改寫專案 hook 設定，因此不能只寫 Dune home。整批授權必須明確列出專案 hook 設定；未列明的專案不得被寫入。OB-SF、PUB-tool 等正式 hook 設定不在本 SOP 的授權範圍內，除非 HH 另行點名。
 
 ### 7.2 安裝前
+
+先唯讀登記 Windows、Python、PowerShell、Codex、Claude Code 版本與實際命令來源。比較 `Get-Command dune -All`、別名、當前與新登入 PATH 優先序、pip、npm、舊 launcher 和離線副本。核對核准版本的套件、CLI、Core、兩個事件的執行檔及命令摘要。未驗證的舊命令不可啟動。逐項擬定停用舊入口、移除套件及修復 PATH 的還原方案，分別交 HH 授權。
+先確認 Single Writer 和兩端 Lease，核對所有工作階段與活躍程序。維護窗內由持有人關閉所有相關對話與宿主，確認沒有 Hook、Writer、安裝、還原、operation.lock 或待恢復交易，保存原檔和可驗證的還原清冊。
+逐根核對 Adapter、Checker、Analyzer、Policy、Proof、Trust、Approval 的 agent、根目錄、版本、摘要及過期狀態。PUB-tool 舊核准獨立比對，不能從主根沿用至 worktree。缺少、過期或摘要不同先停止，禁止自動重新核准。
+
+#### 舊規則歸屬
+
+分列部署範圍（Global 或 Local）、實作來源（Core Native、DUNE Managed、Project Custom）、版本狀態（Current、Legacy、Unknown）及更新責任（CLI Managed、Project Managed、Manual Migration）。依據來源提交、產生工具、登記、規則語意與實際摘要。位置、`checker` 欄位與 CLI 輸出的 custom checker 文案都不足以判定擁有者。
+早期 DUNE comments 與 syntax 屬通用治理，專案排除清單和業務檢查各自保留。舊副本來源不明則記 Unknown 並隔離待查。原 CLI 更新 Core 和登記，不自動遷移專案規則。`init` 拒絕覆蓋既有 Adapter。每個根先做新舊規則等價比較，不刪舊 checker。
 
 先核對 `installation.json` 的 `agents`、`claudeProjects`、`guidance` 與實際安裝參數。包括 PUB-tool 在內，任何目標缺少明確授權即停止整批，不能假設安裝器會跳過。未授權不得修改正式 Hook。全域與專案檔都要備份，缺檔記為原先不存在。
 
@@ -279,6 +298,12 @@ if ($LASTEXITCODE -ne 0) { throw 'stop and review deployment evidence' }
 
 ### 7.3 安裝與驗證
 
+部署只使用原有 `dune` CLI。下列為參數範本，dune 一律換成獨立核准的實際啟動器絕對路徑。HOME、ROOT、DIR、BACKUP 皆用原始長路徑。準備工具只列計畫與資訊，無部署功能。
+
+- 唯讀預檢用 `dune diagnose --all --home HOME`、`dune diagnose --project ROOT --home HOME`、`dune update --check --all --home HOME`。檢查 previewComplete、issues、cliWarnings、installationIssues、個別 action 及未覆蓋項目，exit 0 不代表可寫。
+- 僅 HH 逐次授權後，首次登記用 `dune install --agent codex --global --home HOME` 或 `dune install --agent claude --project ROOT --home HOME`。更新用 `dune update --agent codex --global --home HOME` 或 `dune update --agent claude --project ROOT --home HOME`。依實際核准 agent、全域或專案 scope 選用，禁止整批照抄。自訂全域宿主位置需另給 `--agent-home DIR`。優先單一範圍，禁止未經核准擴大範圍。
+- rc.4 會在有登記時將 manifest 從 schema 1 升至 2。此保護不涵蓋其他 home、空白安裝及已還原的舊備份。禁止手改 schema 或用舊 CLI 回滾。保存本次 backup 和原範圍，預檢同項重跑應不再有待更新動作。
+
 1. 安裝器以自身的交易日誌寫入，並在 `backups/<時間戳>/` 建立備份。
 2. 先完成 §7.2 的安裝後比對。再重跑 `Invoke-WeeklySwitch.ps1 -Json`：`installed[].intact=true`、`smoke` 正常。`readOnlyBoundary` 必須顯示檢查期間無變更。
 3. 通過驗證後，HH 在原生主機逐一審查已變更的 Hook，另依 §7.4 處理專案核准，兩者皆完成才執行 §8。
@@ -294,6 +319,9 @@ if ($LASTEXITCODE -ne 0) { throw 'stop and review deployment evidence' }
 
 ## 8. Smoke Test
 
+先由 HH 以 Codex `hooks/list` 或該版 `/hooks` 檢視 Stop 與 SubagentStop，查來源、啟用、信任、變更與執行命令。Claude Code 用 `/hooks` 及實際設定來源。兩側只由 HH 人工審查原生信任。命令更新後需重新核對，僅有定義或診斷不足以證明執行。
+依 [Windows 雙機 UAT](docs/rc4-windows-uat.md) 及 [離線關聯](docs/rc4-observer.md) 留存獨立觀察、完整差集、原始回覆證據、未驗證欄位及兩個事件的執行結果。核對 Core、proof、agent、專案、時序與唯一性。缺收據、時間或 scope 不符、未驗證的正向結果須停止驗收。宿主完成與治理通過分欄。
+
 依序執行，每步記錄 exit code 與關鍵輸出：
 
 1. `git -C <repo> status --porcelain` 為空。
@@ -302,6 +330,11 @@ if ($LASTEXITCODE -ne 0) { throw 'stop and review deployment evidence' }
 4. 桌機可達時重跑 1–3；不可達時標記 NOT RUN。
 
 ---
+
+### 8.1 保存及人工清理
+
+收據可能包含專案位置、識別碼與摘要，連未治理事件也會占用空間。每週按 home 統計檔數與實際位元組，依每日增量估算剩餘容量。建議例行保留 30 日，受審、異常及回滾相關檔案延長至結案且 HH 解除保留。限制存取並加密保存必要證據，避免同步到共享目錄。
+清理前先靜止、確認無待核對批次、無進行中交易、完整備份和摘要可讀。由 HH 核對過期清冊、明確授權並逐檔人工處理。保留前後摘要與重播清冊，重核工作階段、殘留程序、Lease、備份及未處置原因。不得自動刪除正式收據。
 
 ## 9. 待雙機連線驗證項目
 

@@ -1,5 +1,16 @@
 # Development checkpoint
 
+## rc.4 deployment readiness · targeted review
+
+Branch codex/dune-rc4-deployment-readiness starts at the #30 merge
+e6b741973c6b71e4fb20b2e75ac5bfc9ac4184e6. Keep the Core, installation and trust
+inputs frozen. The [observer](docs/rc4-observer.md) reports limited matches separately.
+The [Windows kit](docs/rc4-windows-uat.md) produces a plan. Use the existing CLI in the
+[deployment SOP](CROSS-MACHINE-DEPLOYMENT-SOP.md) only after separate authorization.
+Treat native execution, file coverage, host trust and acceptance as distinct gates.
+Retain private merge, freeze, mutation and exact candidate CI evidence outside Git.
+No production change, T3 integration, Stage 9 or follow-up merge is authorized.
+
 ## rc.4 candidate
 
 Branch codex/dune-hardening-rc4 starts at 5f8512421c1934809d6f1489a74b94f8f688925e

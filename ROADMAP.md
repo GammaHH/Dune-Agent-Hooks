@@ -1,5 +1,12 @@
 # Dune engineering roadmap
 
+Next milestone after #30 is [observer review](docs/rc4-observer.md) followed by an
+owner decision on [dual-machine Windows UAT](docs/rc4-windows-uat.md). Keep old
+checker provenance separate from local installation scope. Track file coverage
+metadata, malformed input handling, deep parser diagnostics and generic checker
+wording for a separately authorized runtime cycle. Never infer a governed PASS
+from host completion or a receipt match.
+
 1. [HARDENING-02](docs/hardening-02.md) addresses Git dispatch, local object availability,
    W1, diagnostic coverage and negative control integrity.
 2. [STOP-GATE-01](docs/stop-gate-01.md) owns root identity, bounded recovery and the host response matrix.
