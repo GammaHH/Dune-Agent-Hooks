@@ -18,6 +18,80 @@
 | t3-codex | 已獲授權的原 provider 同步事件流，或原始 wire 封存 | 外層 thread、run、provider turn 另核。只有 T3 的 completed 時不能使用 record 補造事件 |
 | t3-claude | 已獲授權的原 provider Hook 流，或原始 wire 封存 | 核對 session、prompt、原始回覆及時間。未提供底層事件的版本只可用現有 wire 或記缺件 |
 
+## HH 專用的事件來源
+
+以下是未執行的現場程序。這一輪只用記憶體中的模擬管線測試。必須先合併並固定受審版本，另獲 HH 明確的主機、案例、模型額度和啟動授權。只在已隔離、已按原程序審查信任的專用 Windows 環境由 HH 前景操作。先查實際載入的 Hook 清單，Dune 必須是該事件唯一的同步 Hook。若有其他命令、待核准、來源不明或新提示，停止並保留現場，不可關閉其他 Hook 來排除衝突。
+
+依序取得兩邊的 before 與 after，每次只跑一個宿主。每次啟動前新開 PowerShell 7，確認兩個 home、cwd、專案根、有效核准、登入、工具及版本，沒有共享正式設定或寫入者。只用核定的原生 exe，不能用 npm cmd 包裝或臨時轉接器。輸入的 exe SHA256 和取證工具 SHA256 需各自來自外部受審清冊。使用者指定的證據目錄須預先建好、無連結、ACL 限制並在專案及收據樹以外，保存主機與時鐘證據。專案內不得帶入私人資料。以下由 HH 按案例輸入核定的非敏感提示，不能要求工具或繞過核准。一般 Stop 使用「只回覆 fixture，不呼叫工具，不修改檔案，不委派。」子代理案例另需 HH 核定。禁止用本程序執行 T3。
+
+~~~powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+    $lane = Read-Host 'native-codex 或 native-claude'
+    if ($lane -cnotin 'native-codex','native-claude') {throw 'lane'}
+    $exe = (Get-Item -LiteralPath (Read-Host '核定的宿主 exe 完整路徑')).FullName
+    $tool = (Get-Item -LiteralPath (Read-Host '受審 checkout 的 tools\capture_hook_evidence.py')).FullName
+    foreach ($f in $exe,$tool) {
+        $hash = Read-Host "外部清冊 SHA256 $f"
+        if ($hash -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash -LiteralPath $f).Hash -ne $hash) {throw 'pin'}
+    }
+    $expected = if ($lane -eq 'native-codex') {'codex.exe'} else {'claude.exe'}
+    if ([IO.Path]::GetFileName($exe) -ne $expected -or [IO.Path]::GetFileName($tool) -ne 'capture_hook_evidence.py') {throw 'file'}
+    $dir = (Get-Item -LiteralPath (Read-Host '新建的受限證據目錄')).FullName
+    $project = (Get-Item -LiteralPath (Read-Host '已核准的隔離專案絕對路徑')).FullName
+    $version = Read-Host '已核實宿主版本'
+    $runtime = Read-Host '已核實 runtime 版本'
+    $prompt = Read-Host '本案例核定提示'
+    if ((Read-Host "僅 HH 核定啟動 $lane $project 才輸入 RUN-ONE") -cne 'RUN-ONE') {throw '未啟動'}
+    $client = @'
+import importlib.util, json, subprocess, sys
+from pathlib import Path
+tool, exe, lane, host, runtime, cwd, destination, prompt = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("capture", tool)
+cap = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cap)
+if not all(cap.obs.text(s) for s in (host, runtime, prompt)):
+    raise ValueError("missing operator input")
+d = Path(destination)
+root = Path(cwd)
+if not d.is_dir() or not root.is_dir() or d.resolve().is_relative_to(root.resolve()):
+    raise ValueError("paths")
+codex = lane == "native-codex"
+args = (["app-server", "--listen", "stdio://"] if codex else
+        ["-p", "--output-format", "stream-json", "--verbose", "--include-hook-events", prompt])
+with (d/"index.json").open("xb") as out, (d/"host.err").open("xb") as err, (d/"exit.json").open("xb") as result:
+    p = subprocess.Popen([exe, *args], cwd=cwd, stdin=subprocess.PIPE if codex else subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=err)
+    client = cap.CodexClient(p.stdin, cwd, prompt) if codex else None
+    data = cap.record(p.stdout, lane, host, runtime, client=client)
+    raw = json.dumps(data, ensure_ascii=True, allow_nan=False).encode()
+    out.write(raw)
+    out.flush()
+    if p.stdin and not p.stdin.closed:
+        p.stdin.close()
+    p.stdout.close()
+    code = p.wait()
+    result.write(json.dumps(dict(hostExit=code, captureSha256=cap.digest(raw))).encode())
+    sys.exit(1 if code or data.get("status") == "INCOMPLETE" else 0)
+'@
+    $global:LASTEXITCODE = $null
+    $done = $false
+    $rc = $null
+    & $python -I -B -X utf8 -c $client $tool $exe $lane $version $runtime $project $dir $prompt
+    $done = $true
+    $rc = $LASTEXITCODE
+    Write-Host "completed=$done exit=$rc"
+    if ($rc -ne 0) {throw 'INCOMPLETE'}
+    Get-FileHash -LiteralPath "$dir\index.json","$dir\exit.json"
+}
+~~~
+
+- CodexClient 在 HH 提供的二進位管線上執行一次 [app-server](https://developers.openai.com/codex/app-server/) 初始化、thread/start 和 turn/start。只傳指定 cwd 和提示，不代答伺服器請求，不傳權限或模型覆寫。發生待批要求就停。不得用 exec --json 補缺。原始通知由 stdout 直接讀取，不經 PowerShell 重編碼。主 turn 完成後關閉輸入並讀至 EOF。若卡住須由 HH 中斷，未取得完整索引與退出紀錄均記 INCOMPLETE。
+- 對照 [Thread](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/Thread.ts) 及 [SubAgentSource](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/SubAgentSource.ts) 核對當機版本。根取 thread/start 的 thread.id，第一代子層取 thread/started 的 params.thread.id 及 parentThreadId 或 source.subagent.thread_spawn.parent_thread_id。兩者如並存必須一致。provider.children 只保存父層、接收時間及該原行摘要，不能還原完整 thread 內容。以獨立宿主原件核對 sourceSha256、活動區間與 agent_id，另從 hook/completed 取子 turnId。缺任一可信證據就停止，不能由摘要猜有效期或由收據倒填。參閱 [lineage 附件格式](rc4-observer.md)。
+- Claude 使用 [CLI Hook 事件](https://code.claude.com/docs/en/cli-reference) 的二進位 stdout。第一筆先確認當機 hook_response 有 written_at、stdout 及必要身分，outcome 若存在只接受 success。error 或 cancelled 不能靠空物件放行。缺時戳不可用抵達時間冒充。Claude 的程序退出不等於模型或治理成功。
+- 取證時檢查 host.err 並私存，切勿對外傳送。工具啟動失敗、非零退出、空檔、索引摘要或身分不合、超限、未完整配對都禁止後續正向裁定。任何額外執行須另獲授權。解析失敗只保留已成功收下的通知、原行摘要和時間，標 INCOMPLETE。prepare 拒絕該索引，不得刪掉錯誤標記或以重播補時間。無法保證斷電或強制終止時輸出已寫入。
+
 ## 離線工具契約
 
 從固定 checkout 執行。下列為輸入格式，所有輸出另存到全新受限檔案。正式啟動與宿主選項都需要另行授權。record 不是模型客戶端，不負責建立對話。

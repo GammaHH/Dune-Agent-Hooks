@@ -50,11 +50,19 @@ def identity(msg, agent):
     return key, first
 
 
-def collect(stream, lane, host_version, runtime_version, now=None):
+def collect(stream, lane, host_version, runtime_version, now=None, retained=None, client=None):
     """Only record the selected host notifications, preserving the entire exact line."""
     require(lane in LANES and obs.text(host_version) and obs.text(runtime_version))
     now = now or (lambda: datetime.now(timezone.utc).isoformat(timespec='microseconds'))
     lines = []
+    data = dict(schemaVersion=VERSION, toolSha256=digest(Path(__file__).read_bytes()), lane=lane,
+                hostVersion=host_version, runtimeVersion=runtime_version, timeSource='reader-utc-us',
+                clockResolutionSeconds=time.get_clock_info('time').resolution, notifications=lines)
+    if retained is not None:
+        retained.update(data)
+    if client:
+        require(lane == 'native-codex')
+        client.begin()
     total = 0
     while True:
         raw = stream.readline(obs.MAX_BYTES + 1)
@@ -66,14 +74,110 @@ def collect(stream, lane, host_version, runtime_version, now=None):
             total += len(raw)
             require(len(lines) < 512 and total < 2 * 1024 * 1024)
             lines.append(dict(arrived=arrived, sha256=digest(raw), line=b64encode(raw).decode('ascii')))
-    data = dict(schemaVersion=VERSION, toolSha256=digest(Path(__file__).read_bytes()), lane=lane,
-                hostVersion=host_version, runtimeVersion=runtime_version, timeSource='reader-utc-us',
-                clockResolutionSeconds=time.get_clock_info('time').resolution, notifications=lines)
+        if client:
+            client.observe(obs.decode(raw), raw, arrived)
     list(pairs(data))
     return data
 
 
+def record(stream, lane, host_version, runtime_version, *, client=None, now=None):
+    """Keep accepted lines for diagnostics even if framing, transport or pairing fails."""
+    retained = {}
+    try:
+        data = collect(stream, lane, host_version, runtime_version, now, retained, client)
+        if client:
+            data['provider'] = client.finish()
+        return data
+    except obs.INVALID + (AttributeError, KeyboardInterrupt):
+        return {**retained, 'status': 'INCOMPLETE', 'nativeAcceptance': 'UNVERIFIED',
+                'problems': ['INTERRUPTED_OR_INVALID_STREAM']}
+
+
+class CodexClient:
+    """One synchronous stdio conversation on HH-supplied pipes. Never grant requests."""
+    def __init__(self, writer, directory, prompt):
+        require(obs.root(directory) and obs.text(prompt))
+        self.writer = writer
+        self.directory = directory
+        self.prompt = prompt
+        self.pending = 1
+        self.done = False
+        self.thread = self.turn = None
+        self.children = {}
+        self.notifications = []
+
+    def send(self, method, params, number=None):
+        message = dict(method=method, params=params)
+        if number is not None:
+            message['id'] = number
+        self.writer.write(json.dumps(message, allow_nan=False).encode() + b'\n')
+        self.writer.flush()
+
+    def begin(self):
+        self.send('initialize', dict(clientInfo=dict(name='dune_evidence', version='1.0.0')), 1)
+
+    def observe(self, message, raw, arrived):
+        if 'id' in message:
+            # Server requests, including permission questions, are never acknowledged.
+            require('method' not in message and 'error' not in message and self.pending
+                    and type(message['id']) is int and message['id'] == self.pending)
+            result = message['result']
+            require(type(result) is dict)
+            if self.pending == 1:
+                self.send('initialized', {})
+                self.send('thread/start', dict(cwd=self.directory), 2)
+                self.pending = 2
+            elif self.pending == 2:
+                self.thread = result['thread']['id']
+                require(obs.text(self.thread) and result['thread']['cwd'] == self.directory)
+                self.send('turn/start', dict(threadId=self.thread,
+                                             input=[dict(type='text', text=self.prompt)]), 3)
+                self.pending = 3
+            else:
+                self.turn = result['turn']['id']
+                require(obs.text(self.turn))
+                self.pending = None
+            return
+        method = message.get('method')
+        if method == 'thread/started':
+            thread = message['params']['thread']
+            source = thread.get('source')
+            sub = source.get('subagent') if type(source) is dict else None
+            spawn = sub.get('thread_spawn') if type(sub) is dict else None
+            parent = thread.get('parentThreadId')
+            if spawn is not None:
+                require(parent is None or parent == spawn['parent_thread_id'])
+                parent = spawn['parent_thread_id']
+            if parent is not None:
+                child = thread['id']
+                require(obs.text(parent) and obs.text(child) and parent != child
+                        and child not in self.children and len(self.children) < 256)
+                self.children[child] = dict(parent=parent, sourceSha256=digest(raw), observed=arrived)
+        elif method == 'hook/completed':
+            p = message['params']
+            if p['run']['eventName'].lower() in ('stop', 'subagentstop'):
+                self.notifications.append((p['threadId'], p['turnId'], p['run']['eventName'].lower()))
+        elif method == 'turn/completed':
+            p = message['params']
+            if p['threadId'] == self.thread:
+                require(self.turn and p['turn']['id'] == self.turn and p['turn']['status'] == 'completed'
+                        and not self.done)
+                self.done = True
+                self.writer.close()
+
+    def finish(self):
+        require(self.done and self.notifications)
+        for thread, turn, event in self.notifications:
+            if event == 'stop':
+                require((thread, turn) == (self.thread, self.turn))
+            else:
+                require(self.children[thread]['parent'] == self.thread)
+        return dict(rootThread=self.thread, turnId=self.turn, children=self.children,
+                    turnCompletion='completed')
+
+
 def pairs(data):
+    require('status' not in data and 'problems' not in data, 'INCOMPLETE_CAPTURE')
     require(type(data['schemaVersion']) is int and data['schemaVersion'] == VERSION
             and data['lane'] in LANES and data['timeSource'] == 'reader-utc-us'
             and obs.text(data['hostVersion']) and obs.text(data['runtimeVersion'])
@@ -173,10 +277,10 @@ def wire(folder, pins):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action')
-    record = commands.add_parser('record')
-    record.add_argument('lane', choices=LANES)
-    record.add_argument('host_version')
-    record.add_argument('runtime_version')
+    reader = commands.add_parser('record')
+    reader.add_argument('lane', choices=LANES)
+    reader.add_argument('host_version')
+    reader.add_argument('runtime_version')
     for name in ('prepare', 'wire'):
         command = commands.add_parser(name)
         command.add_argument('source', type=Path)
@@ -184,7 +288,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == 'record':
-            result = collect(sys.stdin.buffer, args.lane, args.host_version, args.runtime_version)
+            result = record(sys.stdin.buffer, args.lane, args.host_version, args.runtime_version)
         elif args.action == 'prepare':
             result = prepare(args.source, args.pins)
         elif args.action == 'wire':

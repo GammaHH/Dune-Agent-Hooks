@@ -11,6 +11,12 @@ Retain the private frozen-input inventory, exact-head CI, reviewer report,
 cleanup mapping and recovery records outside the repository.
 No change to deployed code or trust. No native run, release or rollout authorized.
 
+The review follow-up preserves partial notification streams for diagnostics,
+checks Claude outcomes and visible Unicode reasons, and adds a one-turn stdio
+client for operator-provided Codex pipes. Its exercise uses in-memory messages.
+The documented operator procedure requires separate approval. Recheck the
+actual event schema, identity links and timing before any behavioral decision.
+
 ## rc.4 deployment readiness · targeted review
 
 Branch codex/dune-rc4-deployment-readiness starts at the #30 merge

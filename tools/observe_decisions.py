@@ -94,8 +94,7 @@ def stamp(value):
 
 
 def reason(value):
-    return type(value) is str and bool(value.strip()) and all(
-        c.isprintable() or c in '\t\r\n' or c.isspace() for c in value)
+    return type(value) is str and any(c.isprintable() and not c.isspace() for c in value)
 
 
 def lineage(event, folder):
@@ -174,6 +173,7 @@ def from_native(event):
             fields['exit'] = run['exitCode']
     else:
         require(event['agent'] == 'claude' and source['subtype'] == 'hook_response')
+        require(source.get('outcome', 'success') == 'success', 'OUTCOME_CONFLICT')
         require(stamp(event['start']) <= stamp(source['written_at']) <= stamp(event['end']))
         event['end'] = source['written_at']
         fields = dict(session_id=source['session_id'], hook_event_name=source['hook_event'])

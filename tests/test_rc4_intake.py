@@ -1,0 +1,213 @@
+"""Exercise the transport and the second review's failure modes without starting hosts."""
+import ast
+import io
+import json
+import subprocess
+import sys
+import unittest
+
+import test_rc4_capture as capture
+import test_rc4_limited as prior
+from test_rc4_observer import A, START, END, PATH, digest, wire
+
+cap = capture.cap
+
+
+class Output(io.BytesIO):
+    def close(self):
+        self.sent = list(map(json.loads, self.getvalue().splitlines()))
+        super().close()
+
+
+class Intake(unittest.TestCase):
+    setUp = capture.base.Batch.setUp
+    run_batch = capture.base.Batch.run_batch
+    reject = capture.base.Batch.reject
+    limited = capture.base.Batch.limited
+    lines = capture.Capture.lines
+    collect = capture.Capture.collect
+    codex = prior.Limited.codex
+    claude = prior.Limited.claude
+    child = prior.Limited.child
+
+    def test_preserve_partial(self):
+        a, b = map(wire, self.lines('codex'))
+        for bad in (b'private text\n', b'\n', b'x' * (cap.obs.MAX_BYTES + 1), b'{}', a):
+            output = cap.record(io.BytesIO(a+b+bad), 'native-codex', 'v', 'r')
+            self.assertEqual(output.get('status'), 'INCOMPLETE')
+            self.assertEqual(output['nativeAcceptance'], 'UNVERIFIED')
+            items = output['notifications']
+            self.assertEqual([cap.b64decode(x['line']) for x in items[:2]], [a, b])
+            self.assertTrue(all(cap.obs.stamp(x['arrived']) and x['sha256'] == digest(cap.b64decode(x['line']))
+                                for x in items))
+            self.assertEqual(len(items), 3 if bad == a else 2)
+            with self.assertRaises(ValueError):
+                list(cap.pairs(output))
+            index = self.base / 'index'
+            index.write_bytes(wire(output))
+            policy = {k: output[k] for k in ('hostVersion', 'runtimeVersion', 'lane', 'toolSha256')}
+            policy.update(captureSha256=digest(index.read_bytes()), bindings=[{}])
+            self.trace.write_bytes(wire(policy))
+            with self.assertRaisesRegex(ValueError, 'INCOMPLETE_CAPTURE'):
+                cap.prepare(index, self.trace)
+        result = subprocess.run([sys.executable, '-I', '-B', str(capture.TOOL), 'record',
+                                 'native-codex', 'v', 'r'], input=a+b+b'private text\n',
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn(b'private text', result.stdout+result.stderr)
+        self.assertEqual(len(json.loads(result.stdout)['notifications']), 2)
+
+        class Interrupt(io.BytesIO):
+            def readline(self, n):
+                line = super().readline(n)
+                if not line:
+                    raise KeyboardInterrupt
+                return line
+        data = cap.record(Interrupt(a), 'native-codex', 'v', 'r')
+        self.assertEqual(data['status'], 'INCOMPLETE')
+        self.assertEqual(data['notifications'][0]['sha256'], digest(a))
+
+    def test_operator_recipe(self):
+        # Parse, never execute, the human-only session example.
+        doc = (capture.ROOT / 'docs/rc4-evidence.md').read_text('utf8')
+        code = doc.split("$client = @'\n", 1)[1].split("\n'@", 1)[0]
+        tree = ast.parse(code)
+        self.assertIn('cap.CodexClient', code)
+        self.assertIn('cap.record(p.stdout', code)
+        self.assertIn('"--include-hook-events"', code)
+        self.assertIn('"stdio://"', code)
+        self.assertFalse(any(k.arg in ('text', 'encoding', 'shell', 'universal_newlines')
+                             for k in ast.walk(tree) if isinstance(k, ast.keyword)))
+        self.assertIn('唯一的同步 Hook', doc)
+
+    def test_duplex(self):
+        startup = [dict(id=1, result={}), dict(id=2, result=dict(thread=dict(id='s', cwd=PATH))),
+                   dict(id=3, result=dict(turn=dict(id='t')))]
+        finish = dict(method='turn/completed', params=dict(threadId='s', turn=dict(id='t', status='completed')))
+        pair = self.lines('codex')
+
+        def run(messages):
+            source = io.BytesIO(b''.join(map(wire, messages)))
+            sink = Output()
+            client = cap.CodexClient(sink, PATH, 'synthetic')
+            data = cap.record(source, 'native-codex', 'host', 'runtime', client=client)
+            if not sink.closed:
+                sink.close()
+            return data, sink.sent
+
+        out, sent = run(startup + pair + [finish])
+        self.assertEqual([x['method'] for x in sent], ['initialize', 'initialized', 'thread/start', 'turn/start'])
+        self.assertEqual(sent[2]['params'], {'cwd': PATH})
+        self.assertEqual(sent[3]['params'], {'threadId': 's', 'input': [{'type': 'text', 'text': 'synthetic'}]})
+        self.assertEqual(out['provider']['turnCompletion'], 'completed')
+        self.assertEqual([x['sha256'] for x in out['notifications']], [digest(wire(m)) for m in pair])
+        self.assertNotIn('synthetic', json.dumps(out))
+        for bad in ([], [dict(id=4, method='item/commandExecution/requestApproval')],
+                    [dict(id=2, error={})], [dict(finish, params=dict(threadId='s', turn=dict(id='t', status='failed')))]):
+            data, sent = run(startup + pair + bad)
+            self.assertEqual(data['status'], 'INCOMPLETE')
+            self.assertEqual(len(sent), 4)
+            self.assertEqual(len(data['notifications']), 2)
+        data, sent = run(startup[:1]+[dict(id=2, result=dict(thread=dict(id='s', cwd='/other')))])
+        self.assertEqual(data['status'], 'INCOMPLETE')
+        self.assertEqual(len(sent), 3)
+        child = self.lines('codex')
+        for msg in child:
+            msg['params'].update(threadId='child', turnId='other')
+            msg['params']['run'].update(eventName='subagentStop')
+        thread = dict(id='child', source=dict(subagent=dict(thread_spawn=dict(parent_thread_id='s'))))
+        evidence = dict(method='thread/started', params=dict(thread=thread))
+        out, _ = run(startup+[evidence]+child+pair+[finish])
+        self.assertEqual(out['provider']['children']['child']['sourceSha256'], digest(wire(evidence)))
+        self.assertNotIn('thread_spawn', json.dumps(out))
+        thread['parentThreadId'] = 'unrelated'
+        for stream in (child, [evidence]+child):
+            self.assertEqual(run(startup+stream+[finish])[0]['status'], 'INCOMPLETE')
+
+    def test_wire_pins(self):
+        pins = {k: self.event[k] for k in (*cap.obs.PINS, *self.host, 'observation', 'start', 'end')}
+        pins.update(history=[], lane='t3-codex', invocation=A)
+        trace = {k: self.event[k] for k in (*cap.obs.PINS, 'exit', 'start', 'end')}
+        self.file.write_bytes(wire(self.row))
+        for name, raw in [('request.json', self.request), ('response.bin', self.response),
+                          ('trace.json', wire(trace)), ('before.json', wire({})),
+                          ('after.json', wire({self.file.name: digest(self.file.read_bytes())}))]:
+            (self.base/name).write_bytes(raw)
+        self.assertEqual(cap.wire(self.base, pins)['status'], 'STRICT_CORRELATION_ONLY')
+        for change in [dict(exit=1), dict(start='2026-02-28T00:00:00Z'), dict(root='/other')]:
+            (self.base/'trace.json').write_bytes(wire(dict(trace, **change)))
+            with self.assertRaises(ValueError):
+                cap.wire(self.base, pins)
+        (self.base/'trace.json').write_bytes(wire(trace))
+        for change in [dict(cwd='/other'), dict(hook_event_name='SubagentStop'), dict(stop_hook_active=True)]:
+            (self.base/'request.json').write_bytes(wire(dict(json.loads(self.request), **change)))
+            with self.assertRaises(ValueError):
+                cap.wire(self.base, pins)
+
+    def test_binding(self):
+        a, b = self.lines('codex')
+        second = self.lines('codex')
+        for item in second:
+            item['params']['run']['id'] = 'another'
+        a['params']['run']['status'] = 'completed'
+        with self.assertRaises(ValueError):
+            self.collect('native-codex', [a, b])
+        a['params']['run']['status'] = 'running'
+        data = self.collect('native-codex', [a, b, *second])
+        index = self.base / 'index'
+        index.write_bytes(wire(data))
+        items = data['notifications']
+        event = {k: self.event[k] for k in ('root', 'coreSha256', 'proofSha256', 'eventId')}
+        one, two = [dict(event, startSha256=s['sha256'], endSha256=e['sha256'])
+                    for s, e in (items[:2], items[2:])]
+        two['eventId'] = 'two'
+        pins = {k: data[k] for k in ('lane', 'hostVersion', 'runtimeVersion', 'toolSha256')}
+        pins.update(captureSha256=digest(index.read_bytes()), before={}, after={}, history=[])
+        # Use a later independent interval for the second pair.
+        items[3]['arrived'] = '2026-03-01T00:00:04Z'
+        index.write_bytes(wire(data))
+        pins['captureSha256'] = digest(index.read_bytes())
+
+        def bind(*events):
+            self.trace.write_bytes(wire(dict(pins, bindings=list(events))))
+            return cap.prepare(index, self.trace)
+        self.assertEqual(len(bind(one, two)['events']), 2)
+        for bad in ([dict(one, startSha256='8'*64), two], [one], [dict(one, exit=0), two],
+                    [one, dict(two, eventId='ONE')], [one, two, dict(two, eventId='extra')]):
+            with self.assertRaises((ValueError, KeyError)):
+                bind(*bad)
+        items[0]['arrived'], items[1]['arrived'] = END, START
+        with self.assertRaises(ValueError):
+            list(cap.pairs(data))
+        items[0]['arrived'], items[1]['arrived'] = START, END
+        items[0]['sha256'] = '0'*64
+        with self.assertRaises(ValueError):
+            list(cap.pairs(data))
+
+    def test_child_and_clock(self):
+        row, _ = self.child()
+        self.reject([row], [self.child(validFrom=END)[1]])
+        row, event = self.child('s')
+        self.reject([row], [event])
+        self.reject(events=[dict(self.codex(), lineage='a'*64)])
+        event = self.codex()
+        run = event['native']['params']['run']
+        run.update(startedAt=1772323201, completedAt=1772323200)
+        with self.assertRaises(ValueError):
+            cap.obs.from_native(event)
+        run.update(startedAt=1772323200, completedAt=1772323200)
+        self.reject([dict(self.row, startedAt='2026-03-01T00:00:01Z', finishedAt='2026-03-01T00:00:01Z')], [event])
+        self.reject(events=[self.codex(outerCompletion=dict(turn='failed'))])
+
+    def test_outcome_and_format(self):
+        row, event = self.claude({})
+        for status in ('cancelled', 'error', None, 0, 'unknown'):
+            self.reject([row], [dict(event, native=dict(event['native'], outcome=status))])
+        ok = dict(event, native=dict(event['native'], outcome='success'))
+        self.assertEqual(self.run_batch([row], [ok])['status'], 'LIMITED')
+        for text in ('👩\u200d💻 修正', 'a\u200bb', '\x1b[31mred\x1b[0m', '\ufeff測試\u00ad'):
+            row, event = self.claude(dict(decision='block', reason=text), 'REMEDIATE')
+            self.assertEqual(self.run_batch([row], [event])['status'], 'LIMITED')
+        for blank in ('\u200d', '\ufeff \n', ' \r\n'):
+            row, event = self.claude(dict(decision='block', reason=blank), 'REMEDIATE')
+            self.reject([row], [event])
