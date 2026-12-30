@@ -1,7 +1,8 @@
 # Dune engineering roadmap
 
-Next milestone after #30 is [observer review](docs/rc4-observer.md) followed by an
-owner decision on [dual-machine Windows UAT](docs/rc4-windows-uat.md). Keep old
+After #31, independently review the [capture and human evidence rules](docs/rc4-evidence.md)
+before the owner decides on [dual-machine Windows UAT](docs/rc4-windows-uat.md).
+Track 56 Stop and eight SubagentStop cases separately. Keep old
 checker provenance separate from local installation scope. Track file coverage
 metadata, malformed input handling, deep parser diagnostics and generic checker
 wording for a separately authorized runtime cycle. Never infer a governed PASS

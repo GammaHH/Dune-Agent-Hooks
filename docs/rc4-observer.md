@@ -33,6 +33,12 @@ Codex 的 native 物件保留 method=hook/completed、params.threadId、params.t
 
 ## 裁定
 
+先讀[取證流程、宿主相容矩陣與人工驗收表](rc4-evidence.md)。Claude 外層 exit 可為 null，若內層 exit_code 有值則以其整數值核對。二者缺失時需明列未知 null。互相矛盾、非整數、非零退出均拒絕。時間只用帶時區的完整日期時間，Codex run 的整秒時間不能替代獨立微秒觀測。保留原始空白、中文與多行理由及摘要，不接受純空白理由。
+
+Codex SubagentStop 將 threadId 視為子執行緒，另由獨立清冊提供根 session_id。平面或原生事件都必須在事件內填 lineage 摘要，在同目錄提供 EVENTID.lineage 原始 JSON。僅支援可直接驗證的第一層子代理。欄位為 rootSession、parentThread、childThread、turnId、agentId、validFrom、validUntil、sourceSha256。根等於直接父執行緒，子執行緒等於 agent_id 且不同於根，turn 與實際子事件相符，活動期間包住整個觀察窗。審查者須從宿主的子工作建立與結束紀錄獨立核對原始來源、生命週期與摘要，不能從收據回填。檔案摘要只核對綁定，無法認證來源。缺資料、過期、祖孫跨層或版本語意不同時停判。Claude 子事件另核 session、agent、prompt 和精確回覆。兩宿主各自驗收。
+
+事件可附 outcome 與 outerCompletion，僅按外部證據填寫。Codex entries 逐項讀取 kind 和 text。有效漏查提示輸出 uncheckedCount 和樣本摘要，不公開路徑，回原始提示核對檔名。提示互相矛盾或格式錯誤時拒絕。其他 NOTICE 和無提示的 UNKNOWN 均不保證完整。每筆失敗先查 error、excluded 與整批 problems。遇到 OUTSIDE_HOST_SECONDS、OUTSIDE_WINDOW 不得加秒重試，LINEAGE_REQUIRED 或 LINEAGE_MISMATCH 需找回獨立親子證據。
+
 比對完整時間窗、獨立身分、範圍、Core 及可用回覆。保留所有收據、候選和排除理由。禁止靠最近時間、PID 或裁定偏好消歧。重複候選、重用、缺件、未配對及證據矛盾均阻斷整批正向結果。核對 verified、unverified、recordedDecision 和 correlatedDecision。
 
 - exit 0 STRICT_CORRELATION_ONLY 表示每筆也通過原嚴格核對。仍需逐筆查看結果。

@@ -1,5 +1,16 @@
 # Development checkpoint
 
+## rc.4 deployment readiness 02
+
+Base cc0dc65a5f32545a548cd85b51bd9137acb59a00 is the #31 merge. Branch
+codex/dune-rc4-deployment-readiness-02 covers DR-01 through DR-08.
+See the [evidence rules](docs/rc4-evidence.md), [observer](docs/rc4-observer.md)
+and [Windows plan](docs/rc4-windows-uat.md). Keep archived wire replay,
+synthetic notifications, real host execution and HH decisions separate.
+Retain the private frozen-input inventory, exact-head CI, reviewer report,
+cleanup mapping and recovery records outside the repository.
+No change to deployed code or trust. No native run, release or rollout authorized.
+
 ## rc.4 deployment readiness · targeted review
 
 Branch codex/dune-rc4-deployment-readiness starts at the #30 merge

@@ -319,6 +319,8 @@ if ($LASTEXITCODE -ne 0) { throw 'stop and review deployment evidence' }
 
 ## 8. Smoke Test
 
+先依[隔離取證及人工裁定契約](docs/rc4-evidence.md)固定來源、版本及時間，逐事件記錄。執行安裝與回滾仍只用原 CLI。缺原始請求的 LIMITED 若符合整套對照且經 HH 明文核定，可另記限定行為驗收，工具及治理欄位保持原值。任何自動放行仍禁止。SubagentStop 另跑 S01、S02，不能從 Stop 推定。
+
 先由 HH 以 Codex `hooks/list` 或該版 `/hooks` 檢視 Stop 與 SubagentStop，查來源、啟用、信任、變更與執行命令。Claude Code 用 `/hooks` 及實際設定來源。兩側只由 HH 人工審查原生信任。命令更新後需重新核對，僅有定義或診斷不足以證明執行。
 依 [Windows 雙機 UAT](docs/rc4-windows-uat.md) 及 [離線關聯](docs/rc4-observer.md) 留存獨立觀察、完整差集、原始回覆證據、未驗證欄位及兩個事件的執行結果。核對 Core、proof、agent、專案、時序與唯一性。缺收據、時間或 scope 不符、未驗證的正向結果須停止驗收。宿主完成與治理通過分欄。
 

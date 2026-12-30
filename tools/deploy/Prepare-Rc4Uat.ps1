@@ -5,19 +5,23 @@ param(
     [ValidateSet('LAB-4050','HH-5060')] [string] $Machine,
     [ValidateSet('codex','claude')] [string] $Agent,
     [switch] $Inspect,
+    [switch] $SubagentStop,
     [ValidatePattern('^[a-fA-F0-9]{64}$')] [string] $ExpectedMachineSha256
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $plan = Join-Path $root 'docs/rc4-windows-uat.md'
+$prefix = if ($SubagentStop) { 'S' } else { 'U' }
+$size = if ($SubagentStop) { 2 } else { 14 }
+$event = if ($SubagentStop) { 'SubagentStop' } else { 'Stop' }
 $matrix = @(foreach ($line in Get-Content -LiteralPath $plan -Encoding utf8) {
-    if ($line -notmatch '^\| U\d\d ') { continue }
+    if ($line -cnotmatch "^\| ${prefix}\d\d ") { continue }
     $v = $line.Trim('|').Split('|').Trim()
     if ($v.Count -ne 10 -or $v -contains '') { throw 'Incomplete plan row' }
     [ordered]@{ id=$v[0]; title=$v[1]; preconditions=$v[2]; actions=$v[3]; expected=$v[4]
         evidence=$v[5]; negativeControl=$v[6]; stopCondition=$v[7]; recovery=$v[8]; human=$v[9] }
 })
-if (($matrix.id -join ',') -cne ((1..14 | ForEach-Object { 'U{0:D2}' -f $_ }) -join ',')) {
+if (($matrix.id -join ',') -cne ((1..$size | ForEach-Object { $prefix + ('{0:D2}' -f $_) }) -join ',')) {
     throw 'Unexpected plan IDs'
 }
 $inventory = $null
@@ -56,7 +60,9 @@ $rows = @(foreach ($m in 'LAB-4050','HH-5060') {
     foreach ($a in 'codex','claude') {
         if ($Agent -and $Agent -ne $a) { continue }
         foreach ($case in $matrix) {
-            [ordered]@{ machine=$m; agent=$a; case=$case; status='NOT RUN'
+            [ordered]@{ machine=$m; agent=$a; event=$event; case=$case; status='NOT RUN'
+                humanAcceptance='INSUFFICIENT_EVIDENCE'; reviewer=$null; evidenceCompleteness=$null
+                recordedDecision=$null; correlation=$null; hostOutcome=$null; coverage='UNKNOWN'
                 nativeAcceptance='UNVERIFIED'; hostCompleted=$null; duneDecision=$null; evidenceRef=$null }
         }
     }
