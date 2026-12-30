@@ -93,6 +93,65 @@ def record(stream, lane, host_version, runtime_version, *, client=None, now=None
                 'problems': ['INTERRUPTED_OR_INVALID_STREAM']}
 
 
+def child_source(message):
+    """Use the app-server v2 SessionSource, not the internal protocol enum."""
+    thread = message['params']['thread']
+    source = thread.get('source')
+    parent = thread.get('parentThreadId')
+    if type(source) is dict:
+        require('subagent' not in source)
+        if 'subAgent' in source:
+            spawn = source['subAgent']['thread_spawn']
+            require(type(spawn['depth']) is int and spawn['depth'] == 1)
+            require(obs.text(spawn['parent_thread_id']))
+            require(parent is None or parent == spawn['parent_thread_id'])
+            parent = spawn['parent_thread_id']
+    return thread['id'], parent
+
+
+def boundary(message, raw, arrived):
+    """Retain exact metadata lines only. Reject a thread preview or conversation items."""
+    require(set(message) <= {'method', 'params', 'jsonrpc'} and raw.endswith(b'\n') and raw.count(b'\n') == 1)
+    p = message['params']
+    if message['method'] == 'thread/started':
+        t = p['thread']
+        require(set(p) == {'thread'} and not t.get('preview') and not t.get('turns'))
+        require(t.keys() <= set(('id sessionId forkedFromId parentThreadId preview ephemeral section '
+                                'sectionEnteredAt projectId historyMode modelProvider model reasoningEffort '
+                                'createdAt updatedAt recencyAt status path cwd cliVersion originator source '
+                                'threadSource agentNickname agentRole gitInfo name turns').split()))
+    else:
+        require(message['method'] == 'turn/completed' and set(p) == {'threadId', 'turn'})
+        t = p['turn']
+        require(t['status'] == 'completed' and not t.get('items') and t.get('error') is None
+                and t.keys() <= set(('id clientTurnId rootTurnId items itemsView status '
+                                     'error startedAt completedAt durationMs').split()))
+    return dict(arrived=arrived, sha256=digest(raw), line=b64encode(raw).decode('ascii'))
+
+
+def check_child(index, event, folder):
+    """Recompute both raw digests, verify the sidecar and bind only this child's turn."""
+    provider = index['provider']
+    child = event['agent_id']
+    turn = event['turn_id']
+    record = provider['children'][child]
+    first = record['start']
+    last = record['ends'][turn]
+    for item, method in ((first, 'thread/started'), (last, 'turn/completed')):
+        raw = b64decode(item['line'], validate=True)
+        msg = obs.decode(raw)
+        require(msg['method'] == method and boundary(msg, raw, item['arrived']) == item)
+        if method == 'thread/started':
+            require(child_source(msg) == (child, event['session_id']))
+        else:
+            p = msg['params']
+            require(p['threadId'] == child and p['turn']['id'] == turn)
+    link = obs.decode(obs.read(folder / (event['eventId'] + '.lineage')))
+    require(provider['rootThread'] == record['parent'] == event['session_id']
+            and record['sourceSha256'] == first['sha256'] == link['sourceSha256']
+            and link['validFrom'] == first['arrived'] and link['validUntil'] == last['arrived'])
+
+
 class CodexClient:
     """One synchronous stdio conversation on HH-supplied pipes. Never grant requests."""
     def __init__(self, writer, directory, prompt):
@@ -104,6 +163,7 @@ class CodexClient:
         self.done = False
         self.thread = self.turn = None
         self.children = {}
+        self.boundary_bytes = 0
         self.notifications = []
 
     def send(self, method, params, number=None):
@@ -140,19 +200,14 @@ class CodexClient:
             return
         method = message.get('method')
         if method == 'thread/started':
-            thread = message['params']['thread']
-            source = thread.get('source')
-            sub = source.get('subagent') if type(source) is dict else None
-            spawn = sub.get('thread_spawn') if type(sub) is dict else None
-            parent = thread.get('parentThreadId')
-            if spawn is not None:
-                require(parent is None or parent == spawn['parent_thread_id'])
-                parent = spawn['parent_thread_id']
+            child, parent = child_source(message)
             if parent is not None:
-                child = thread['id']
                 require(obs.text(parent) and obs.text(child) and parent != child
                         and child not in self.children and len(self.children) < 256)
-                self.children[child] = dict(parent=parent, sourceSha256=digest(raw), observed=arrived)
+                self.boundary_bytes += len(raw)
+                require(self.boundary_bytes <= 512 * 1024)
+                self.children[child] = dict(parent=parent, sourceSha256=digest(raw),
+                                            start=boundary(message, raw, arrived), ends={})
         elif method == 'hook/completed':
             p = message['params']
             if p['run']['eventName'].lower() in ('stop', 'subagentstop'):
@@ -164,6 +219,12 @@ class CodexClient:
                         and not self.done)
                 self.done = True
                 self.writer.close()
+            elif p['threadId'] in self.children:
+                ends = self.children[p['threadId']]['ends']
+                tid = p['turn']['id']
+                self.boundary_bytes += len(raw)
+                require(obs.text(tid) and tid not in ends and self.boundary_bytes <= 512 * 1024)
+                ends[tid] = boundary(message, raw, arrived)
 
     def finish(self):
         require(self.done and self.notifications)
@@ -172,6 +233,7 @@ class CodexClient:
                 require((thread, turn) == (self.thread, self.turn))
             else:
                 require(self.children[thread]['parent'] == self.thread)
+                require(turn in self.children[thread]['ends'])
         return dict(rootThread=self.thread, turnId=self.turn, children=self.children,
                     turnCompletion='completed')
 
@@ -225,7 +287,10 @@ def prepare(index, pins):
         if agent == 'claude':
             row.setdefault('observation', 'unknown')
         row.update(native=event, start=first['arrived'], end=last['arrived'], exit=None, agent=agent)
-        obs.observer(row, pins.parent)
+        observed = obs.observer(row, pins.parent)
+        if 'provider' in data and observed['hook_event_name'] == 'SubagentStop':
+            require(agent == 'codex' and data['lane'] == 'native-codex')
+            check_child(data, observed, pins.parent)
         events.append(row)
     require(len({r['eventId'].casefold() for r in events}) == len(events))
     batch = dict(schemaVersion=1, events=events, before=policy['before'], after=policy['after'],
