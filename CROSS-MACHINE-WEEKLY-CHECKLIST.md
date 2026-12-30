@@ -36,6 +36,9 @@ PATH 預檢 → 靜止確認 → 安裝前清單 → 授權安裝 → 安裝後�
 - [ ] HH 已排除 PATH 漂移並重跑 A、B。-AddToPath 另含 pip 安裝，需獨立授權。
 - [ ] HH 確認 Agent Bridge、其他 Agent、同步及編輯器寫入已暫停。安裝量測保留 .agent-bridge，備份後依 SOP §7.2 比對 quiet.json 和 before.json。
 
+- [ ] 已核對兩機實際身分、各 runtime 版本、PATH 順序、舊啟動器及每個根的來源與責任。不能依 checker 欄位判自訂。
+- [ ] 已關閉所有 Codex 與 Claude 對話及宿主，確認無 Hook、Writer、安裝、還原及待恢復交易。先檢查 `<home>-receipts` 的 ACL、連結、容量、私有快照及保留條件。
+- [ ] 依 SOP §7.3 使用原 dune CLI。PUB-tool 的舊 Approval、Proof 與 Trust 另查。回滾前再次完整關閉，使用原 scope 與 --backup，確認 schema 及舊 CLI 拒寫條件。
 - [ ] D1 HH 已授權本次切換（逐次授權，不沿用上週）。
 - [ ] D2 `tools/Install-Dune.ps1 -CheckOnly` 結果已記錄。
 - [ ] D3 只執行 `trustedToExecute=true` 的 Core。`intact=false` 的 Core 不執行、不安裝、不信任。
@@ -52,6 +55,7 @@ PATH 預檢 → 靜止確認 → 安裝前清單 → 授權安裝 → 安裝後�
 
 ## F. Smoke Test
 
+- [ ] HH 核對 Codex hooks/list 與 Claude /hooks，分別檢視兩事件。按 [U01–U14](docs/rc4-windows-uat.md) 比對 receipt 完整差集，缺裁定不得通過。
 - [ ] F1 `git status` 乾淨。
 - [ ] F2 已安裝 Core `--version` 正常（由 `smoke` 欄位證明，且只對 `trustedToExecute=true` 的 Core）。
 - [ ] F3 `python -I -B -X utf8 -m unittest discover -s tests -p "test_*.py"` 通過；失敗時保存輸出，不得跳過測試。
@@ -59,6 +63,7 @@ PATH 預檢 → 靜止確認 → 安裝前清單 → 授權安裝 → 安裝後�
 
 ## G. 收尾
 
+- [ ] 已核對殘留程序、工作區及還原清冊。依 SOP §8.1 只提報待人工清理項目，保留必要收據。
 - [ ] G1 記錄本次 `refs`（worktree、local main、origin/main、installed Core 分別列出）與 `lease.decision`（觀察結果）。
 - [ ] G2 記錄 NOT RUN 項目（遠端、離線、未授權）並列入 SOP §9。
 - [ ] G3 保存本次 JSON 與測試輸出於本機（不放入 repo，除非 HH 要求）。

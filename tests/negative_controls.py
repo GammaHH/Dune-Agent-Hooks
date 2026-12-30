@@ -1344,6 +1344,107 @@ MUTATIONS += [
 ]
 
 
+# RC4-N03. Preserve the original 23 transformations, including two double faults.
+FOLLOW = 'test_rc4_followup.ReceiptFollowup.test_'
+RECEIPT_SOURCES = {}
+OBS = 'test_rc4_observer.Batch.'
+RECEIPT_CONTROLS = [
+    ('rc4-observe-ambiguous', 'tools/observe_decisions.py', 'len(options) != 1 or claims[options[0]] != 1',
+     'claims[options[0]] != 1', OBS + 'test_ambiguous_replay_and_deltas'),
+    ('rc4-observe-history', 'tools/observe_decisions.py', "key in batch.get('history', []) or ", '',
+     OBS + 'test_ambiguous_replay_and_deltas'),
+    ('rc4-observe-proof', 'tools/observe_decisions.py', "row.get('proofSha256') == event['proofSha256'] and ", '',
+     OBS + 'test_concurrent_governed_and_ungoverned'),
+    ('rc4-observe-partial', 'tools/observe_decisions.py', "if result['status'] == 'STRICT_CORRELATION_ONLY' else",
+     "if result['status'] != 'INCOMPLETE' else", OBS + 'test_codex_completed_never_implies_pass'),
+    ('rc4-observe-coverage', 'tools/observe_decisions.py', "'LIMITED' if 'Dune did not check comments in '",
+     "'UNKNOWN' if 'Dune did not check comments in '", OBS + 'test_response_and_coverage'),
+    ('rc4-observe-exit', 'tools/observe_decisions.py', "and event['exit'] == 0", '',
+     OBS + 'test_codex_completed_never_implies_pass'),
+    ('rc4-observe-reparse', 'tools/observe_decisions.py', ' & stat.FILE_ATTRIBUTE_REPARSE_POINT)', ' & 0)',
+     OBS + 'test_unsafe_paths'),
+    ('rc4-observe-host-id', 'tools/observe_decisions.py', "require('turn_id' in event)", "pass",
+     OBS + 'test_optional_identifiers_and_event_identity'),
+    # receipt dir world-open
+    ('rc4-review-01', 'src/dune_hooks/core.py', 'mode=0o700', 'mode=0o777',
+     FOLLOW + 'creation_mode_even_with_restrictive_umask'),
+    # receipt stores last_assistant_message
+    ('rc4-review-02', 'src/dune_hooks/core.py', "'agent_id', 'stop_hook_active')\n    host", "'agent_id', 'stop_hook_active', 'last_assistant_message')\n    host",
+     FOLLOW + 'receipt_is_private_and_holds_only_the_documented_fields'),
+    # receipt stores cwd and transcript path
+    ('rc4-review-03', 'src/dune_hooks/core.py', "'agent_id', 'stop_hook_active')\n    host", "'agent_id', 'stop_hook_active', 'cwd', 'transcript_path')\n    host",
+     FOLLOW + 'receipt_is_private_and_holds_only_the_documented_fields'),
+    # receipt loses agent_id
+    ('rc4-review-04', 'src/dune_hooks/core.py', "'prompt_id', 'agent_id', 'stop_hook_active')\n    host", "'prompt_id', 'stop_hook_active')\n    host",
+     FOLLOW + 'receipt_is_private_and_holds_only_the_documented_fields'),
+    # no INCOMPLETE override on continue:false
+    ('rc4-review-05', 'src/dune_hooks/core.py', "if response.get('continue') is False and audit['decision'] != 'STOP':", 'if False:',
+     FOLLOW + 'a_checker_that_ends_the_turn_is_never_a_pass'),
+    # PASS even when continue:false
+    ('rc4-review-06', 'src/dune_hooks/core.py', "    elif response.get('continue') is not False:\n        audit", '    else:\n        audit',
+     FOLLOW + 'dispatch_marks_terminal_before_persistence'),
+    # both guards against false PASS removed
+    ('rc4-review-07', 'src/dune_hooks/core.py', "if response.get('continue') is False and audit['decision'] != 'STOP':", 'if False:',
+     FOLLOW + 'a_checker_that_ends_the_turn_is_never_a_pass'),
+    # storage failure replaces host answer
+    ('rc4-review-08', 'src/dune_hooks/core.py', "print('dune: decision receipt unavailable; evidence incomplete: ' + str(error), file=sys.stderr)", "wire = b'{}\\n'",
+     FOLLOW + 'failure_to_persist_still_blocks'),
+    # guard skips hash compare
+    ('rc4-review-09', 'src/dune_hooks/core.py', 'if b is not None and hashlib.sha256(b).hexdigest()==s else ', 'if b is not None else ',
+     FOLLOW + 'cached_guard_checks_bytes_before_execution'),
+    # remove also promotes
+    ('rc4-review-10', 'src/dune_hooks/core.py', "if action != 'remove' and (state['agents'] or local):", "if state['agents'] or local:",
+     FOLLOW + 'one_legacy_scope_left_by_remove_keeps_schema'),
+    # legacy handler no longer recognised
+    ('rc4-review-11', 'src/dune_hooks/core.py', 'for old in (False, True))', 'for old in (False,))',
+     MANIFEST + 'test_legacy_command_downgrade_warning'),
+    # schema 1 issue not reported
+    ('rc4-review-12', 'src/dune_hooks/cli.py', "if result.get('installationSchema') == 1 and", 'if False and',
+     MANIFEST + 'test_legacy_command_downgrade_warning'),
+    # trust status claims verified
+    ('rc4-review-13', 'src/dune_hooks/core.py', "'nativeTrustStatus': 'unverified'", "'nativeTrustStatus': 'trusted'",
+     MANIFEST + 'test_legacy_command_downgrade_warning'),
+    # verifier ignores input hash
+    ('rc4-review-14', 'tools/verify_decision.py', "or item['inputSha256'] != hashlib.sha256(text.encode()).hexdigest()\n", '\n',
+     FOLLOW + 'verifier_accepts_each_outcome_and_rejects_its_near_miss'),
+    # verifier ignores host id mismatch
+    ('rc4-review-15', 'tools/verify_decision.py', 'json.dumps(host, sort_keys=True) != json.dumps(expected, sort_keys=True)', 'False',
+     FOLLOW + 'host_id_independent_of_request_digest_and_stop_shape'),
+    # verifier ignores both request checks
+    ('rc4-review-16', 'tools/verify_decision.py', "or item['inputSha256'] != hashlib.sha256(text.encode()).hexdigest()\n", '\n',
+     FOLLOW + 'verifier_accepts_each_outcome_and_rejects_its_near_miss'),
+    # verifier needs no session/turn id
+    ('rc4-review-17', 'tools/verify_decision.py', "or not any(isinstance(host.get(key), str) and host[key].strip()\n                           for key in ('turn_id', 'prompt_id', 'agent_id'))", '',
+     FOLLOW + 'verifier_accepts_each_outcome_and_rejects_its_near_miss'),
+    # verifier ignores end time
+    ('rc4-review-18', 'tools/verify_decision.py', "<= timestamp(item['finishedAt']) <= timestamp(trace['end'])", "<= timestamp(item['finishedAt'])",
+     FOLLOW + 'verifier_accepts_each_outcome_and_rejects_its_near_miss'),
+    # verifier: SKIP accepted though project is governed
+    ('rc4-review-19', 'tools/verify_decision.py', "if not result and trace['proofSha256'] is None and 'proofSha256' not in item:", 'if True:',
+     FOLLOW + 'verifier_accepts_each_outcome_and_rejects_its_near_miss'),
+    # verifier: STOP accepted without continue:false
+    ('rc4-review-20', 'tools/verify_decision.py', "and result.get('continue') is False\n                and result.get('stopReason')", '',
+     FOLLOW + 'host_id_independent_of_request_digest_and_stop_shape'),
+    # verifier: PASS accepted with a block answer
+    ('rc4-review-21', 'tools/verify_decision.py', "set(result) <= {'continue', 'systemMessage', 'suppressOutput'}", 'True',
+     FOLLOW + 'verifier_accepts_each_outcome_and_rejects_its_near_miss'),
+    # verifier CLI accepts several receipts
+    ('rc4-review-22', 'tools/verify_decision.py', 'len(paths) != 1 or paths[0].is_symlink()', 'not paths',
+     FOLLOW + 'verifier_command_needs_exactly_one_receipt_and_reports_by_exit_code'),
+    # verifier CLI exit 0 on INCOMPLETE
+    ('rc4-review-23', 'tools/verify_decision.py', "return int(decision == 'INCOMPLETE')", 'return 0',
+     FOLLOW + 'verifier_command_needs_exactly_one_receipt_and_reports_by_exit_code'),
+]
+for control, path, before, after, target in RECEIPT_CONTROLS:
+    RECEIPT_SOURCES[control] = path
+    MUTATIONS.append((control, before, after, target))
+
+
+# The independent suite removes two distinct checks in each of these cases.
+SECOND_FAULT = {'rc4-review-07': 'rc4-review-06', 'rc4-review-16': 'rc4-review-15'}
+RECEIPT_EDITS = {control: (before, after) for control, _, before, after, _ in RECEIPT_CONTROLS}
+
+
 def probe(test, directory, env, evidence, label):
     path = directory / (label + '.json')
     command = [sys.executable, '-B', '-X', 'utf8', 'negative_probe.py', test, str(path)]
@@ -1415,7 +1516,8 @@ def main():
         for filename in ('CHANGELOG.md', 'DEVELOPMENT_CHECKPOINT.md'):
             shutil.copyfile(ROOT / filename, isolated / filename)
         for name, old, new, test in MUTATIONS:
-            source = isolated / (DOCUMENTS[name] if name in DOCUMENTS
+            source = isolated / (RECEIPT_SOURCES[name] if name in RECEIPT_SOURCES
+                                 else DOCUMENTS[name] if name in DOCUMENTS
                                  else 'src/dune_hooks/proposals.py' if name.startswith('proposal-')
                                  else 'tools/deploy/deployment_inventory.py' if name.startswith('inventory-N')
                                  else 'tools/build_dune_skill.py' if name.startswith('skill-')
@@ -1446,7 +1548,13 @@ def main():
                 print(name + ': NOT_RUN')
                 continue
             try:
-                source.write_bytes(text.replace(old, new).encode('utf-8'))
+                changed = text.replace(old, new)
+                if name in SECOND_FAULT:
+                    extra, replacement = RECEIPT_EDITS[SECOND_FAULT[name]]
+                    if changed.count(extra) != 1 or extra == replacement:
+                        raise ValueError('Second mutation anchor changed: ' + name)
+                    changed = changed.replace(extra, replacement)
+                source.write_bytes(changed.encode('utf-8'))
                 record['mutantSha256'] = hashlib.sha256(source.read_bytes()).hexdigest()
                 result = probe(test, isolated, sandbox, evidence, name)
                 outcome = classify(test, result, baseline=False)
