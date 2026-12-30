@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0-rc.4 (unreleased) - Decision evidence and recovery
+
+- Record private per-invocation decisions and correlate isolated event evidence offline.
+- Promote installations to schema 2, report older registered Cores and surface native review requirements.
+- Guard cached commands against a missing or modified release. Close both hosts before rollback.
+- Cover competing recovery journals, interpreter drift and Git missing-object paths.
+
 ## 0.3.0-rc.3 (unreleased) - Installation integrity and Stop recovery
 
 - Report incomplete previews by scope, blocked recovery, interpreter drift and competing definitions.

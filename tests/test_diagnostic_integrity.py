@@ -139,6 +139,11 @@ class Diagnostics(Dune):
         with patch.object(lifecycle, 'git_batch', return_value=[None]):
             with self.assertRaisesRegex(core.GitObjectUnavailable, 'policy tree'):
                 lifecycle.blobs(clone, [first])
+        # Git 2.43 can abort a whole batch. Also exercise the per-object missing result.
+        tree = lifecycle.git_batch(self.repo, [first + '^{tree}'])
+        with patch.object(lifecycle, 'git_batch', side_effect=[tree, [None]]):
+            with self.assertRaisesRegex(core.GitObjectUnavailable, 'policy blob'):
+                lifecycle.blobs(clone, [first])
 
     def test_unclassified_clone_does_not_hide_a_required_read_failure(self):
         with patch.object(core, 'read_git', side_effect=subprocess.TimeoutExpired(['git'], 5)):

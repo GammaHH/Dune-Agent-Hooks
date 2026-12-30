@@ -22,7 +22,7 @@ MUTATIONS = [
     ('project-approval', "    return isinstance(value, dict) and value.get(approval_key(root, agent)) == proof",
      '    return True  # intentionally disable approval',
      'test_contract.Contract.test_missing_approval_never_executes_checker'),
-    ('full-core-hash', '            if args.core_sha != digest(Path(__file__).read_bytes()):',
+    ('full-core-hash', "            if args.core_sha != audit['coreSha256']:",
      '            if False:  # intentionally disable full hash',
      'test_cli.Cli.test_full_hash_guard_and_both_agents_fresh_processes'),
     ('strict-output', '    response = validate_response(strict_json(result.stdout))',
@@ -1306,6 +1306,41 @@ MUTATIONS += [
      WINDOW + 'test_inventory_rejects_unowned_backup_and_odd_paths'),
     ('rehearsal-historical-git', '    module.subprocess = FixtureProcesses(resolve_git())', '    pass',
      'test_cross_machine_deploy.RehearsalTests.test_historical_import_binds_git_calls_to_the_selected_executable'),
+]
+
+
+RECOVERY = 'test_hardening_v3_followup.RecoveryAndInterpreter.'
+RECEIPTS = 'test_rc4.Receipts.'
+MANIFEST = 'test_rc4.Manifest.'
+MUTATIONS += [
+    ('rc4-wrong-transaction', '        require_recovered(home, directory)', '        pass',
+     RECOVERY + 'test_restore_refuses_while_a_different_transaction_is_pending'),
+    ('cli-rc4-interpreter', " or details.get('interpreter') != sys.executable:", ':',
+     RECOVERY + 'test_another_interpreter_is_an_installation_issue_for_each_scope'),
+    ('rc4-last-write', '\n        if any(snapshot(path) != before for path, before, _ in changes):', '\n        if False:',
+     RECOVERY + 'test_restore_verifies_the_last_write_and_never_reuses_a_restored_backup_over_an_edit'),
+    ('rc4-used-journal', "if journal['phase'] == 'restored':", 'if False:',
+     RECOVERY + 'test_restore_verifies_the_last_write_and_never_reuses_a_restored_backup_over_an_edit'),
+    ('rc4-writer', '    require_recovered(home)\n    changes =', '    changes =',
+     RECOVERY + 'test_every_writer_waits_for_a_pending_transaction'),
+    ('rc4-other-home', "'core.py' in text and '--core-sha' in text", 'False',
+     RECOVERY + 'test_a_managed_hook_of_another_home_is_a_competing_definition'),
+    ('cli-rc4-lock', 'if pending or locked:', 'if pending:',
+     RECOVERY + 'test_lock_module_version_and_unknown_approval_key_are_reported'),
+    ('cli-rc4-version', 'return __version__ == core.VERSION and (', 'return (',
+     RECOVERY + 'test_lock_module_version_and_unknown_approval_key_are_reported'),
+    ('cli-rc4-key', "issues.append('Invalid approval key. Review the database manually.')", 'pass',
+     RECOVERY + 'test_lock_module_version_and_unknown_approval_key_are_reported'),
+    ('rc4-manifest', "state['schemaVersion'] = MANIFEST_SCHEMA", 'pass',
+     MANIFEST + 'test_promote_and_restore_legacy'),
+    ('cli-rc4-downgrade', "if details.get('coreRelation') == 'upgrade':", 'if False:',
+     MANIFEST + 'test_legacy_command_downgrade_warning'),
+    ('rc4-pass', "audit['decision'] = 'PASS'", "audit['decision'] = 'SKIP_NOT_APPLICABLE'",
+     RECEIPTS + 'test_distinguish_pass_and_skip'),
+    ('rc4-stop', "audit['decision'] = 'STOP'", "audit['decision'] = 'INCOMPLETE'",
+     RECEIPTS + 'test_terminal_and_incomplete'),
+    ('rc4-missing-core', "'continue':False", "'continue':True",
+     RECEIPTS + 'test_cached_handler_after_rollback'),
 ]
 
 

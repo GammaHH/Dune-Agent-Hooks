@@ -1,5 +1,13 @@
 # Development checkpoint
 
+## rc.4 candidate
+
+Branch codex/dune-hardening-rc4 starts at 5f8512421c1934809d6f1489a74b94f8f688925e
+after #29. See [rc.4 review and recovery](docs/rc4.md) for scope and residual gates.
+Use the PR head and its CI records for acceptance. Windows and Linux native lifecycle
+evidence, independent acceptance and HH approval remain outstanding. No deployment,
+publish, merge, trust change or project approval is part of this candidate.
+
 ## HARDENING-V3 · pre-release review
 
 Branch codex/dune-hardening-v3 starts at ca7a7fd98faf2a82399ad4c710bf677ebb0ea17d

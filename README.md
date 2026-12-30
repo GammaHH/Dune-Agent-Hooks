@@ -5,7 +5,10 @@ English | [講中文](README.zh-TW.md)
 Dune makes Claude Code and Codex check their own work before they stop. When an agent
 finishes a turn, Dune runs your project's rules; if one fails, the agent gets the
 violations once to fix, and a repeated failure ends the loop with an "incomplete
-acceptance" message instead of looping forever. Nothing runs until **you** approve it.
+acceptance" message instead of looping forever. Project-controlled checks require **your** approval.
+
+[rc.4 review and recovery](docs/rc4.md) covers private decision receipts, legacy
+writer protection and native review. Close both hosts before rollback.
 
 One Dune install serves every project. Rules live in a small `.dune-hook.json` in each
 repository, and the hook runs from an immutable, SHA-256-pinned copy of Dune's core, so a
