@@ -10,7 +10,8 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[2]
 BASE = '1533db21281fa97ee6bdf9cf4f64d515dfad7d55'
 BASE_CORE_SHA256 = 'cd13cf1cf487d5a51e35ec288451e8cc39e1380027d1b5d554c2a55e7eb1bc31'  # Stage 5 Core, the historical baseline
-MODULES = {'__init__', '__main__', 'cli', 'core', 'lifecycle', 'proposals'}
+BASE_MODULES = {'__init__', '__main__', 'cli', 'core', 'lifecycle', 'proposals'}
+CANDIDATE_MODULES = BASE_MODULES | {'updates', 'upgrade'}
 TEMPLATES = ('bin/dune.js', 'bin/dune-npm.js', 'lib/discover.js', 'lib/manifest.js', 'python/dune_entry.py')
 
 
@@ -46,7 +47,7 @@ def check_core(core, rev, base=BASE, base_sha256=BASE_CORE_SHA256, cwd=ROOT):
         require(digest(core) == base_sha256 and core == git('show', base + ':src/dune_hooks/core.py', cwd=cwd), 'Core changed')
 
 
-def audit(tgz, rev, template_rev):
+def audit(tgz, rev, template_rev, modules):
     with tarfile.open(tgz) as archive:
         files = {}
         for member in archive:
@@ -59,8 +60,8 @@ def audit(tgz, rev, template_rev):
     require(report['sha256'] == digest(tgz.read_bytes()) and report['sourceRevision'] == rev, 'report')
     require(bundle['source']['revision'] == manifest['baseline'] == rev, 'revision')
     require(bundle['source']['tree'] == git('rev-parse', rev + '^{tree}').decode().strip(), 'tree')
-    names = {'python/dune_hooks/' + m + '.py' for m in MODULES}
-    require(set(bundle['sourceFiles']) == names, 'six modules')
+    names = {'python/dune_hooks/' + m + '.py' for m in modules}
+    require(set(bundle['sourceFiles']) == names, 'Python module inventory for revision')
     expected = names | set(TEMPLATES) | {'BUNDLE.json'}
     require(set(files) == expected | {'README.md', 'package.json', 'MANIFEST.json'}, 'package contents')
     require(manifest['files'] == {f: digest(files[f]) for f in expected}, 'manifest')
@@ -81,7 +82,7 @@ def main():
     out = Path(sys.argv[1]).resolve()
     out.mkdir(parents=True, exist_ok=False)
     head = git('rev-parse', 'HEAD').decode().strip()
-    rev = BASE if '--accepted' in sys.argv else head
+    rev, modules = (BASE, BASE_MODULES) if '--accepted' in sys.argv else (head, CANDIDATE_MODULES)
     print('checkout', head, 'payload', rev, flush=True)
     require(not git('status', '--porcelain', '--', 'npm', 'src', 'pyproject.toml'), 'uncommitted inputs')
     node = subprocess.check_output(['node', '--version'], text=True).strip()
@@ -96,7 +97,7 @@ def main():
         run('node', 'npm/scripts/bundle.js', '--source', checkout, '--rev', rev, '--out', pkg, cwd=checkout)
         tgz, = pkg.with_name(pkg.name + '-tarball').glob('*.tgz')
         run('node', 'npm/scripts/verify-bundle.js', tgz, '--source', checkout, '--rev', rev, '--template-rev', head, cwd=checkout)
-        result = audit(tgz, rev, head)
+        result = audit(tgz, rev, head, modules)
         result['node'] = node
         result['npm'] = json.loads((tgz.parent / 'bundle-report.json').read_bytes())['npm']
         if first is None:

@@ -73,10 +73,16 @@ function verifyBundle(target, options = {}) {
     for (const f of files) {
       if (!(f in manifest.files) && !unmanifested.has(f)) problems.push('not covered by manifest: ' + f);
       if (FORBIDDEN.test(f)) problems.push('forbidden path shipped: ' + f);
-      if (!templates.includes(f) && !metadata.includes(f) && !/^python\/dune_hooks\/(?:__init__|__main__|cli|core|proposals|lifecycle)\.py$/.test(f)) problems.push('unexpected: ' + f);
+      if (!templates.includes(f) && !metadata.includes(f) && !/^python\/dune_hooks\/(?:__init__|__main__|cli|core|proposals|lifecycle|updates|upgrade)\.py$/.test(f)) problems.push('unexpected: ' + f);
       if (templates.includes(f) && data.get(f).includes(13)) problems.push('CR in launcher file: ' + f);
     }
-    for (const f of [...metadata, ...templates, ...['__init__', '__main__', 'cli', 'core'].map(n => 'python/dune_hooks/' + n + '.py'), ...Object.keys(manifest.files), ...Object.keys(bundle.sourceFiles)]) {
+    // Historical bundles predate both modules. The unified CLI needs the pair.
+    const required = ['__init__', '__main__', 'cli', 'core'];
+    const updateModules = ['updates', 'upgrade'];
+    if (updateModules.some(n => data.has('python/dune_hooks/' + n + '.py'))) {
+      required.push('proposals', 'lifecycle', ...updateModules);
+    }
+    for (const f of [...metadata, ...templates, ...required.map(n => 'python/dune_hooks/' + n + '.py'), ...Object.keys(manifest.files), ...Object.keys(bundle.sourceFiles)]) {
       if (!data.has(f)) problems.push('missing: ' + f);
     }
     for (const f of files.filter(f => !unmanifested.has(f))) {

@@ -18,6 +18,42 @@ const rev = process.env.DUNE_REVISION;
 const sb = h.sandbox('remediation');
 test.after(() => sb.cleanup());
 
+test('candidate update modules are both required and bound to the revision', () => {
+  const dir = path.join(sb.root, 'update-modules');
+  fs.cpSync(h.PKG, dir, {recursive:true});
+  const modules = path.join(dir, 'python', 'dune_hooks');
+  const bundlePath = path.join(dir, 'BUNDLE.json');
+  const manifestPath = path.join(dir, 'MANIFEST.json');
+  const bundleBytes = fs.readFileSync(bundlePath);
+  const manifestBytes = fs.readFileSync(manifestPath);
+  assert.equal(verifyBundle(dir, {source, rev}).status, 'SOURCE_VERIFIED');
+  for (const name of ['updates.py', 'upgrade.py']) {
+    const file = path.join(modules, name);
+    const key = 'python/dune_hooks/' + name;
+    const saved = fs.readFileSync(file);
+    fs.appendFileSync(file, '\n# modified\n');
+    assert.ok(verifyBundle(dir).local.problems.includes('changed: ' + key));
+    fs.unlinkSync(file);
+    // Remove the entry from both indexes too, so the module pair check must catch it.
+    const bundle = JSON.parse(bundleBytes);
+    delete bundle.sourceFiles[key];
+    fs.writeFileSync(bundlePath, JSON.stringify(bundle));
+    const manifest = JSON.parse(manifestBytes);
+    delete manifest.files[key];
+    manifest.files['BUNDLE.json'] = h.sha256(bundlePath);
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    const result = verifyBundle(dir, {source, rev});
+    assert.deepEqual(result.local.problems, ['missing: ' + key]);
+    assert.equal(result.provenance.ok, false);
+    fs.writeFileSync(file, saved);
+    fs.writeFileSync(bundlePath, bundleBytes);
+    fs.writeFileSync(manifestPath, manifestBytes);
+  }
+  assert.equal(verifyBundle(dir, {source, rev}).status, 'SOURCE_VERIFIED');
+  fs.writeFileSync(path.join(modules, 'upgrades.py'), '');
+  assert.ok(verifyBundle(dir).local.problems.includes('unexpected: python/dune_hooks/upgrades.py'));
+});
+
 test('trusted revision required and no local downgrade', () => {
   const cli = path.join(tools, 'verify-bundle.js');
   for (const args of [['--source'], ['--source', source], ['--rev', rev], ['--source', '', '--rev', rev],
