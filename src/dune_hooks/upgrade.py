@@ -1,0 +1,329 @@
+"""Offline, user-initiated CLI upgrades for a dedicated pip virtual environment.
+
+The installed console script remains the bootstrap. It never overwrites packages,
+invokes a project installer or changes a shell's search path.
+"""
+import ast
+import email
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+import time
+import uuid
+import zipfile
+
+from . import core
+
+HEX = re.compile('[0-9a-f]{64}')
+MODULE = re.compile(r'dune_hooks/[a-z_][a-z_0-9]*\.py')
+LIMIT = 16 * 1024 * 1024
+ENTRY = ('import sys; root=sys.argv.pop(1); sys.path.insert(0,root); '
+         'from dune_hooks import cli; sys.exit(cli.main(sys.argv[1:],bootstrap=False))')
+PROBE = ('import sys,json; sys.path.insert(0,sys.argv[1]); from dune_hooks import cli,core,__version__; '
+         'print(json.dumps([__version__,core.VERSION,cli.__file__,core.__file__,sys.executable]))')
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def root():
+    return core.safe_path(Path(sys.prefix) / '.dune-cli')
+
+
+def version(value):
+    key = core.release_key(value)
+    require(key is not None and re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?', value),
+            'Expected MAJOR.MINOR.PATCH or -rc.N')
+    return key
+
+
+def check_launcher():
+    from . import cli
+    owner = cli.distribution()
+    require(sys.prefix != sys.base_prefix and owner['kind'] == 'pip' and cli.aligned_distribution(owner),
+            'Use a dedicated pip virtual environment with an aligned bootstrap')
+    expected = Path(sys.prefix) / ('Scripts/dune.exe' if os.name == 'nt' else 'bin/dune')
+    found = cli.launchers()
+    invoked = Path(sys.argv[0]).absolute()
+    # pip's Windows zip launcher removes .exe from argv[0]. Also require the
+    # original interpreter invocation to name this exact executable.
+    if (os.name == 'nt' and invoked == expected.with_suffix('') and
+            any(Path(a) == expected for a in sys.orig_argv[:3])):
+        invoked = expected
+    require(expected.is_file() and invoked == expected
+            and (not found or found == [expected]), 'Shadowed or ambiguous launcher. Use the dedicated dune by full path')
+    from shutil import which
+    resolved = which('dune')
+    require(not resolved or Path(resolved).absolute() == expected, 'Unexpected PATH resolution')
+    if os.name == 'nt':
+        for directory in os.environ.get('PATH', '').split(os.pathsep):
+            require(not (Path(directory.strip('"')) / 'dune.ps1').is_file(), 'PowerShell launcher conflict')
+    return {'launcher': str(expected), 'launcherSha': core.digest(expected.read_bytes()),
+            'python': str(sys.executable), 'bootstrap': core.VERSION, 'managerSha': core.digest(Path(__file__).read_bytes())}
+
+
+def read_pointer():
+    data = core.snapshot(root() / 'active.json')
+    if data is None:
+        return None
+    record = core.strict_json(data.decode('utf-8'))
+    require(isinstance(record, dict) and core.encode(record) == data, 'Unexpected pointer contents')
+    return record
+
+
+def verify(record):
+    if record is None:
+        return None
+    version(record['version'])
+    require(HEX.fullmatch(record['slot']) and isinstance(record['files'], dict), 'Invalid slot')
+    slot = core.safe_path(root() / 'slots' / record['slot'])
+    require({p.name for p in slot.iterdir()} == {'dune_hooks'}, 'Unexpected slot contents')
+    folder = core.safe_path(slot / 'dune_hooks')
+    actual = {}
+    for file in folder.iterdir():
+        name = 'dune_hooks/' + file.name
+        require(MODULE.fullmatch(name) and file.is_file() and file.stat().st_nlink == 1, 'Unexpected slot entry')
+        actual[name] = core.digest(core.safe_path(file).read_bytes())
+    require(actual == record['files'] and {'dune_hooks/__init__.py', 'dune_hooks/core.py', 'dune_hooks/cli.py'} <= actual.keys(),
+            'Slot integrity failure')
+    return slot
+
+
+def active_slot():
+    if sys.prefix == sys.base_prefix:
+        return None
+    pointer = read_pointer()
+    if pointer is None:
+        return None
+    require(pointer['bootstrap'] == bootstrap_id(), 'CLI bootstrap changed')
+    require(status()['canContinue'], 'Interrupted or concurrent CLI upgrade')
+    return verify(pointer)
+
+
+def bootstrap_id():
+    return core.digest(core.encode([sys.executable, core.VERSION, core.digest(Path(__file__).read_bytes()),
+                                    core.digest(Path(core.__file__).read_bytes())]))
+
+
+def child(code, slot, *argv):
+    return [sys.executable, '-I', '-B', '-S', '-X', 'utf8', '-c', code, str(slot), *argv]
+
+
+def forward(slot, argv):
+    return subprocess.run(child(ENTRY, slot, *argv)).returncode
+
+
+def probe(record):
+    slot = verify(record)
+    if not slot:
+        return core.VERSION
+    proc = subprocess.run(child(PROBE, slot), capture_output=True, timeout=20, check=True)
+    output = json.loads(proc.stdout)
+    require(output == [record['version'], record['version'], str(slot / 'dune_hooks/cli.py'),
+                       str(slot / 'dune_hooks/core.py'), sys.executable], 'Actual CLI identity mismatch')
+    check = subprocess.run(child(ENTRY, slot, '--version'), capture_output=True, timeout=20, check=True)
+    require(check.stdout.decode().strip() == record['version'], 'Effective version mismatch')
+    return record['version']
+
+
+def package(args):
+    require(args.pin and HEX.fullmatch(args.pin) and args.manifest and args.wheel and args.version,
+            'Supply --version, --wheel, --manifest and an independently authenticated --pin')
+    manifest = core.safe_path(args.manifest).read_bytes()
+    require(core.digest(manifest) == args.pin, 'Unapproved manifest')
+    meta = core.strict_json(manifest.decode('utf-8'))
+    version(args.version)
+    require(meta['version'] == args.version and meta['format'] == 1 and meta['platform'] == sys.platform
+            and meta['machine'] == platform.machine() and meta['python'] == list(sys.version_info[:2])
+            and meta['revoked'] is False and type(meta['expires']) is int and meta['expires'] > time.time(),
+            'Wrong release, platform, runtime, revoked or expired manifest')
+    wheel = core.safe_path(args.wheel)
+    require(0 < wheel.stat().st_size == meta['size'] <= LIMIT, 'Unexpected wheel size')
+    raw = wheel.read_bytes()
+    require(core.digest(raw) == meta['sha256'], 'Wheel is not the independently approved artifact')
+    pep = args.version.replace('-rc.', 'rc')
+    prefix = f'dune_agent_hooks-{pep}.dist-info/'
+    files = {}
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            names = archive.namelist()
+            require(len(names) == len(set(names)) and sum(i.file_size for i in archive.infolist()) <= LIMIT,
+                    'Duplicate entries or excessive expansion')
+            metadata = email.message_from_bytes(archive.read(prefix + 'METADATA'))
+            require(metadata['Name'] == 'dune-agent-hooks' and metadata['Version'] == pep
+                    and not metadata.get_all('Requires-Dist') and metadata['Requires-Python'] == '>=3.11',
+                    'Unsupported distribution, Python requirement or dependencies')
+            tags = email.message_from_bytes(archive.read(prefix + 'WHEEL'))
+            require(tags.get_all('Tag') == ['py3-none-any'] and tags['Root-Is-Purelib'] == 'true', 'Unsupported wheel')
+            for name in names:
+                if name in {prefix + n for n in ('METADATA', 'WHEEL', 'RECORD', 'entry_points.txt', 'top_level.txt')}:
+                    continue
+                require(MODULE.fullmatch(name), 'Unexpected executable payload or unsafe path')
+                files[name] = archive.read(name)
+    except zipfile.BadZipFile as error:
+        raise ValueError('Invalid wheel') from error
+    data = files['dune_hooks/core.py']
+    require(core.digest(data) == meta['core'] and core.core_identity(data)['version'] == args.version,
+            'Mismatched bundled Core')
+    require('dune_hooks/cli.py' in files and 'dune_hooks/upgrade.py' in files and
+            any(isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id == '__version__'
+                and isinstance(n.value, ast.Constant) and n.value.value == args.version
+                for n in ast.parse(files['dune_hooks/__init__.py']).body), 'Wrong CLI version or missing bootstrap')
+    record = {'version': args.version, 'slot': meta['sha256'], 'bootstrap': bootstrap_id(),
+              'files': {n: core.digest(data) for n, data in files.items()}, 'pin': args.pin}
+    return record, files
+
+
+def journal(tx):
+    require(HEX.fullmatch(tx), 'Invalid transaction id')
+    directory = core.safe_path(root() / 'transactions' / tx)
+    raw = core.safe_path(directory / 'backup.json').read_bytes()
+    require(core.digest(raw) == tx, 'Corrupt CLI backup')
+    return core.strict_json(raw.decode()), core.safe_path(directory / 'phase.json')
+
+
+def status():
+    pending = []
+    records = []
+    store = core.safe_path(root() / 'transactions')
+    for entry in sorted(store.iterdir() if store.exists() else []):
+        try:
+            backup, file = journal(entry.name)
+            phase = core.read_json(file, 'interrupted')
+            require(phase in ('preparing', 'prepared', 'switched', 'verified', 'restoring', 'restored', 'interrupted'),
+                    'Unknown transaction phase')
+            before, after = backup['before'], backup['after']
+            verify(before)
+            reversible = read_pointer() in (before, after) and phase != 'restored'
+            item = {'id': entry.name, 'phase': phase, 'target': after['version'], 'canRollback': reversible,
+                    'rollback': 'dune upgrade --rollback ' + entry.name}
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            item = {'id': entry.name, 'phase': 'manual', 'canRollback': False, 'error': str(exc)}
+        records.append(item)
+        if item['phase'] not in ('verified', 'restored'):
+            pending.append(item['id'])
+    locked = (root() / 'operation.lock').exists()
+    if locked:
+        for item in records:
+            item['canRollback'] = False
+    return {'transactions': records, 'pending': pending, 'writer': locked,
+            'manualReview': locked or any(not r['canRollback'] and r['id'] in pending for r in records),
+            'canContinue': not pending and not locked, 'hooks': 'separate transaction, inspect dune update --check --all'}
+
+
+def plan(args):
+    launcher = check_launcher()
+    before = read_pointer()
+    verify(before)
+    if before:
+        require(before['bootstrap'] == bootstrap_id(), 'Bootstrap changed')
+    active = before['version'] if before else core.VERSION
+    candidate, files = package(args)
+    key = version(candidate['version'])
+    require(key >= version(active), 'Refusing CLI downgrade')
+    if key == version(active):
+        require(before == candidate, 'Same version with different or unverified bytes')
+    report = {'current': active, 'target': candidate['version'], 'launcher': launcher, 'wheel': candidate['slot'],
+              'bundledCore': candidate['files']['dune_hooks/core.py'], 'deployedCore': 'unchanged',
+              'decision': 'NO_CHANGE' if before == candidate else 'UPDATE',
+              'trust': 'Independent manifest pin required. No native trust or approval changes.'}
+    report['planId'] = core.digest(core.encode([before, candidate, report]))
+    return report, before, candidate, files
+
+
+def change_pointer(old, new):
+    path = root() / 'active.json'
+    require(read_pointer() == old, 'Independent edit to CLI pointer')
+    if old != new:
+        if new is None:
+            path.unlink()
+        else:
+            core.save(path, new)
+    require(read_pointer() == new, 'Pointer verification failed')
+
+
+def restore(tx):
+    backup, phase = journal(tx)
+    before, after = backup['before'], backup['after']
+    require(after['bootstrap'] == bootstrap_id(), 'Original bootstrap unavailable')
+    current = read_pointer()
+    require(current in (before, after), 'Independent edit. Refusing rollback')
+    if core.read_json(phase) == 'restored':
+        require(current == before, 'Already restored. Refusing reuse')
+    else:
+        probe(before)
+        core.save(phase, 'restoring')
+        change_pointer(current, before)
+        probe(read_pointer())
+        core.save(phase, 'restored')
+    return {'phase': 'restored', 'transaction': tx, 'version': probe(before), 'deployedCore': 'unchanged'}
+
+
+def switch(before, after, files):
+    backup = {'nonce': uuid.uuid4().hex, 'before': before, 'after': after}
+    tx = core.digest(core.encode(backup))
+    folder = core.safe_path(root() / 'transactions' / tx)
+    folder.mkdir(parents=True, mode=0o700)
+    core.save(folder / 'backup.json', backup)
+    saved, phase = journal(tx)
+    require(saved == backup, 'CLI backup verification failed')
+    core.save(phase, 'preparing')
+    try:
+        slot = core.safe_path(root() / 'slots' / after['slot'])
+        if not slot.exists():
+            stage = core.safe_path(root() / 'staging' / tx)
+            stage.mkdir(parents=True, mode=0o700)
+            for name, data in files.items():
+                core.atomic_bytes(stage / name, data)
+            slot.parent.mkdir(parents=True, exist_ok=True)
+            stage.rename(slot)
+        probe(after)
+        core.save(phase, 'prepared')
+        change_pointer(before, after)
+        core.save(phase, 'switched')
+        require(probe(read_pointer()) == after['version'], 'Post-switch probe failed')
+        check_launcher()
+        core.save(phase, 'verified')
+    except Exception as exc:
+        try:
+            restore(tx)
+        except Exception as recovery_error:
+            raise ValueError(f'{exc}. Recovery required: dune upgrade --rollback {tx}. {recovery_error}') from exc
+        raise ValueError(f'{exc}. Original version restored. Transaction {tx}') from exc
+    return {'phase': 'verified', 'transaction': tx, 'rollback': 'dune upgrade --rollback ' + tx,
+            'next': 'Preview dune update --check --all separately. Review native trust after Core changes.'}
+
+
+def run(args):
+    if args.status:
+        require(not (args.rollback or args.check or args.version or args.pin or args.manifest or args.wheel or args.plan_id),
+                'Use --status separately')
+        core.emit(status())
+        return 0
+    if args.rollback:
+        require(not (args.check or args.version or args.pin or args.manifest or args.wheel or args.plan_id),
+                'Use --rollback separately')
+        check_launcher()
+        with core.locked(root()):
+            require(not set(status()['pending']) - {args.rollback}, 'Different interrupted transaction')
+            core.emit(restore(args.rollback))
+        return 0
+    require(status()['canContinue'], 'Interrupted upgrade or active writer')
+    report, *_ = plan(args)
+    if not args.check:
+        require(report['planId'] == args.plan_id, 'Review --check and supply its exact --plan-id')
+        with core.locked(root()):
+            require(not status()['pending'], 'Interrupted upgrade')
+            current, before, after, files = plan(args)
+            require(current == report, 'Upgrade plan drift')
+            if before != after:
+                report.update(switch(before, after, files))
+    core.emit(report)
+    return 0

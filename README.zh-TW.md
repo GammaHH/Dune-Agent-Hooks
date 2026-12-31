@@ -194,19 +194,9 @@ install、update、remove 一律需要 `--agent` 加上 `--global` 或 `--projec
 
 ## 更新
 
-需要更新的有兩個不同的東西。
+請先閱讀[隔離版 PowerShell 7 安裝、更新與復原指南](docs/cli-update.md)。在專用虛擬環境內核對獨立取得的清冊摘要後，使用 `dune upgrade` 切換指令版本。已部署的 Core 會保留。正式發行管道尚待決定。
 
-**`dune` 指令本身。** 取得較新的 checkout 後再次執行 `& '.\tools\Install-Dune.ps1'`
-（`pip install --user --upgrade`）。這只會改變你輸入的指令；已部署的 Hook 仍使用
-`~/.dune-hooks/releases/` 底下各自釘選的 Core 副本。
-
-**已部署的 Core。** Hook 要等你更新才會換成新的 Core：
-
-```powershell
-dune update --check --all     # 唯讀：已安裝與可用的 Core、adapter 相容性、
-                              # 哪些專案需要重新核准及原因
-dune update --all             # 單一 transaction；會印出 "rollback" 命令
-```
+先以 `dune inventory` 盤點，再執行 `dune update --check --all`。確認預覽完整且涵蓋預期範圍後，使用 `dune update --all --plan-id ID` 套用同一份計畫。未登錄的舊安裝要另外指定範圍執行 `dune migrate --check`。
 
 之後和首次安裝一樣，在 Agent 內以 `/hooks` 審閱變動的 Hook 定義。若某規則的契約有不相容變更，
 受影響專案會顯示 `reapprovalRequired`，在你再次執行 `dune approve --agent A` 之前，

@@ -36,6 +36,13 @@ class Updates(Dune):
             original = path.read_bytes()
             try:
                 path.write_bytes(data)
+                # The outer byte planner also reports damage. Require the original
+                # diagnostic producer to signal a partial preview on its own.
+                targets = core.registered(self.home, reporting=True)
+                diagnostic = cli.update_check(self.home, *targets, all_scopes=True)
+                self.assertIs(diagnostic.get('previewComplete'), False)
+                self.assertTrue(any(str(broken) in issue for issue in diagnostic['issues']))
+                self.assertEqual({str(p): p.read_bytes() for p in watched}, before)
                 result = self.preview()
                 self.assertIs(result.get('previewComplete'), False)
                 self.assertTrue(any(str(broken) in i for i in result['issues']))

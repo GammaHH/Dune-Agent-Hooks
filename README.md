@@ -225,20 +225,14 @@ Details and limits: [docs/lifecycle.md](docs/lifecycle.md).
 
 ## Updating
 
-There are two separate things to update.
+For the isolated CLI upgrade candidate, follow the [PowerShell walkthrough](docs/cli-update.md).
+Use a dedicated virtual environment. Check the independent release pin before switching slots
+with `dune upgrade`. This leaves all deployed Core versions in place. Production distribution is pending.
+Existing package-manager installations are inventoried separately.
 
-**The `dune` command.** Pull a newer checkout and run `& '.\tools\Install-Dune.ps1'` again
-(`pip install --user --upgrade`). This changes only the command you type. Hooks that are
-already deployed keep running their own pinned Core copy under `~/.dune-hooks/releases/`.
-
-**The deployed Core.** The hooks only move to the new Core when you update them:
-
-```powershell
-dune diagnose --all           # lists every dune on PATH and warns when another one runs first
-dune update --check --all     # read-only: installed vs available Core, adapter compatibility,
-                              # which projects need re-approval and why
-dune update --all             # one transaction; prints a "rollback" command
-```
+`dune inventory` lists the visible installations. Review `dune update --check --all` before refreshing
+registered scopes. Apply the exact `planId` with `dune update --all --plan-id ID`. Do not proceed
+on an incomplete preview. Legacy adoption needs a separate, explicit `dune migrate --check` scope.
 
 Then review the changed hook definition natively (`/hooks`) as with a first install. If
 a rule's contract changed incompatibly, affected projects show `reapprovalRequired` and

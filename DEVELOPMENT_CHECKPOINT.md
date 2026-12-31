@@ -1,5 +1,15 @@
 # Development checkpoint
 
+## DUNE-CLI-UPDATE-01 | offline candidate
+
+Base f4dcd98e9afabd170c576f0338c8160c47825018. See [the update guide](docs/cli-update.md).
+This patch was exercised in a private archive. No published candidate or exact-head CI.
+Recheck the dedicated worktree, ownership, release identity and complete Windows/Linux
+and npm regression before promotion. CLI slots require an independently approved offline
+manifest. Production keys and distribution, broader historical provenance, host execution,
+independent review and deployment remain open. The Core delta has no inherited UAT.
+Keep the original archive, failed controls, new test results and handoff outside Git.
+
 ## rc.4 deployment readiness 02
 
 Base cc0dc65a5f32545a548cd85b51bd9137acb59a00 is the #31 merge. Branch

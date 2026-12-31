@@ -382,10 +382,13 @@ def versions():
 
 
 def cmd_install(args, home, ask, tty):
+    if args.command in ('update', 'migrate'):
+        from . import updates
+        if getattr(args, 'check', False):
+            emit(updates.compute(home, args)[0])
+            return 0
+        return updates.run(args, home)
     codex, claude, claude_projects, codex_projects = targets(args, home, args.command)
-    if getattr(args, 'check', False):
-        emit(update_check(home, codex, claude, claude_projects, codex_projects, all_scopes=args.all))
-        return 0
     if args.command != 'remove' and not aligned_distribution(distribution()):
         raise ValueError('Package, CLI or Core versions differ. Repair the installation before updating.')
     result = core.install(home, args.command, codex, claude, (), (), False, claude_projects, codex_projects,
@@ -577,7 +580,7 @@ def unregistered_issues(agents):
     return issues
 
 
-def update_check(home, codex, claude, claude_projects, codex_projects, *, all_scopes=False):
+def update_check(home, codex, claude, claude_projects, codex_projects, *, all_scopes=False, under_lock=False):
     """Read-only preview: nothing is written, locked or approved."""
     state = core.read_json(home / 'installation.json', {'agents': {}})
     if (not isinstance(state, dict) or not isinstance(state.get('agents'), dict)
@@ -589,7 +592,7 @@ def update_check(home, codex, claude, claude_projects, codex_projects, *, all_sc
 
     issues = unregistered_issues(state['agents']) if all_scopes else []
     pending = core.recovery_state(home)
-    locked = (home / 'operation.lock').exists()
+    locked = not under_lock and (home / 'operation.lock').exists()
     if pending or locked:
         issues.append('Pending recovery or operation lock. Inspect the writer and backups before updating.')
 
@@ -624,6 +627,10 @@ def update_check(home, codex, claude, claude_projects, codex_projects, *, all_sc
             elif relation == 'current' and not info['interpreterMatchesCli']:
                 action = 'Update changes the Python interpreter. Re-review native hooks.'
             if not info['definitionsIntact']:
+                row['repairable'] = (info['bindingValid'] and not info['disableAllHooks']
+                                     and not info['otherDuneDefinition']
+                                     and all(count == 1 for count in info['registrations'].values())
+                                     and (not info['interpreterPresent'] or status == 'missing'))
                 issues.append(scope + ': ' + action)
             return {**row, 'action': action, 'updateAvailable': relation == 'upgrade' and info['definitionsIntact'],
                     'nativeReviewRequired': relation == 'upgrade' or not info['interpreterMatchesCli']}
@@ -652,7 +659,8 @@ def update_check(home, codex, claude, claude_projects, codex_projects, *, all_sc
         if agent not in core.AGENTS or not Path(name).is_absolute():
             issues.append('Invalid approval key. Review the database manually.')
             continue
-        roots.add(Path(name))
+        if all_scopes or not (claude_projects or codex_projects):
+            roots.add(Path(name))
     projects = []
     for root in sorted(roots):
         item = {'root': str(root)}
@@ -1049,14 +1057,32 @@ def parser():
     init.add_argument('--pin', action='append', default=[], help='extra file glob to protect with sha256')
     init.add_argument('--unpin', action='append', default=[], help='file glob to leave out of the sha256 proposal')
     init.add_argument('--comments-exclude', action='append', default=[], help='file glob the comments rule skips')
-    for name in ('install', 'update', 'remove'):
+    for name in ('install', 'update', 'migrate', 'remove'):
         item = sub.add_parser(name, parents=[common, where])
         if name != 'remove':
             item.add_argument('--accept-core', metavar='SHA256', help='let exactly this CLI Core replace an installed Core whose '
                               'order is unknown. Blocks known downgrades. Missing or modified bytes require recovery.')
-        if name == 'update':
+        if name in ('update', 'migrate'):
+            item.add_argument('--plan-id', help='require this exact preview (required to create or migrate)')
+            item.add_argument('--inspect-root', type=Path, action='append', default=[], help='additional project to audit')
             item.add_argument('--all', action='store_true', help='every scope recorded in this Dune home')
             item.add_argument('--check', action='store_true', help='read-only preview of the update')
+    audit = sub.add_parser('inventory', parents=[common], help='inspect registrations, profiles and explicit roots')
+    audit.add_argument('--inspect-root', type=Path, action='append', default=[])
+    audit.add_argument('--codex-home', type=Path)
+    audit.add_argument('--claude-home', type=Path)
+    status = sub.add_parser('recovery', parents=[common], help='inspect recoverability without changing files')
+    status.add_argument('--backup', type=Path, required=True)
+    upgrade = sub.add_parser('upgrade', help='check or switch an independently pinned offline wheel')
+    upgrade.set_defaults(home=None)
+    upgrade.add_argument('--check', action='store_true')
+    upgrade.add_argument('--version')
+    upgrade.add_argument('--manifest', type=Path)
+    upgrade.add_argument('--pin', help='independent SHA-256 of the approved release manifest')
+    upgrade.add_argument('--wheel', type=Path)
+    upgrade.add_argument('--plan-id')
+    upgrade.add_argument('--rollback', metavar='TRANSACTION')
+    upgrade.add_argument('--status', action='store_true')
     restore = sub.add_parser('restore', parents=[common, where], help='roll back one backup after closing all Codex and Claude sessions')
     restore.add_argument('--backup', type=Path, required=True)
     restore.add_argument('--all', action='store_true', help='the scopes recorded in this Dune home (batch update)')
@@ -1171,13 +1197,37 @@ def cmd_policy(args, home, ask, tty):
     return 0
 
 
-COMMANDS = {'policy': cmd_policy, 'init': cmd_init, 'install': cmd_install, 'update': cmd_install, 'remove': cmd_install,
+def cmd_inventory(args, home, ask, tty):
+    from . import updates
+    emit(updates.inventory(home, args))
+    return 0
+
+
+def cmd_recovery(args, home, ask, tty):
+    from . import updates
+    emit(updates.recovery(home, args.backup))
+    return 0
+
+
+COMMANDS = {'migrate': cmd_install, 'inventory': cmd_inventory, 'recovery': cmd_recovery, 'policy': cmd_policy, 'init': cmd_init, 'install': cmd_install, 'update': cmd_install, 'remove': cmd_install,
             'restore': cmd_restore, 'rules': cmd_rules, 'check': cmd_check, 'approve': cmd_approve, 'record': cmd_record, 'release': cmd_release,
             'diagnose': cmd_diagnose}
 
 
-def main(argv=None, ask=input, interactive=None):
+def main(argv=None, ask=input, interactive=None, *, bootstrap=True):
     use_utf8()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if bootstrap:
+        from . import upgrade
+        try:
+            if argv[:1] == ['upgrade']:
+                return upgrade.run(parser().parse_args(argv))
+            active = upgrade.active_slot()
+            if active:
+                return upgrade.forward(active, argv)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+            print('dune: ' + str(error) + '. Inspect dune upgrade --status', file=sys.stderr)
+            return 1
     args = parser().parse_args(argv)
     tty = sys.stdin.isatty() if interactive is None else interactive
     try:

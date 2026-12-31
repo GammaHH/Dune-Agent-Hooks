@@ -1590,6 +1590,25 @@ def classify(test, result, *, baseline):
     return 'ERROR'
 
 
+# Update controls use the same isolated baseline and assertion-only kill classification.
+UPDATE_CONTROLS = [
+    ('all-scope-barrier', 'updates', '    blocked = list(issues)', '    blocked = []',
+     'Plans.test_unregistered_blocks_every_batch_write'),
+    ('create-consent', 'updates', "    if (report['requiresPlanId'] or args.plan_id is not None)",
+     '    if (args.plan_id is not None)', 'Plans.test_empty_explicit_preview_requires_exact_create'),
+    ('locked-drift', 'updates', " or current['planId'] != report['planId']:", ':',
+     'Plans.test_lock_and_under_lock_replanning'),
+    ('independent-pin', 'upgrade', 'core.digest(manifest) == args.pin', 'True',
+     'Slots.test_independent_trust_platform_expiry_and_unordered_package'),
+    ('downgrade-cli', 'upgrade', 'key >= version(active)', 'True', 'Slots.test_precedence_and_downgrade'),
+    ('backup-integrity', 'upgrade', 'core.digest(raw) == tx', 'True',
+     'Slots.test_interruption_drift_backup_and_recovery'),
+]
+for label, module, old, new, case in UPDATE_CONTROLS:
+    RECEIPT_SOURCES[label] = 'src/dune_hooks/' + module + '.py'
+    MUTATIONS.append((label, old, new, 'test_cli_update.' + case))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--evidence', type=Path)

@@ -3,7 +3,7 @@ import argparse
 from collections import Counter, deque
 import ast
 import copy
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from fnmatch import fnmatchcase
@@ -3396,7 +3396,10 @@ def restore(directory, home, codex_home=None, claude_home=None, projects=(), cla
 
 
 def install(home, action, codex_home=None, claude_home=None, projects=(), legacy_hashes=(), native_review_confirmed=False, claude_projects=(), codex_projects=(),
-            accept_core=None):
+            accept_core=None, *, plan_only=False, adoption=None):
+    # The CLI re-runs this same computation under locked(home) and commits only the returned bytes.
+    if adoption is not None and not plan_only:
+        raise ValueError('Adoption requires a separate verified migration plan')
     if action not in ('install', 'update', 'remove'):
         raise ValueError('Invalid installation action')
     home = safe_path(home)
@@ -3404,7 +3407,7 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
     if not homes and not claude_projects and not codex_projects:
         raise ValueError('Supply at least one explicit agent home or Claude/Codex project')
     roots = list(dict.fromkeys(local_root(p, action) for p in claude_projects))
-    with locked(home):
+    with nullcontext() if plan_only else locked(home):
         require_recovered(home)
         state_file = home / 'installation.json'
         expected_bytes = {state_file: snapshot(state_file)}
@@ -3483,6 +3486,19 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
                 if previous is None and any(h == new_handler for e in EVENTS
                                            for g in config.get('hooks', {}).get(e, []) for h in g['hooks']):
                     raise ValueError('Unowned identical Dune definition; restore the manifest or review manually')
+                if adoption is not None and path == adoption[0] and previous is None:
+                    # Only the reviewed singleton group in each event, in its original position.
+                    for event in EVENTS:
+                        groups = config.get('hooks', {}).get(event, [])
+                        matches = [group for group in groups if group == {'hooks': [adoption[1]]}]
+                        if len(matches) != 1:
+                            raise ValueError('Changed or ambiguous legacy definition')
+                        matches[0]['hooks'] = [new_handler]
+                    if other_dune(config, new_handler):
+                        raise ValueError('Competing Dune definition')
+                    store[key] = {'path': str(path), 'handler': new_handler, 'core': str(target_core)}
+                    changes.append((path, encode(config)))
+                    continue
                 if other_dune(config):
                     raise ValueError('Unowned Dune definition. Preserve it and review the existing installation manually.')
                 for event in EVENTS:
@@ -3559,6 +3575,8 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
             state['schemaVersion'] = MANIFEST_SCHEMA
         if state != original:
             changes.append((state_file, encode(state)))
+        if plan_only:
+            return changes, expected_bytes, affected, missing
         result = transaction(home, changes, expected_bytes)
     pending = [{'agent': agent, 'root': str(root), 'approval': status} for agent, root in affected
                for status in [governance(home, root, agent)['approval']] if status != 'current']

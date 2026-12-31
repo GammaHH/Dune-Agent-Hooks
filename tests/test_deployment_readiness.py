@@ -179,6 +179,11 @@ class CoreOrder(Dune):
         state['claudeProjects'] = {str(self.repo): {}}
         CORE.save(manifest, state)
         before = self.deployed()
+        # The planner can independently reject this entry. Check the enumeration
+        # boundary itself so a later guard cannot mask a broken registration gate.
+        with self.assertRaisesRegex(ValueError, 'Invalid installation manifest entry for claude project'):
+            core.registered(self.home)
+        self.assertEqual(before, self.deployed())
         with patch.object(core, 'install', wraps=core.install) as install:
             code, _, err = self.dune('update', '--all')
             self.assertEqual(code, 1)

@@ -1,9 +1,10 @@
 # `dune` command
 
-`dune` is a thin front end over the same pinned Core that `dune-hooks` drives. It has no
-state, approval store or hook logic of its own, so every operation keeps the Core's
-transactions, rollback, explicit approval, bounded continuation and rules. `dune-hooks`
-keeps working unchanged. `dune --version` prints the Core version.
+The [isolated update guide](cli-update.md) covers first installation, independently pinned
+offline CLI slots, inventory, adoption and recovery. The bootstrap owns CLI slot state in
+its virtual environment. Deployed hooks still use the Core's existing installation,
+recovery and approval stores. `dune --version` names the selected package's Core.
+The older `dune-hooks` interface remains separate. Use `dune` for the planned update path.
 
 ## Install (Windows PowerShell 7)
 
@@ -82,7 +83,7 @@ installed Core. Review also accepts proposal schema 2 with `disable`, `restore` 
   `parserPinValid`, `approvalValid` and `runtimeEnforcementReady` under `readiness`. It hashes the parser file and runs
   nothing. `null` means not applicable or not verifiable. `enforceable` is false when a selected analyzer could not start
   here or its pin does not match.
-- Only an `upgrade` is offered by `dune update`; see [versions and Core order](versioning.md).
+- Core replacements use the installed version and contract order; see [versions and Core order](versioning.md).
 - `dune update --check (--all | --agent A --global|--project)` is a read-only preview (no lock, backup or
   write): per scope the installed and available Core, whether native review will be needed, each affected
   project's adapter compatibility (`compatible` / `incompatible: <why>`) and its approval state with
