@@ -1,7 +1,7 @@
 # Dune engineering roadmap
 
-After #31, independently review the [capture and human evidence rules](docs/rc4-evidence.md)
-before the owner decides on [dual-machine Windows UAT](docs/rc4-windows-uat.md).
+After #32, prepare RC4 UAT-00 on LAB-4050. Confirm independent review and owner acceptance of the [capture and human evidence rules](docs/rc4-evidence.md)
+before starting [dual-machine Windows UAT](docs/rc4-windows-uat.md).
 Track 56 Stop and eight SubagentStop cases separately. Keep old
 checker provenance separate from local installation scope. Track file coverage
 metadata, malformed input handling, deep parser diagnostics and generic checker
@@ -21,3 +21,29 @@ from host completion or a receipt match.
 6. [HARDENING-V3](docs/hardening-v3.md) covers scope isolation, version drift, recovery and
    the remaining inventory and historical Git coverage. Require exact candidate evidence for
    both native hosts and the independent decision before promotion. Keep performance work separate.
+
+
+## Current priority — updates through the dune CLI
+
+- RC4 UAT-00 is preparation only. Inventory the CLI on PATH, registered and unregistered
+  hooks, pinned Core versions and rollback dependencies. Record unknown ownership as a
+  blocker for changes. Prepare an isolated Windows Stop plan without changing live settings.
+- Today the CLI is upgraded separately. `dune update --check --all` previews registered
+  scopes and `dune update --all` applies the locally installed Core. Neither is a CLI
+  self-upgrade. Preserve these commands and their existing scope semantics.
+- Plan an explicit, user-invoked `dune` workflow to select and verify an approved release,
+  upgrade the CLI and preview affected hooks before separately confirmed activation.
+  Show current and target versions, scope, trust changes and recovery steps. No background
+  updates, implicit legacy adoption or automatic trust or approval.
+- Before rollout, demonstrate a no-write preview, rejection of unverified artifacts and
+  ownership conflicts, interrupted-update recovery, idempotent retry and verified rollback
+  of CLI and hook state in isolation. Preserve custom rules and report partial failures.
+
+## Later — Marketplace Plugin (P-1)
+
+Explore distribution for Claude Code and Codex after the CLI update path is validated.
+Keep one Core and reuse the CLI for lifecycle management. Evaluate marketplace eligibility
+per host, including manual distribution where bundled hooks are restricted. Prototype
+detection of existing installations and duplicate hooks, native trust review and clean
+uninstall without removing shared resources. Require owner approval before implementation
+or publication. This track does not gate RC4 UAT.
