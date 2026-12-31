@@ -120,8 +120,13 @@ class Batch(unittest.TestCase):
         for key in ('turn_id', 'session_id'):
             self.reject(events=[{k: v for k, v in event.items() if k != key}])
         for key in ('prompt_id', 'agent_id'):
-            e = {**event, key: 'expected', 'hook_event_name': 'SubagentStop'}
-            row = dict(self.row, host={**self.host, key: 'expected', 'hook_event_name': 'SubagentStop'})
+            link = wire(dict(rootSession='s', parentThread='s', childThread='expected', turnId='t',
+                             agentId='expected', validFrom=START, validUntil=END, sourceSha256='a' * 64))
+            (self.base / 'one.lineage').write_bytes(link)
+            e = {**event, key: 'expected', 'hook_event_name': 'SubagentStop',
+                 'agent_id': 'expected', 'lineage': digest(link)}
+            row = dict(self.row, host={**self.host, key: 'expected', 'hook_event_name': 'SubagentStop',
+                                      'agent_id': 'expected'})
             self.assertEqual(self.run_batch([row], [e])['status'], 'LIMITED')
             self.reject([row], [{**e, key: 'different'}])
 

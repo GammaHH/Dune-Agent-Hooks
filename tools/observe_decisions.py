@@ -1,6 +1,7 @@
 """Offline rc.4 observer. Match a complete receipt delta without granting native acceptance."""
 import argparse
 from collections import Counter
+from datetime import timezone
 from hashlib import sha256
 import importlib.util
 import json
@@ -82,8 +83,36 @@ def root(value):
 
 
 def stamp(value):
-    require(type(value) is str and re.search(r'(Z|[+-]\d\d:\d\d)$', value))
-    return strict.timestamp(value)
+    """Offset-aware nanoseconds. Never widen a window or truncate a sub-microsecond tie."""
+    require(type(value) is str)
+    match = re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.(\d{1,9}))?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)', value)
+    require(match, 'INVALID_TIME')
+    utc = strict.timestamp(value).astimezone(timezone.utc)
+    seconds = (utc.toordinal() - 719163) * 86400 + utc.hour * 3600 + utc.minute * 60 + utc.second
+    return (seconds * 10**9
+            + int((match[1] or '').ljust(9, '0')))
+
+
+def reason(value):
+    return type(value) is str and any(c.isprintable() and not c.isspace() for c in value)
+
+
+def lineage(event, folder):
+    """First-generation child only. An independently reviewed sidecar binds a specific child turn."""
+    if event['agent'] != 'codex' or event['hook_event_name'] != 'SubagentStop':
+        require('lineage' not in event)
+        return
+    require(token(event.get('lineage')), 'LINEAGE_REQUIRED')
+    raw = read(folder / (event['eventId'] + '.lineage'))
+    require(sha256(raw).hexdigest() == event['lineage'], 'LINEAGE_HASH')
+    link = decode(raw)
+    require(set(link) == {'rootSession', 'parentThread', 'childThread', 'turnId', 'agentId',
+                          'validFrom', 'validUntil', 'sourceSha256'})
+    require(token(link['sourceSha256']) and link['rootSession'] == link['parentThread'] == event['session_id']
+            and link['childThread'] == link['agentId'] == event['agent_id'] != link['parentThread']
+            and link['turnId'] == event['turn_id']
+            and stamp(link['validFrom']) <= stamp(event['start']) <= stamp(event['end']) <= stamp(link['validUntil']),
+            'LINEAGE_MISMATCH')
 
 
 def identity(row):
@@ -133,10 +162,18 @@ def from_native(event):
         outcome = {'completed': 'completed', 'blocked': 'blocked', 'stopped': 'stopped'}[run['status']]
         fields = dict(session_id=params['threadId'], turn_id=params['turnId'], observation=outcome,
                       hook_event_name={'stop': 'Stop', 'subagentstop': 'SubagentStop'}[str(run['eventName']).lower()])
+        if fields['hook_event_name'] == 'SubagentStop':
+            fields['agent_id'] = fields.pop('session_id')
+        for k in ('startedAt', 'completedAt'):
+            if k in run:
+                require(type(run[k]) is int, 'INVALID_TIME')
+        if 'completedAt' in run and 'startedAt' in run:
+            require(run['startedAt'] <= run['completedAt'], 'INVALID_TIME')
         if 'exitCode' in run:
             fields['exit'] = run['exitCode']
     else:
         require(event['agent'] == 'claude' and source['subtype'] == 'hook_response')
+        require(source.get('outcome', 'success') == 'success', 'OUTCOME_CONFLICT')
         require(stamp(event['start']) <= stamp(source['written_at']) <= stamp(event['end']))
         event['end'] = source['written_at']
         fields = dict(session_id=source['session_id'], hook_event_name=source['hook_event'])
@@ -148,16 +185,17 @@ def from_native(event):
             if name in source:
                 fields[name] = source[name]
     for name, value in fields.items():
-        if name in event:
+        if name in event and not (name == 'exit' and event[name] is None):
             require(type(event[name]) is type(value) and event[name] == value)
         event[name] = value
     return event
 
 
-def observer(event, folder):
+def observer(event, folder, wires=None):
     require(type(event) is dict and 'stdout' not in event)
+    native = event.get('native')
     event = from_native(event)
-    require(REQUIRED <= event.keys() <= REQUIRED | HOST | {'request', 'response', 'stdout'})
+    require(REQUIRED <= event.keys() <= REQUIRED | HOST | {'request', 'response', 'stdout', 'lineage', 'outcome', 'outerCompletion'})
     identity(event)
     require(type(event['eventId']) is str and re.fullmatch('[A-Za-z0-9_-]{1,96}', event['eventId']))
     require(event['agent'] in ('claude', 'codex') and root(event['root']))
@@ -165,14 +203,23 @@ def observer(event, folder):
     require(stamp(event['start']) <= stamp(event['end']))
     require(event['exit'] is None or type(event['exit']) is int and event['exit'] == 0)
     require(event['observation'] in ('completed', 'blocked', 'stopped', 'unknown'))
+    require(event.get('outcome', 'unknown') in ('allow', 'block', 'stop', 'unknown'))
+    outer = event.get('outerCompletion', {})
+    require(type(outer) is dict and outer.keys() <= {'task', 'turn', 'tool', 'process'}
+            and all(v in ('completed', 'unknown') for v in outer.values()))
     event = event.copy()
+    if native is not None and event['agent'] == 'codex':
+        run = native['params']['run']
+        event['_entries'] = run.get('entries', [])
+        require(type(event['_entries']) is list, 'INVALID_ENTRIES')
+        event['_times'] = {k: run[k] for k in ('startedAt', 'completedAt') if k in run}
     for side in ('request', 'response', 'stdout'):
         if side in event:
             if side == 'stdout':
                 wire = event[side]
             else:
                 require(token(event[side]))
-                wire = read(folder / (event['eventId'] + '.' + side))
+                wire = wires[side] if wires is not None else read(folder / (event['eventId'] + '.' + side))
                 require(sha256(wire).hexdigest() == event[side])
             event[side] = wire
             obj = decode(wire)
@@ -188,6 +235,7 @@ def observer(event, folder):
         require('turn_id' in event)
     else:
         require({'response', 'stdout', 'prompt_id', 'agent_id'} & event.keys())
+    lineage(event, folder)
     return event
 
 
@@ -232,12 +280,43 @@ def exclude(event, row):
             return 'MISMATCH_' + k
     if not (stamp(event['start']) <= stamp(row['startedAt']) <= stamp(row['finishedAt']) <= stamp(event['end'])):
         return 'OUTSIDE_WINDOW'
+    for k, field in [('startedAt', 'startedAt'), ('completedAt', 'finishedAt')]:
+        if k in event.get('_times', {}):
+            bound = event['_times'][k]
+            second = stamp(row[field]) // 10**9
+            if (k == 'startedAt' and second < bound) or (k == 'completedAt' and second > bound):
+                return 'OUTSIDE_HOST_SECONDS'
     # Response bytes can distinguish Claude invocations. Do not use decision, proof
     # or the most convenient host status to break ties.
     response = event.get('response', event.get('stdout'))
     if response is not None and sha256(response).hexdigest() != row['responseSha256']:
         return 'RESPONSE_MISMATCH'
     return None
+
+
+def coverage(event, response, result):
+    notices = []
+    if 'systemMessage' in response:
+        notices.append(response['systemMessage'])
+    for entry in event.get('_entries', []):
+        require(type(entry) is dict and text(entry['kind']) and reason(entry['text']), 'INVALID_ENTRIES')
+        if entry['kind'] == 'stop':
+            require(result == 'STOP', 'OUTCOME_CONFLICT')
+        notices.append(entry['text'])
+    limits = set()
+    for message in notices:
+        level = 'LIMITED' if 'Dune did not check comments in ' in message else 'NOTICE'
+        if level == 'LIMITED':
+            hits = re.findall(r'Dune did not check comments in ([1-9][0-9]{0,8}) changed file\(s\): ([^\r\n]+)', message)
+            require(len(hits) == message.count('Dune did not check comments in ')
+                    and all(value.strip() for _, value in hits), 'INVALID_NOTICE')
+            limits.update(hits)
+    require(len(limits) <= 1, 'NOTICE_CONFLICT')
+    if limits:
+        count, paths = limits.pop()
+        return dict(coverage='LIMITED',
+                    uncheckedCount=int(count), uncheckedSampleSha256=sha256(paths.encode('utf8')).hexdigest())
+    return dict(coverage='NOTICE' if notices else 'UNKNOWN')
 
 
 def assess(event, row):
@@ -248,7 +327,9 @@ def assess(event, row):
     verified |= HOST & event.keys()
     if event['exit'] == 0:
         verified.add('exit')
-    notice = 'UNKNOWN'
+    response = {}
+    if 'lineage' in event:
+        verified.add('lineageBinding')
     if 'request' in event:
         request = event['request']
         normalized = request.decode('utf8').replace('\r\n', '\n').replace('\r', '\n').encode()
@@ -264,18 +345,24 @@ def assess(event, row):
         elif result == 'SKIP_NOT_APPLICABLE':
             require(not response)
         elif result == 'REMEDIATE':
-            require(response.get('decision') == 'block' and text(response.get('reason', '').replace('\n', ' '))
+            require(response.get('decision') == 'block' and reason(response.get('reason'))
                     and response.get('continue', True) is True)
         elif result == 'STOP':
-            require(response.get('continue') is False and text(response.get('stopReason', '').replace('\n', ' ')))
-        if 'systemMessage' in response:
-            notice = 'LIMITED' if 'Dune did not check comments in ' in response['systemMessage'] else 'NOTICE'
+            require(response.get('continue') is False and reason(response.get('stopReason')))
         verified.add('response' if 'response' in event else 'stdout')
     # Generic completion has no decision semantics. An explicit terminal or
     # blocking observation must agree with the recorded outcome.
     if event['observation'] in ('stopped', 'blocked'):
         require(result == {'stopped': 'STOP', 'blocked': 'REMEDIATE'}[event['observation']])
         verified.add('hostOutcome')
+    outcome = event.get('outcome', 'unknown')
+    if outcome != 'unknown':
+        require(result in {'allow': ('PASS', 'SKIP_NOT_APPLICABLE'), 'block': ('REMEDIATE',),
+                           'stop': ('STOP',)}[outcome], 'OUTCOME_CONFLICT')
+        verified.add('hostOutcome')
+    warnings = []
+    if event['observation'] == 'completed' and result in ('STOP', 'REMEDIATE') and 'hostOutcome' not in verified:
+        warnings.append('COMPLETION_WITH_BLOCK_REVIEW_REQUIRED')
     if {'exit', 'request', 'response'} <= verified:
         require(strict.correlate(event, [row], event['request'], event['response']) == result)
         confidence = 'STRICT'
@@ -283,11 +370,22 @@ def assess(event, row):
         confidence = 'RESPONSE_MATCHED' if {'response', 'stdout'} & verified else 'IDENTITY_ONLY'
     missing = {'request', 'response', 'exit', 'hostOutcome', 'stop_hook_active', *IDS} - verified
     return dict(correlation=confidence, verified=sorted(verified), unverified=sorted(missing),
-                coverage=notice, nativeAcceptance='UNVERIFIED')
+                warnings=warnings, nativeAcceptance='UNVERIFIED', **coverage(event, response, result))
+
+
+def diagnostic(exc):
+    known = {'INVALID_TIME', 'INVALID_NOTICE', 'NOTICE_CONFLICT', 'INVALID_ENTRIES', 'OUTCOME_CONFLICT',
+             'LINEAGE_REQUIRED', 'LINEAGE_MISMATCH', 'LINEAGE_HASH', 'INVALID_EXIT', 'EXIT_CONFLICT'}
+    return str(exc) if type(exc) is ValueError and str(exc) in known else 'INVALID_EVIDENCE'
 
 
 def correlate(trace, directory):
-    batch = decode(read(trace))
+    return correlate_batch(decode(read(trace)), directory, trace.parent)
+
+
+def correlate_batch(batch, directory, folder, wires=None):
+    if wires is not None:
+        require(len(batch['events']) == 1)
     require(type(batch.get('events')) is list and 0 < len(batch['events']) <= 256)
     result = dict(status='INCOMPLETE', nativeAcceptance='UNVERIFIED', events=[], receipts=[], problems=[])
     problems = result['problems']
@@ -332,7 +430,10 @@ def correlate(trace, directory):
                     nativeAcceptance='UNVERIFIED', candidates=[], excluded={}, coverage='UNKNOWN')
         result['events'].append(info)
         try:
-            event = observer(raw, trace.parent)
+            event = observer(raw, folder, wires)
+            info.update(eventId=event['eventId'], observation=event['observation'],
+                        outerCompletion=event.get('outerCompletion', {}), outcome=event.get('outcome', 'unknown'),
+                        hostSeconds=event.get('_times', {}), exit=event['exit'])
             key = event['eventId'].casefold()
             require(key not in ids)
             ids.add(key)
@@ -344,7 +445,15 @@ def correlate(trace, directory):
                     info['candidates'].append(ref)
             claims.update(info['candidates'])
             checked.append((event, info))
-        except INVALID:
+        except INVALID as exc:
+            info['error'] = diagnostic(exc)
+            if type(raw) is dict:
+                if raw.get('exit') is not None and (type(raw['exit']) is not int or raw['exit'] != 0):
+                    info['error'] = 'INVALID_EXIT'
+                if type(raw.get('native')) is dict and raw['native'].get('exit_code') is not None:
+                    code = raw['native']['exit_code']
+                    if type(code) is not int or code != 0:
+                        info['error'] = 'INVALID_EXIT' if raw.get('exit') is None else 'EXIT_CONFLICT'
             problems.append('INVALID_OR_DUPLICATE_EVENT')
     matched = set()
     for event, info in checked:
@@ -359,7 +468,8 @@ def correlate(trace, directory):
             try:
                 info.update(assess(event, records[key]))
                 matched.add(key)
-            except INVALID:
+            except INVALID as exc:
+                info['error'] = diagnostic(exc)
                 problems.append('INCONSISTENT_EVIDENCE')
     for info in result['receipts']:
         if info['invocation'] in matched and info['status'] == 'UNPAIRED':

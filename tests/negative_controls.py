@@ -1440,6 +1440,104 @@ for control, path, before, after, target in RECEIPT_CONTROLS:
     MUTATIONS.append((control, before, after, target))
 
 
+# PR 31 independent review. Keep its order. DR-05 changed only the two reason anchors (21/22).
+LIMITED = 'test_rc4_limited.Limited.test_'
+LIMITED_CONTROLS = [
+    # core pin not compared
+    ('dr08-01', "'agent', 'root', 'coreSha256', 'hook_event_name'",
+     "'agent', 'root', 'hook_event_name'", LIMITED + 'independent_pins'),
+    # root not compared
+    ('dr08-02', "'agent', 'root', 'coreSha256', 'hook_event_name'",
+     "'agent', 'coreSha256', 'hook_event_name'", LIMITED + 'independent_pins'),
+    # agent not compared
+    ('dr08-03', "'agent', 'root', 'coreSha256', 'hook_event_name'",
+     "'root', 'coreSha256', 'hook_event_name'", LIMITED + 'independent_pins'),
+    # event name not compared
+    ('dr08-04', "'coreSha256', 'hook_event_name', *IDS",
+     "'coreSha256', *IDS", LIMITED + 'independent_pins'),
+    # ids not compared
+    ('dr08-05', "'hook_event_name', *IDS, 'stop_hook_active'):\n        if k in event and",
+     "'hook_event_name', 'stop_hook_active'):\n        if k in event and", LIMITED + 'independent_pins'),
+    # window start ignored
+    ('dr08-06', "(stamp(event['start']) <= stamp(row['startedAt']) <=",
+     "(stamp(row['startedAt']) <=", LIMITED + 'independent_pins'),
+    # window end ignored
+    ('dr08-07', "<= stamp(row['finishedAt']) <= stamp(event['end']))",
+     "<= stamp(row['finishedAt']))", LIMITED + 'independent_pins'),
+    # response hash ignored
+    ('dr08-08', "if response is not None and sha256",
+     "if False and sha256", LIMITED + 'shapes'),
+    # receipt claimed twice allowed
+    ('dr08-09', "elif len(options) != 1 or claims[options[0]] != 1:",
+     "elif len(options) != 1:", LIMITED + 'delta_invariants'),
+    # duplicate event id allowed
+    ('dr08-10', "require(key not in ids)",
+     "pass", LIMITED + 'delta_invariants'),
+    # unpaired receipt silent
+    ('dr08-11', "problems.append('UNPAIRED_RECEIPT')",
+     "pass", LIMITED + 'delta_invariants'),
+    # unmatched event silent
+    ('dr08-12', "problems.append('UNMATCHED_EVENT')",
+     "pass", LIMITED + 'delta_invariants'),
+    # missing delta file silent
+    ('dr08-13', "problems.append('INCOMPLETE_DELTA')",
+     "pass", LIMITED + 'delta_invariants'),
+    # changed snapshot allowed
+    ('dr08-14', "require(before.items() <= after.items(), 'changed snapshot')",
+     "pass", LIMITED + 'delta_invariants'),
+    # receipt in before allowed
+    ('dr08-15', " or key in batch.get('before', {})",
+     "", LIMITED + 'delta_invariants'),
+    # delta hash ignored
+    ('dr08-16', "elif expected.get(key) != sha256(row_bytes).hexdigest():",
+     "elif key not in expected:", LIMITED + 'delta_invariants'),
+    # INCOMPLETE receipt accepted
+    ('dr08-17', " and result != 'INCOMPLETE')\n    verified",
+     ")\n    verified", LIMITED + 'independent_pins'),
+    # blocked/stopped not checked
+    ('dr08-18', "require(result == {'stopped': 'STOP', 'blocked': 'REMEDIATE'}[event['observation']])",
+     "pass", LIMITED + 'completion_and_conflict'),
+    # PASS allows any answer
+    ('dr08-19', "require(response.keys() <= {'continue', 'systemMessage', 'suppressOutput'}\n                    and response.get('continue', True) is True)",
+     "pass", LIMITED + 'shapes'),
+    # SKIP allows any answer
+    ('dr08-20', "require(not response)",
+     "pass", LIMITED + 'shapes'),
+    # REMEDIATE shape unchecked
+    ('dr08-21', "require(response.get('decision') == 'block' and reason(response.get('reason'))\n                    and response.get('continue', True) is True)",
+     "pass", LIMITED + 'shapes'),
+    # STOP shape unchecked
+    ('dr08-22', "require(response.get('continue') is False and reason(response.get('stopReason')))",
+     "pass", LIMITED + 'shapes'),
+    # host failed exit accepted
+    ('dr08-23', "type(event['exit']) is int and event['exit'] == 0)",
+     "type(event['exit']) is int)", LIMITED + 'independent_pins'),
+    # codex failed treated completed
+    ('dr08-24', "'stopped': 'stopped'}[run['status']]",
+     "'stopped': 'stopped'}.get(run['status'], 'completed')", LIMITED + 'independent_pins'),
+    # native conflicts ignored
+    ('dr08-25', "require(type(event[name]) is type(value) and event[name] == value)",
+     "pass", LIMITED + 'independent_pins'),
+    # REMEDIATE/STOP active unchecked
+    ('dr08-26', "require(host.get('stop_hook_active', False) == (result == 'STOP'))",
+     "pass", LIMITED + 'shapes'),
+    # proof not required for governed
+    ('dr08-27', "require('proofSha256' in row and (row['checkerExecuted'] or row['rules']))",
+     "pass", LIMITED + 'independent_pins'),
+    # exit code 0 for LIMITED
+    ('dr08-28', "'LIMITED': 2}",
+     "'LIMITED': 0}", LIMITED + 'delta_invariants'),
+    # hardlink accepted
+    ('dr08-29', " and info.st_nlink == 1",
+     "", OBS + 'test_unsafe_paths'),
+    # Claude without distinguishing evidence accepted
+    ('dr08-30', "require({'response', 'stdout', 'prompt_id', 'agent_id'} & event.keys())",
+     "pass", LIMITED + 'independent_pins'),
+]
+for control, before, after, target in LIMITED_CONTROLS:
+    RECEIPT_SOURCES[control] = 'tools/observe_decisions.py'
+    MUTATIONS.append((control, before, after, target))
+
 # The independent suite removes two distinct checks in each of these cases.
 SECOND_FAULT = {'rc4-review-07': 'rc4-review-06', 'rc4-review-16': 'rc4-review-15'}
 RECEIPT_EDITS = {control: (before, after) for control, _, before, after, _ in RECEIPT_CONTROLS}
