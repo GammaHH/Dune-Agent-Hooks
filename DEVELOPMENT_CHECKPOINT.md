@@ -11,6 +11,13 @@ checks ran locally. The private evidence matrix retains the initial disabled-hoo
 survivor and the independent unregistered-scope control. Original review, logs,
 machine configuration and user approvals stay outside the repository.
 
+Cross-review of 999d96a requested changes. Reproduced concurrent reader
+exclusion, damaged phase handling and consent for pre-existing matching
+guidance. Added shared inspection, terminal receipts, registration checks,
+the observed command fixture and write-step fault coverage. The 17 new
+permanent mutation controls passed with 12 clean local baselines. Preserve the
+original 616 separately. Review and acceptance of the revised candidate remain open.
+
 Before acceptance require exact-head Windows/Linux CI, packaging, private replay,
 Claude review and independent dot/Duet disposition. No merge or deployment.
 N11 release version remains a release gate. Track N12 launcher inventory/status,

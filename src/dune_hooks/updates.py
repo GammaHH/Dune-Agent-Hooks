@@ -8,6 +8,7 @@ import sys
 
 from . import cli, core
 
+WINDOWS = os.name == 'nt'
 KNOWN_LEGACY = '48a205af7737bd5aa7dc3f2e36a385e2d91c6f1a5c3daf83c0e662402ded9edd'
 HISTORICAL = '9780a0a4633f9672d6cbd89d351aece2d6b1e4bf044f62ff60ce0dd9a35fe565'
 # Independently inventoried checker source digests. Do not normalize or infer a
@@ -89,7 +90,7 @@ def legacy_source(path, agent, config):
     handler = {'type': 'command', 'timeout': 60, 'command': shlex.join(
         [sys.executable, '-I', str(source), 'run', '--agent', 'codex', '--core-sha', pin])}
     python = Path(getattr(sys, '_base_executable', None) or sys.executable)
-    windows = predecessor(source, pin, python) if os.name == 'nt' and python.is_file() else None
+    windows = predecessor(source, pin, python) if WINDOWS and python.is_file() else None
     if windows and {'hooks': [windows]} in config.get('hooks', {}).get('Stop', []):
         handler = windows
     for event in core.EVENTS:
@@ -366,7 +367,7 @@ def compute(home, args, under_lock=False):
                 if name.startswith(('claude project ', 'codex guidance ')):
                     document = root / core.DOCUMENTS[name.split()[0]]
                     if (str(document) not in state.get('guidance', {}) and
-                            (name.startswith('codex ') or str(document) in changed)):
+                            (name.startswith('codex ') or ('claude', root) in affected)):
                         row['decision'] = 'CREATE'
                         create = True
                     elif str(document) in changed and row['decision'] == 'NO_CHANGE':

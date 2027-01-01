@@ -243,6 +243,43 @@ class Plans(Dune):
             self.assertTrue(doc.read_bytes().startswith(before or b''))
             self.assertFalse(self.preview(*flags)['requiresPlanId'])
 
+    def test_matching_unregistered_document(self):
+        flags = ['--agent', 'claude', '--project', self.repo]
+        self.ok('install', *flags)
+        core.save(self.repo / '.dune-hook.json', {'schemaVersion': 1, 'rules': {
+            'sha256': {'README.md': core.digest((self.repo / 'README.md').read_bytes())}}})
+        doc = self.repo / 'CLAUDE.md'
+        doc.write_bytes((core.guidance_block(self.repo) + '\n').encode())
+        before = doc.read_bytes()
+        plan = self.preview('--all')
+        self.assertTrue(plan['requiresPlanId'])
+        self.assertIn('CREATE', plan['summary'])
+        self.rejected('update', '--all')
+        self.ok('update', '--all', '--plan-id', plan['planId'])
+        self.assertEqual(before, doc.read_bytes())
+        self.assertIn(str(doc), core.read_json(self.state)['guidance'])
+
+    def test_legacy_system_python(self):
+        python = self.directory / 'Python312/python.exe'
+        core.atomic_bytes(python, b'never executed')
+        self.codex = self.directory / 'profile'
+        self.settings = self.codex / 'hooks.json'
+        source = self.codex / 'dune/core.py'
+        core.atomic_bytes(source, b'# isolated Dune legacy dispatcher v1\n')
+        handler = {'type': 'command', 'timeout': 60,
+                   'command': f'{python} -X utf8 {source} run --core-sha {updates.KNOWN_LEGACY}'}
+        self.scope[-1] = self.codex
+        with patch.object(sys, '_base_executable', str(python)), patch.object(updates, 'WINDOWS', True, create=True):
+            for extra in ({'args': []}, {'commandWindows': 'other'}, {}):
+                core.save(self.settings, {'hooks': {e: [{'hooks': [{**handler, **extra}]}] for e in core.EVENTS}})
+                plan = self.preview(*self.scope, action='migrate')
+                self.assertEqual(plan['planComplete'], not extra, plan['blockers'])
+            before = self.settings.read_bytes()
+            self.assertEqual(plan['scopes'][0]['interpreterBefore'], str(python))
+            result = json.loads(self.ok('migrate', *self.scope, '--plan-id', plan['planId']))
+            self.ok('restore', *self.scope, '--backup', result['backup'])
+            self.assertEqual(self.settings.read_bytes(), before)
+
     def test_new_claude_document(self):
         flags = ['--agent', 'claude', '--project', self.repo]
         self.ok('install', *flags)
@@ -703,6 +740,118 @@ class Slots(Dune):
                 self.assertTrue(upgrade.status()['canContinue'])
                 self.assertIsNone(upgrade.read_pointer())
         self.assertEqual(self.apply()['phase'], 'verified')
+
+
+    def test_all_write_errors(self):
+        # Run the same fault injector as the real executable. Keep probes local
+        # here to exercise every file/phase without spawning a VM per probe.
+        import cli_fault
+        from contextlib import ExitStack
+        saved = self.directory / 'before'
+        root = upgrade.root()
+        trace = self.directory / 'fault-trace'
+        operations = [(core, 'atomic_bytes')] + [(os, name) for name in
+                                                ('mkdir', 'rename', 'replace', 'unlink', 'fsync')]
+
+        def checked(record):
+            upgrade.verify(record)
+            return record['version'] if record else core.VERSION
+
+        def exercise(action, versions):
+            if saved.exists():
+                shutil.rmtree(saved)
+            if root.exists():
+                shutil.copytree(root, saved)
+            for mode in ('28', '13', '16', 'int'):
+                for n in range(1, 150):
+                    if root.exists():
+                        shutil.rmtree(root)
+                    if saved.exists():
+                        shutil.copytree(saved, root)
+                    trace.write_bytes(b'')
+                    try:
+                        with ExitStack() as stack:
+                            for obj, key in operations:
+                                stack.enter_context(patch.object(obj, key, getattr(obj, key)))
+                            stack.enter_context(patch.dict(os.environ, DUNE_TEST_STEP=str(n),
+                                                          DUNE_TEST_TRACE=str(trace), DUNE_TEST_FAULT=mode))
+                            cli_fault.arm()
+                            value = action()
+                    except (ValueError, OSError, KeyboardInterrupt) as exc:
+                        if mode == 'int':
+                            self.assertIsInstance(exc, KeyboardInterrupt)
+                        else:
+                            self.assertIn('injected', str(exc))
+                    else:
+                        steps = trace.read_text(encoding='utf8').splitlines()
+                        if len(steps) >= n:
+                            # pathlib accepts a failed mkdir(exist_ok=True) for an existing directory.
+                            self.assertEqual(steps[n-1], 'mkdir')
+                            self.assertEqual(checked(upgrade.read_pointer()), value.get('version', self.args.version))
+                            continue
+                        self.assertEqual(n - 1, len(steps))
+                        self.assertGreater(n, 6)
+                        break
+                    self.assertIn(checked(upgrade.read_pointer()), versions)
+                    status = upgrade.status()
+                    self.assertFalse(status['writer'])
+                    self.assertFalse(status['manualReview'])
+                    for tx in status['pending']:
+                        upgrade.restore(tx)
+                    self.assertIn(checked(upgrade.read_pointer()), versions)
+                    self.assertTrue(upgrade.status()['canContinue'])
+                else:
+                    self.fail('unbounded write sequence')
+            return value
+
+        with patch.object(upgrade, 'probe', checked):
+            exercise(self.apply, (core.VERSION, self.args.version))
+            self.args = bundle(self.directory, '0.5.0')
+            self.args.plan_id = upgrade.plan(self.args)[0]['planId']
+            self.args.check = False
+            versions = ('0.4.0-rc.1', '0.5.0')
+            switched = exercise(self.apply, versions)
+            exercise(lambda: upgrade.restore(switched['transaction']), versions)
+
+    def test_readers_and_writer(self):
+        self.apply()
+        with upgrade.writer_lock(inspect=True):
+            self.assertFalse(upgrade.status()['writer'])
+        with upgrade.writer_lock():
+            self.assertTrue(upgrade.status()['writer'])
+
+    def test_closed_history_phase(self):
+        first = self.apply()['transaction']
+        self.args = bundle(self.directory, '0.5.0')
+        self.args.plan_id = upgrade.plan(self.args)[0]['planId']
+        self.args.check = False
+        second = self.apply()['transaction']
+        old = upgrade.root() / 'transactions' / first
+        (old / 'phase.json').unlink()
+        self.assertTrue(upgrade.status()['canContinue'])
+        self.assertEqual(upgrade.probe(upgrade.read_pointer()), '0.5.0')
+        (old / 'phase.json').write_bytes(b'invalid')
+        self.assertTrue(upgrade.status()['canContinue'])
+        upgrade.restore(second)
+        (upgrade.root() / 'transactions' / second / 'phase.json').unlink()
+        self.assertTrue(upgrade.status()['canContinue'])
+        with self.assertRaisesRegex(ValueError, 'phase'):
+            upgrade.restore(second)
+
+    def test_effective_probe(self):
+        self.apply()
+        record = upgrade.read_pointer()
+        real = subprocess.run
+
+        def wrong_version(cmd, **kwargs):
+            if cmd[-1] == '--version':
+                return SimpleNamespace(stdout=b'0.0.1\n')
+            return real(cmd, **kwargs)
+
+        with patch.object(upgrade.subprocess, 'run', wrong_version):
+            with self.assertRaisesRegex(ValueError, 'Effective version mismatch'):
+                upgrade.probe(record)
+
 
 class Installed(Dune):
     def install_entry(self):

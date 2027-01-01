@@ -203,10 +203,19 @@ def writer_lock(inspect=False):
         try:
             if os.name == 'nt':
                 import msvcrt
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                if inspect:
+                    # LockFileEx without LOCKFILE_EXCLUSIVE_LOCK allows other readers.
+                    import ctypes
+                    handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+                    overlapped = (ctypes.c_void_p * 5)()
+                    if not ctypes.windll.kernel32.LockFileEx(handle, 1, 0, 1, 0, ctypes.byref(overlapped)):
+                        raise ctypes.WinError()
+                else:
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                mode = fcntl.LOCK_SH if inspect else fcntl.LOCK_EX
+                fcntl.flock(stream, mode | fcntl.LOCK_NB)
         except OSError as exc:
             raise BlockingIOError('CLI writer busy or lock unavailable') from exc
         require(not (root() / 'operation.lock').exists(), 'Legacy writer lock requires manual review')
@@ -225,6 +234,32 @@ def busy():
         return True
 
 
+TERMINAL = ('verified', 'restored')
+PHASES = ('preparing', 'prepared', 'switched', 'restoring', *TERMINAL)
+
+
+def finish(phase, state):
+    # A second record distinguishes closed history from an unknown interruption.
+    # A readable nonterminal phase always takes precedence over this receipt.
+    core.save(phase.with_name('closed.json'), [phase.parent.name, state])
+    core.save(phase, state)
+
+
+def historical(entry):
+    try:
+        receipt = core.read_json(core.safe_path(entry / 'closed.json'))
+        if receipt in ([entry.name, end] for end in TERMINAL):
+            return receipt[1]
+        # Older journals have no receipt. Only a validated unrelated backup
+        # establishes that this transaction cannot own the current pointer.
+        backup, _ = journal(entry.name)
+        if read_pointer() not in (backup['before'], backup['after']):
+            return 'superseded'
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return 'manual'
+
+
 def status():
     pending = []
     records = []
@@ -232,9 +267,9 @@ def status():
     for entry in sorted(store.iterdir() if store.exists() else []):
         phase = 'manual'
         try:
-            phase = core.read_json(core.safe_path(entry / 'phase.json'), 'interrupted')
+            phase = core.read_json(core.safe_path(entry / 'phase.json'))
             backup, file = journal(entry.name)
-            require(phase in ('preparing', 'prepared', 'switched', 'verified', 'restoring', 'restored', 'interrupted'),
+            require(phase in PHASES,
                     'Unknown transaction phase')
             before, after = backup['before'], backup['after']
             verify(before)
@@ -242,9 +277,11 @@ def status():
             item = {'id': entry.name, 'phase': phase, 'target': after['version'], 'canRollback': reversible,
                     'rollback': 'dune upgrade --rollback ' + entry.name}
         except (OSError, ValueError, TypeError, KeyError) as exc:
-            item = {'id': entry.name, 'phase': phase if phase in ('verified', 'restored') else 'manual', 'canRollback': False, 'error': str(exc)}
+            if phase not in PHASES:
+                phase = historical(entry)
+            item = {'id': entry.name, 'phase': phase, 'canRollback': False, 'error': str(exc)}
         records.append(item)
-        if item['phase'] not in ('verified', 'restored'):
+        if item['phase'] not in (*TERMINAL, 'superseded'):
             pending.append(item['id'])
     locked = busy()
     if locked:
@@ -292,17 +329,20 @@ def restore(tx):
     require(after['bootstrap'] == bootstrap_id(), 'Original bootstrap unavailable')
     current = read_pointer()
     require(current in (before, after), 'Independent edit. Refusing rollback')
-    if core.read_json(phase) == 'restored':
+    state = core.read_json(phase)
+    require(state in PHASES, 'Missing or corrupt transaction phase')
+    if state == 'restored':
         require(current == before, 'Already restored. Refusing reuse')
     else:
         try:
             probe(before)
         except (OSError, ValueError) as exc:
             raise ValueError(f'Rollback target unavailable: {exc}') from exc
+        core.safe_path(phase.with_name('closed.json')).unlink(missing_ok=True)
         core.save(phase, 'restoring')
         change_pointer(current, before)
         probe(read_pointer())
-        core.save(phase, 'restored')
+        finish(phase, 'restored')
     return {'phase': 'restored', 'transaction': tx, 'version': probe(before), 'deployedCore': 'unchanged'}
 
 
@@ -334,7 +374,7 @@ def switch(before, after, files):
         core.save(phase, 'switched')
         require(probe(read_pointer()) == after['version'], 'Post-switch probe failed')
         check_launcher()
-        core.save(phase, 'verified')
+        finish(phase, 'verified')
     except Exception as exc:
         try:
             restore(tx)
