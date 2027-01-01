@@ -4,6 +4,7 @@ The installed console script remains the bootstrap. It never overwrites packages
 invokes a project installer or changes a shell's search path.
 """
 import ast
+from contextlib import contextmanager
 import email
 import io
 import json
@@ -57,14 +58,15 @@ def check_launcher():
     if (os.name == 'nt' and invoked == expected.with_suffix('') and
             any(Path(a) == expected for a in sys.orig_argv[:3])):
         invoked = expected
-    require(expected.is_file() and invoked == expected
-            and (not found or found == [expected]), 'Shadowed or ambiguous launcher. Use the dedicated dune by full path')
+    require(expected.is_file() and invoked == expected, 'Shadowed launcher. Use the dedicated dune by full path')
     from shutil import which
     resolved = which('dune')
-    require(not resolved or Path(resolved).absolute() == expected, 'Unexpected PATH resolution')
+    conflict = (found and found != [expected]) or (resolved and Path(resolved).absolute() != expected)
     if os.name == 'nt':
-        for directory in os.environ.get('PATH', '').split(os.pathsep):
-            require(not (Path(directory.strip('"')) / 'dune.ps1').is_file(), 'PowerShell launcher conflict')
+        conflict = conflict or any((Path(d.strip('"')) / 'dune.ps1').is_file()
+                                   for d in os.environ.get('PATH', '').split(os.pathsep))
+    if conflict:
+        print('Warning: Shadowed PATH. Using only ' + str(expected), file=sys.stderr)
     return {'launcher': str(expected), 'launcherSha': core.digest(expected.read_bytes()),
             'python': str(sys.executable), 'bootstrap': core.VERSION, 'managerSha': core.digest(Path(__file__).read_bytes())}
 
@@ -96,14 +98,15 @@ def verify(record):
     return slot
 
 
-def active_slot():
+def active_slot(recovery=False):
     if sys.prefix == sys.base_prefix:
         return None
     pointer = read_pointer()
     if pointer is None:
         return None
     require(pointer['bootstrap'] == bootstrap_id(), 'CLI bootstrap changed')
-    require(status()['canContinue'], 'Interrupted or concurrent CLI upgrade')
+    if not recovery:
+        require(status()['canContinue'], 'Interrupted or concurrent CLI upgrade')
     return verify(pointer)
 
 
@@ -189,14 +192,48 @@ def journal(tx):
     return core.strict_json(raw.decode()), core.safe_path(directory / 'phase.json')
 
 
+@contextmanager
+def writer_lock(inspect=False):
+    """A stable inode, never unlinked. The kernel drops ownership on process death."""
+    path = core.safe_path(root() / 'writer.guard')
+    if not inspect:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with path.open('rb' if inspect else 'a+b') as stream:
+        stream.seek(0)
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise BlockingIOError('CLI writer busy or lock unavailable') from exc
+        require(not (root() / 'operation.lock').exists(), 'Legacy writer lock requires manual review')
+        yield
+
+
+def busy():
+    if (root() / 'operation.lock').exists():
+        return True
+    try:
+        with writer_lock(inspect=True):
+            return False
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+
+
 def status():
     pending = []
     records = []
     store = core.safe_path(root() / 'transactions')
     for entry in sorted(store.iterdir() if store.exists() else []):
+        phase = 'manual'
         try:
+            phase = core.read_json(core.safe_path(entry / 'phase.json'), 'interrupted')
             backup, file = journal(entry.name)
-            phase = core.read_json(file, 'interrupted')
             require(phase in ('preparing', 'prepared', 'switched', 'verified', 'restoring', 'restored', 'interrupted'),
                     'Unknown transaction phase')
             before, after = backup['before'], backup['after']
@@ -205,11 +242,11 @@ def status():
             item = {'id': entry.name, 'phase': phase, 'target': after['version'], 'canRollback': reversible,
                     'rollback': 'dune upgrade --rollback ' + entry.name}
         except (OSError, ValueError, TypeError, KeyError) as exc:
-            item = {'id': entry.name, 'phase': 'manual', 'canRollback': False, 'error': str(exc)}
+            item = {'id': entry.name, 'phase': phase if phase in ('verified', 'restored') else 'manual', 'canRollback': False, 'error': str(exc)}
         records.append(item)
         if item['phase'] not in ('verified', 'restored'):
             pending.append(item['id'])
-    locked = (root() / 'operation.lock').exists()
+    locked = busy()
     if locked:
         for item in records:
             item['canRollback'] = False
@@ -258,7 +295,10 @@ def restore(tx):
     if core.read_json(phase) == 'restored':
         require(current == before, 'Already restored. Refusing reuse')
     else:
-        probe(before)
+        try:
+            probe(before)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f'Rollback target unavailable: {exc}') from exc
         core.save(phase, 'restoring')
         change_pointer(current, before)
         probe(read_pointer())
@@ -270,11 +310,15 @@ def switch(before, after, files):
     backup = {'nonce': uuid.uuid4().hex, 'before': before, 'after': after}
     tx = core.digest(core.encode(backup))
     folder = core.safe_path(root() / 'transactions' / tx)
-    folder.mkdir(parents=True, mode=0o700)
-    core.save(folder / 'backup.json', backup)
+    # Publish only a complete, recoverable journal. Interrupted staging is inert.
+    draft = core.safe_path(root() / 'drafts' / tx)
+    draft.mkdir(parents=True, mode=0o700)
+    core.save(draft / 'backup.json', backup)
+    core.save(draft / 'phase.json', 'preparing')
+    folder.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    draft.rename(folder)
     saved, phase = journal(tx)
     require(saved == backup, 'CLI backup verification failed')
-    core.save(phase, 'preparing')
     try:
         slot = core.safe_path(root() / 'slots' / after['slot'])
         if not slot.exists():
@@ -311,7 +355,7 @@ def run(args):
         require(not (args.check or args.version or args.pin or args.manifest or args.wheel or args.plan_id),
                 'Use --rollback separately')
         check_launcher()
-        with core.locked(root()):
+        with writer_lock():
             require(not set(status()['pending']) - {args.rollback}, 'Different interrupted transaction')
             core.emit(restore(args.rollback))
         return 0
@@ -319,7 +363,7 @@ def run(args):
     report, *_ = plan(args)
     if not args.check:
         require(report['planId'] == args.plan_id, 'Review --check and supply its exact --plan-id')
-        with core.locked(root()):
+        with writer_lock():
             require(not status()['pending'], 'Interrupted upgrade')
             current, before, after, files = plan(args)
             require(current == report, 'Upgrade plan drift')

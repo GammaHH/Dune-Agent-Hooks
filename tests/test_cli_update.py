@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
+import subprocess
 import shlex
 import sys
 import time
@@ -220,6 +222,166 @@ class Plans(Dune):
         self.assertFalse(marker.exists())
         self.assertFalse(self.preview(*self.scope, *roots, action='migrate')['planComplete'])
 
+    def test_new_guidance_consent(self):
+        self.ok('install', *self.scope)
+        for existing in (False, True):
+            root = self.make_repo(self.directory / str(existing))
+            core.save(root / '.dune-hook.json', {'schemaVersion': 1, 'rules': {
+                'sha256': {'README.md': core.digest((root / 'README.md').read_bytes())}}})
+            doc = root / 'AGENTS.md'
+            if existing:
+                doc.write_bytes(b'# mine\n')
+            flags = ['--agent', 'codex', '--project', root]
+            p = self.preview(*flags)
+            self.assertEqual(p['scopes'][0]['decision'], 'CREATE')
+            self.assertTrue(p['requiresPlanId'])
+            before = core.snapshot(doc)
+            self.rejected('update', *flags)
+            self.rejected('update', *flags, '--plan-id', 'bad')
+            self.assertEqual(core.snapshot(doc), before)
+            self.ok('update', *flags, '--plan-id', p['planId'])
+            self.assertTrue(doc.read_bytes().startswith(before or b''))
+            self.assertFalse(self.preview(*flags)['requiresPlanId'])
+
+    def test_new_claude_document(self):
+        flags = ['--agent', 'claude', '--project', self.repo]
+        self.ok('install', *flags)
+        core.save(self.repo / '.dune-hook.json', {'schemaVersion': 1, 'rules': {
+            'sha256': {'README.md': core.digest((self.repo / 'README.md').read_bytes())}}})
+        p = self.preview('--all')
+        self.assertIn('CREATE', p['summary'])
+        self.assertTrue(p['requiresPlanId'])
+        self.rejected('update', '--all')
+        self.ok('update', '--all', '--plan-id', p['planId'])
+        self.assertTrue((self.repo / 'CLAUDE.md').is_file())
+
+    def test_approved_custom_checker(self):
+        self.old()
+        checker = self.repo / 'custom.py'
+        checker.write_bytes(b'raise RuntimeError("must never run")\n')
+        adapter = self.repo / '.dune-hook.json'
+        core.save(adapter, {'schemaVersion': 1, 'checker': checker.name})
+        core.approve(self.home, self.repo, 'claude', core.digest(adapter.read_bytes()), core.digest(checker.read_bytes()))
+        approval = self.home / 'approvals.json'
+        original = [f.read_bytes() for f in (checker, adapter, approval)]
+        self.assertTrue(json.loads(self.ok('update', '--all'))['changed'])
+        flags = ['--agent', 'claude', '--project', self.repo]
+        self.ok('install', *flags)
+        self.ok('update', *flags)
+        self.assertFalse(self.preview(*flags, action='migrate')['planComplete'])
+        self.assertEqual([f.read_bytes() for f in (checker, adapter, approval)], original)
+        self.assertEqual(self.preview(*flags)['projects'][0]['approval']['claude'], 'current')
+        records = core.read_json(approval)
+        records[core.approval_key(self.repo, 'claude')]['dune:rule-contracts'] = {'old': 1}
+        core.save(approval, records)
+        stale = approval.read_bytes()
+        self.assertEqual(self.preview(*flags)['projects'][0]['approval']['claude'], 'stale: rule contract changed')
+        self.ok('update', *flags)
+        self.assertEqual(approval.read_bytes(), stale)
+
+    def test_disabled_and_default_profile(self):
+        core.save(self.settings, {'disableAllHooks': True})
+        disabled = self.preview(*self.scope)
+        self.assertFalse(disabled['planComplete'])
+        self.assertIsNone(disabled['planId'])
+        self.assertIn('Hooks are disabled: ' + str(self.settings), disabled['blockers'])
+        self.rejected('update', *self.scope)
+        self.old()
+        f = self.claude / 'settings.json'
+        original = core.read_json(f)
+        core.save(f, dict(original, disableAllHooks=True))
+        self.assertTrue(any('disabled' in b for b in self.preview('--all')['blockers']))
+        core.save(f, original)
+        core.save(cli.agent_home('claude') / f.name, original)
+        self.assertTrue(any('Unregistered claude' in b for b in self.preview('--all')['blockers']))
+        self.rejected('update', '--all')
+
+    def test_bootstrap_registered_refuses(self):
+        self.old()
+        self.legacy(False)
+        before = self.files()
+        with patch.dict(os.environ, CODEX_HOME=str(self.codex)), patch('sys.stdout', new_callable=io.StringIO) as err:
+            self.assertEqual(core.main(['update', '--registered', '--home', str(self.home)]), 1)
+            self.assertIn('dune update', err.getvalue())
+        self.assertEqual(self.files(), before)
+
+    def test_mixed_repair_and_migrate_all(self):
+        self.old()
+        self.ok('install', *self.scope)
+        self.assertIn('Migrate one named scope at a time', self.preview('--all', action='migrate')['blockers'])
+        Path(core.read_json(self.state)['agents']['codex']['core']).unlink()
+        self.assertIn('Incomplete mixed batch. Preview the repair separately.', self.preview('--all')['blockers'])
+
+    def test_project_competition_and_missing_adapter(self):
+        self.legacy()
+        flags = [*self.scope, '--inspect-root', self.repo]
+        self.assertTrue(any('Adapter missing' in x for x in self.preview(*flags, action='migrate')['blockers']))
+        core.save(self.repo / '.codex/hooks.json', core.read_json(self.settings))
+        self.assertTrue(any('competing' in x for x in self.preview(*flags, action='migrate')['blockers']))
+
+    def test_predecessor_profile(self):
+        from pathlib import PureWindowsPath
+        source = PureWindowsPath(r'Z:\profile\.codex\dune\core.py')
+        python = PureWindowsPath(r'Z:\system\Python312\python.exe')
+        pin = 'b' * 64
+        handler = updates.predecessor(source, pin, python)
+        self.assertEqual(handler, {'type': 'command', 'timeout': 60,
+                                   'command': f'{python} -X utf8 {source} run --core-sha {pin}'})
+        self.assertEqual(updates.legacy_python(handler), str(python))
+        self.assertIsNone(updates.predecessor(source, pin, PureWindowsPath('Python312/python.exe')))
+        self.assertIsNone(updates.predecessor(source, pin, python.with_name('other.exe')))
+        self.legacy()
+        plan = self.preview(*self.scope, action='migrate')
+        self.assertIn('--inspect-root', plan['coverage'])
+        self.assertEqual(plan['scopes'][0]['interpreterAfter'], sys.executable)
+        self.assertIn('venv', plan['scopes'][0]['interpreterWarning'])
+        for extra in ({'args': []}, {'commandWindows': 'other'}):
+            config = core.read_json(self.settings)
+            config['hooks']['Stop'][0]['hooks'][0].update(extra)
+            self.assertIsNone(updates.legacy_source(self.settings, 'codex', config))
+
+    def test_legacy_digest_and_group(self):
+        self.legacy()
+        config = core.read_json(self.settings)
+        config['hooks']['Stop'] *= 2
+        self.assertIsNone(updates.legacy_source(self.settings, 'codex', config))
+        self.assertIsNone(updates.legacy_source(self.settings, 'codex',
+                          {'hooks': {e: [config['hooks'][e][0], {'hooks': config['hooks'][e][0]['hooks'],
+                                                                  'matcher': '*'}] for e in core.EVENTS}}))
+        with patch.object(updates, 'KNOWN_LEGACY', 'f' * 64):
+            self.assertIsNone(updates.legacy_source(self.settings, 'codex', core.read_json(self.settings)))
+
+    def test_adoption_is_plan_only(self):
+        self.legacy()
+        config = core.read_json(self.settings)
+        adoption = updates.legacy_source(self.settings, 'codex', config)
+        before = self.files()
+        with self.assertRaisesRegex(ValueError, 'separate verified'):
+            core.install(self.home, 'update', self.codex, adoption=adoption)
+        core.install(self.home, 'update', self.codex, adoption=adoption, plan_only=True)
+        self.assertEqual(before, self.files())
+        config['hooks']['Stop'] *= 2
+        core.save(self.settings, config)
+        # Isolate the cardinality check from the later competitor check.
+        with patch.object(core, 'other_dune', return_value=False), self.assertRaisesRegex(ValueError, 'ambiguous'):
+            core.install(self.home, 'update', self.codex, adoption=adoption, plan_only=True)
+        config['hooks']['Stop'][1] = {'hooks': [dict(adoption[1], timeout=40)]}
+        core.save(self.settings, config)
+        with self.assertRaisesRegex(ValueError, 'Competing'):
+            core.install(self.home, 'update', self.codex, adoption=adoption, plan_only=True)
+
+    def test_accept_core_bound(self):
+        self.old()
+        p = self.preview('--all')
+        self.assertNotEqual(p['planId'], self.preview('--all', '--accept-core', p['availableCore'])['planId'])
+        with patch.object(updates, 'token', wraps=updates.token) as digest:
+            self.preview('--all')
+            inputs = digest.call_args.args[0]
+            self.assertIn(str(self.state), inputs[3] or {})
+            self.assertEqual(inputs[-1], sys.executable)
+        with patch.object(updates, 'writable', side_effect=PermissionError('read-only destination')):
+            self.assertIn('read-only destination', self.preview('--all')['blockers'])
+
     def test_interrupted_update_inspection_and_interrupted_restore(self):
         self.old()
         initial = self.files()
@@ -282,8 +444,8 @@ def bundle(folder, target='0.4.0-rc.1'):
     with zipfile.ZipFile(wheel, 'w') as archive:
         for name, data in modules.items():
             archive.writestr(name, data)
-        archive.writestr(prefix + 'METADATA', f'Name: dune-agent-hooks\nVersion: {pep}\nRequires-Python: >=3.11\n')
-        archive.writestr(prefix + 'WHEEL', 'Root-Is-Purelib: true\nTag: py3-none-any\n')
+        archive.writestr(prefix + 'METADATA', f'Metadata-Version: 2.1\nName: dune-agent-hooks\nVersion: {pep}\nRequires-Python: >=3.11\n')
+        archive.writestr(prefix + 'WHEEL', 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
     manifest = folder / 'release.json'
     core.save(manifest, {'format': 1, 'platform': sys.platform, 'machine': platform.machine(),
                          'python': list(sys.version_info[:2]), 'expires': int(time.time()) + 300, 'revoked': False,
@@ -306,8 +468,9 @@ class Launcher(Dune):
               patch.object(cli, 'distribution', return_value=pip), patch.dict(os.environ, PATH=str(exe.parent))):
             self.assertEqual(upgrade.check_launcher()['launcher'], str(exe))
             with patch.object(cli, 'launchers', return_value=[self.directory / 'other', exe]):
-                with self.assertRaisesRegex(ValueError, 'Shadowed'):
-                    upgrade.check_launcher()
+                with patch('sys.stderr', new_callable=io.StringIO) as warning:
+                    self.assertEqual(upgrade.check_launcher()['launcher'], str(exe))
+                    self.assertIn('Shadowed PATH', warning.getvalue())
             with patch.object(sys, 'argv', [str(self.directory / 'other')]):
                 with self.assertRaisesRegex(ValueError, 'Shadowed'):
                     upgrade.check_launcher()
@@ -356,6 +519,13 @@ class Slots(Dune):
         self.args.pin = '0' * 64
         with self.assertRaisesRegex(ValueError, 'Unapproved'):
             upgrade.plan(self.args)
+        self.args.pin = core.digest(self.args.manifest.read_bytes())
+        # A structurally valid wheel with the wrong digest isolates the pin check.
+        core.save(self.args.manifest, {**original, 'sha256': '0' * 64})
+        self.args.pin = core.digest(self.args.manifest.read_bytes())
+        with self.assertRaisesRegex(ValueError, 'approved artifact'):
+            upgrade.plan(self.args)
+        core.save(self.args.manifest, original)
         self.args.pin = core.digest(self.args.manifest.read_bytes())
         self.args.wheel.write_bytes(b'0' * original['size'])
         with self.assertRaisesRegex(ValueError, 'approved artifact'):
@@ -423,3 +593,223 @@ class Slots(Dune):
         self.assertTrue(upgrade.status()['manualReview'])
         backup.write_bytes(content)
         self.assertEqual(upgrade.restore(tx)['phase'], 'restored')
+
+    def test_wheel_boundaries(self):
+        original = self.args.wheel.read_bytes()
+        for issue, message in [('payload', 'Unexpected executable'), ('dependency', 'dependencies'),
+                               ('core', 'Mismatched bundled Core'), ('expansion', 'excessive expansion')]:
+            with self.subTest(issue=issue):
+                meta = core.read_json(self.args.manifest)
+                with zipfile.ZipFile(io.BytesIO(original)) as src, zipfile.ZipFile(
+                        self.args.wheel, 'w', compression=zipfile.ZIP_DEFLATED) as dst:
+                    for name in src.namelist():
+                        data = src.read(name)
+                        if issue == 'dependency' and name.endswith('/METADATA'):
+                            data += b'Requires-Dist: unrelated\n'
+                        if issue == 'core' and name == 'dune_hooks/core.py':
+                            data = data.replace(self.args.version.encode(), b'0.4.9')
+                            meta['core'] = core.digest(data)
+                        dst.writestr(name, data)
+                    if issue == 'payload':
+                        dst.writestr('unexpected.pth', b'# inert')
+                    if issue == 'expansion':
+                        dst.writestr('dune_hooks/extra.py', b' ' * upgrade.LIMIT)
+                raw = self.args.wheel.read_bytes()
+                core.save(self.args.manifest, dict(meta, size=len(raw), sha256=core.digest(raw)))
+                self.args.pin = core.digest(self.args.manifest.read_bytes())
+                with self.assertRaisesRegex(ValueError, message):
+                    upgrade.package(self.args)
+
+    def test_consent_and_drift(self):
+        self.args.plan_id = None
+        with self.assertRaisesRegex(ValueError, 'plan-id'):
+            self.apply()
+        self.args.plan_id = self.before['planId']
+        report, *rest = upgrade.plan(self.args)
+        with patch.object(upgrade, 'plan', side_effect=[(report, *rest), ({}, *rest)]):
+            with self.assertRaisesRegex(ValueError, 'Upgrade plan drift'):
+                self.apply()
+        self.assertIsNone(upgrade.read_pointer())
+
+    def test_slot_and_bootstrap_binding(self):
+        self.apply()
+        record = upgrade.read_pointer()
+        slot = upgrade.verify(record)
+        with patch.object(sys, 'base_prefix', 'system'):
+            with patch.object(upgrade, 'bootstrap_id', return_value='other'):
+                with self.assertRaisesRegex(ValueError, 'bootstrap changed'):
+                    upgrade.active_slot()
+            with upgrade.writer_lock():
+                self.assertTrue(upgrade.status()['writer'])
+                with self.assertRaises(BlockingIOError):
+                    with upgrade.writer_lock():
+                        self.fail('second writer')
+                with self.assertRaisesRegex(ValueError, 'Interrupted'):
+                    upgrade.active_slot()
+                self.assertEqual(upgrade.active_slot(recovery=True), slot)
+        with patch.object(upgrade.subprocess, 'run', side_effect=[
+                SimpleNamespace(stdout=b'[]'), SimpleNamespace(stdout=self.args.version.encode())]):
+            with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+                upgrade.probe(record)
+        (slot / 'dune_hooks/extra.py').write_bytes(b'# inert')
+        with self.assertRaisesRegex(ValueError, 'integrity'):
+            upgrade.verify(record)
+
+    def test_rollback_binding(self):
+        tx = self.apply()['transaction']
+        record = upgrade.read_pointer()
+        with self.assertRaisesRegex(ValueError, 'Independent edit'):
+            upgrade.change_pointer(None, record)
+        with patch.object(upgrade, 'status', return_value={'pending': ['other']}):
+            with self.assertRaisesRegex(ValueError, 'Different interrupted'):
+                upgrade.run(SimpleNamespace(rollback=tx, status=False, check=False, version=None,
+                                            pin=None, manifest=None, wheel=None, plan_id=None))
+        upgrade.restore(tx)
+        self.apply()
+        with self.assertRaisesRegex(ValueError, 'Refusing reuse'):
+            upgrade.restore(tx)
+
+    def test_history_damage(self):
+        first = self.apply()['transaction']
+        old = upgrade.verify(upgrade.read_pointer())
+        self.args = bundle(self.directory, '0.5.0')
+        self.args.plan_id = upgrade.plan(self.args)[0]['planId']
+        self.args.check = False
+        second = self.apply()['transaction']
+        shutil.rmtree(old)
+        (upgrade.root() / 'transactions' / first / 'backup.json').write_bytes(b'broken')
+        self.assertTrue(upgrade.status()['canContinue'])
+        self.assertEqual(upgrade.probe(upgrade.read_pointer()), '0.5.0')
+        with self.assertRaisesRegex(ValueError, 'Rollback target unavailable'):
+            upgrade.restore(second)
+        self.args = bundle(self.directory, '0.6.0')
+        self.args.plan_id = upgrade.plan(self.args)[0]['planId']
+        self.args.check = False
+        third = self.apply()['transaction']
+        upgrade.restore(third)
+        (upgrade.root() / 'transactions' / third / 'backup.json').write_bytes(b'broken')
+        self.assertTrue(upgrade.status()['canContinue'])
+
+    def test_draft_faults(self):
+        real = core.atomic_bytes
+        for name in ('backup.json', 'phase.json'):
+            for error in (OSError(28, 'full'), PermissionError(13, 'denied'), OSError(16, 'busy'), KeyboardInterrupt()):
+                def fault(path, data):
+                    if path.name == name:
+                        raise error
+                    real(path, data)
+                with patch.object(core, 'atomic_bytes', fault), self.assertRaises(type(error)):
+                    self.apply()
+                self.assertTrue(upgrade.status()['canContinue'])
+                self.assertIsNone(upgrade.read_pointer())
+        self.assertEqual(self.apply()['phase'], 'verified')
+
+class Installed(Dune):
+    def install_entry(self):
+        # Build the bootstrap from this checkout, including a mutant when under test.
+        venv = self.directory / 'dedicated'
+        subprocess.run([sys.executable, '-I', '-m', 'venv', venv], check=True, capture_output=True, timeout=90)
+        binary = venv / ('Scripts' if os.name == 'nt' else 'bin')
+        python = binary / ('python.exe' if os.name == 'nt' else 'python')
+        dune = binary / ('dune.exe' if os.name == 'nt' else 'dune')
+        pep = core.VERSION.replace('-rc.', 'rc')
+        stem = 'dune_agent_hooks-' + pep
+        wheel = self.directory / (stem + '-py3-none-any.whl')
+        prefix = stem + '.dist-info/'
+        base = bundle(self.directory, core.VERSION)
+        base.wheel.rename(wheel)
+        with zipfile.ZipFile(wheel, 'a') as archive:
+            archive.writestr(prefix + 'entry_points.txt', '[console_scripts]\ndune = dune_hooks.cli:main\n')
+            archive.writestr(prefix + 'RECORD', ''.join(n + ',,\n' for n in archive.namelist()) + prefix + 'RECORD,,\n')
+        subprocess.run([python, '-I', '-m', 'pip', '--isolated', 'install', '--no-index', '--no-deps', wheel],
+                       capture_output=True, check=True, timeout=60)
+
+        return dune
+
+    def test_real_entry(self):
+        dune = self.install_entry()
+
+        def invoke(*args):
+            proc = subprocess.run([dune, *args], capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return proc.stdout.strip()
+
+        self.assertEqual(invoke('--version'), core.VERSION)
+        a = bundle(self.directory)
+        flags = ['upgrade', '--version', a.version, '--manifest', a.manifest, '--pin', a.pin, '--wheel', a.wheel]
+        plan = json.loads(invoke(*flags, '--check'))
+        result = json.loads(invoke(*flags, '--plan-id', plan['planId']))
+        self.assertEqual(invoke('--version'), a.version)
+        scope = ['--agent', 'codex', '--global', '--agent-home', self.codex, '--home', self.home]
+        backup = json.loads(invoke('install', *scope))['backup']
+        phase = dune.parent.parent / '.dune-cli/transactions' / result['transaction'] / 'phase.json'
+        core.save(phase, 'switched')
+        self.assertEqual(invoke('--version'), a.version)
+        self.assertIn('agents', json.loads(invoke('diagnose', '--all', '--home', self.home)))
+        self.assertEqual(json.loads(invoke('recovery', '--home', self.home, '--backup', backup))['phase'], 'complete')
+        invoke('restore', *scope, '--backup', backup)
+        self.assertFalse((self.codex / 'hooks.json').exists())
+        fake = self.directory / dune.name
+        marker = self.directory / 'executed'
+        fake.write_text('#!/bin/sh\ntouch "' + str(marker) + '"\n', encoding='utf8')
+        fake.chmod(0o755)
+        before = fake.read_bytes()
+        with patch.dict(os.environ, PATH=str(self.directory) + os.pathsep + os.environ['PATH']):
+            proc = subprocess.run([dune, 'upgrade', '--rollback', result['transaction']],
+                                  capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn('Shadowed PATH', proc.stderr)
+        self.assertEqual(fake.read_bytes(), before)
+        self.assertFalse(marker.exists())
+        self.assertEqual(invoke('--version'), core.VERSION)
+
+    def test_kill_at_every_publication(self):
+        dune = self.install_entry()
+        env = dune.parent.parent
+        site = (env / 'Lib' if os.name == 'nt' else env / 'lib' / ('python%d.%d' % sys.version_info[:2])) / 'site-packages'
+        shutil.copyfile(Path(__file__).with_name('cli_fault.py'), site / 'cli_fault.py')
+        (site / 'controlled.pth').write_bytes(b'import cli_fault\n')
+        state = env / '.dune-cli'
+
+        def call(*args):
+            proc = subprocess.run([dune, *args], capture_output=True, text=True, timeout=45)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return proc.stdout.strip()
+
+        def upgrade_to(version):
+            a = bundle(self.directory, version)
+            flags = ['upgrade', '--version', version, '--manifest', a.manifest,
+                     '--pin', a.pin, '--wheel', a.wheel]
+            return [*flags, '--plan-id', json.loads(call(*flags, '--check'))['planId']]
+
+        call(*upgrade_to('0.4.0'))
+        saved = self.directory / 'saved'
+        shutil.copytree(state, saved)
+        flags = upgrade_to('0.5.0')
+        trace = self.directory / 'trace'
+        seen = set()
+        for n in range(1, 130):
+            shutil.rmtree(state)
+            shutil.copytree(saved, state)
+            trace.write_bytes(b'')
+            proc = subprocess.run([dune, *flags], env=dict(os.environ, DUNE_TEST_STEP=str(n),
+                                  DUNE_TEST_TRACE=str(trace), DUNE_TEST_FAULT='kill'),
+                                  capture_output=True, timeout=45)
+            steps = trace.read_text(encoding='utf8').splitlines()
+            if proc.returncode == 0:
+                self.assertEqual(n - 1, len(steps))
+                break
+            self.assertEqual(proc.returncode, 77 if os.name == 'nt' else -9, proc.stderr)
+            self.assertEqual(len(steps), n)
+            seen.add(steps[-1])
+            status = json.loads(call('upgrade', '--status'))
+            self.assertFalse(status['writer'])
+            self.assertIn(call('--version'), ('0.4.0', '0.5.0'))
+            for tx in status['pending']:
+                call('upgrade', '--rollback', tx)
+            self.assertEqual(call('--version'), '0.4.0')
+            self.assertTrue(json.loads(call('upgrade', '--status'))['canContinue'])
+        else:
+            self.fail('unbounded write sequence')
+        self.assertTrue({'rename', 'atomic_bytes:backup.json', 'atomic_bytes:active.json',
+                         'atomic_bytes:phase.json:verified'} <= seen, seen)

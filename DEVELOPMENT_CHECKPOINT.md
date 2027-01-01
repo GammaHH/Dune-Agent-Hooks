@@ -1,5 +1,22 @@
 # Development checkpoint
 
+## DUNE-CLI-UPDATE-01-R1 | Delta review candidate
+
+Reviewed baseline 33c71d3. N01–N07 cover journal publication, kernel writer locks,
+history, custom checkers, first registration, launcher conflicts and targeted
+negative controls. N08–N10 and N14 cover the bootstrap interface, observed
+predecessor shape, interpreter disclosure and the [operator guide](docs/cli-update.md).
+Windows installed-entry, forced termination and isolated exact-pin migration
+checks ran locally. The private evidence matrix retains the initial disabled-hook
+survivor and the independent unregistered-scope control. Original review, logs,
+machine configuration and user approvals stay outside the repository.
+
+Before acceptance require exact-head Windows/Linux CI, packaging, private replay,
+Claude review and independent dot/Duet disposition. No merge or deployment.
+N11 release version remains a release gate. Track N12 launcher inventory/status,
+N13 linked virtual environments and N15 npm standalone module completeness
+separately. No release trust root, signing, Marketplace or native UAT in R1.
+
 ## DUNE-CLI-UPDATE-01 | offline candidate
 
 Base f4dcd98e9afabd170c576f0338c8160c47825018. See [the update guide](docs/cli-update.md).

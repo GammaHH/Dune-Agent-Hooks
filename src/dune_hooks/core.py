@@ -3396,7 +3396,7 @@ def restore(directory, home, codex_home=None, claude_home=None, projects=(), cla
 
 
 def install(home, action, codex_home=None, claude_home=None, projects=(), legacy_hashes=(), native_review_confirmed=False, claude_projects=(), codex_projects=(),
-            accept_core=None, *, plan_only=False, adoption=None):
+            accept_core=None, *, plan_only=False, adoption=None, registered_only=False):
     # The CLI re-runs this same computation under locked(home) and commits only the returned bytes.
     if adoption is not None and not plan_only:
         raise ValueError('Adoption requires a separate verified migration plan')
@@ -3409,6 +3409,15 @@ def install(home, action, codex_home=None, claude_home=None, projects=(), legacy
     roots = list(dict.fromkeys(local_root(p, action) for p in claude_projects))
     with nullcontext() if plan_only else locked(home):
         require_recovered(home)
+        if registered_only:
+            if registered(home) != (codex_home, claude_home, claude_projects, codex_projects):
+                raise ValueError('Registration changed. Preview dune update --check --all')
+            for agent, variable, folder, filename in (
+                    ('codex', 'CODEX_HOME', '.codex', 'hooks.json'),
+                    ('claude', 'CLAUDE_CONFIG_DIR', '.claude', 'settings.json')):
+                default = safe_path(Path(os.environ.get(variable) or Path.home() / folder) / filename)
+                if homes.get(agent) != default.parent and other_dune(settings(read_json(default, {}))):
+                    raise ValueError('Unregistered Dune definition. Preview dune update --check --all')
         state_file = home / 'installation.json'
         expected_bytes = {state_file: snapshot(state_file)}
         state = read_json(state_file, {'schemaVersion': 1, 'agents': {}})
@@ -3811,7 +3820,7 @@ def main(argv=None):
     parser.add_argument('--codex-project', type=Path, action='append', default=[],
                         help='Checkout root that receives the AGENTS.md governance block')
     parser.add_argument('--registered', action='store_true',
-                        help='update: every scope already recorded in this Dune home')
+                        help='Bootstrap Core only. Refuse unregistered default hooks. For preview, slots and creation consent use dune update --check --all')
     parser.add_argument('--accept-core', metavar='SHA256',
                         help='install/update: this exact Core may replace one whose order is unknown. Blocks known downgrades. Missing or modified bytes require manual recovery.')
     parser.add_argument('--legacy-handler-sha', action='append', default=[])
@@ -3845,7 +3854,7 @@ def main(argv=None):
                     raise ValueError('--registered applies only to update, without other targets')
                 codex_home, claude_home, args.claude_project, args.codex_project = registered(home)
             response = install(home, args.action, codex_home, claude_home, args.project, args.legacy_handler_sha, args.native_review_confirmed,
-                               args.claude_project, args.codex_project, args.accept_core)
+                               args.claude_project, args.codex_project, args.accept_core, registered_only=args.registered)
         elif args.action == 'restore':
             if not args.backup:
                 raise ValueError('--backup is required')

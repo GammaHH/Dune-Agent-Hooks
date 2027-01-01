@@ -65,6 +65,19 @@ def provenance(root):
             'rules': sorted(snap.rules), 'policyOwner': 'Project', 'preserve': True}
 
 
+def predecessor(source, pin, python):
+    # No args array, quoting, commandWindows or extra fields in this profile.
+    if (python.is_absolute() and python.parts[-2:] == ('Python312', 'python.exe')
+            and re.fullmatch(r'[a-zA-Z0-9_:.\\/-]+', str(python) + str(source))):
+        return {'type': 'command', 'timeout': 60, 'command': f'{python} -X utf8 {source} run --core-sha {pin}'}
+    return None
+
+
+def legacy_python(handler):
+    # The Windows predecessor used an unquoted, whitespace-free system Python.
+    return sys.executable if ' -I ' in handler['command'] else handler['command'].split(' -X utf8 ', 1)[0]
+
+
 def legacy_source(path, agent, config):
     """A filename is a discovery hint only. Require pinned bytes and an exact two-event contract."""
     if agent != 'codex' or config.get('disableAllHooks'):
@@ -75,11 +88,15 @@ def legacy_source(path, agent, config):
         return None
     handler = {'type': 'command', 'timeout': 60, 'command': shlex.join(
         [sys.executable, '-I', str(source), 'run', '--agent', 'codex', '--core-sha', pin])}
+    python = Path(getattr(sys, '_base_executable', None) or sys.executable)
+    windows = predecessor(source, pin, python) if os.name == 'nt' and python.is_file() else None
+    if windows and {'hooks': [windows]} in config.get('hooks', {}).get('Stop', []):
+        handler = windows
     for event in core.EVENTS:
         groups = config.get('hooks', {}).get(event, [])
         if groups.count({'hooks': [handler]}) != 1:
             return None
-        if sum(item == handler for g in groups for item in g['hooks']) != 1:
+        if any(handler in g['hooks'] for g in groups if g != {'hooks': [handler]}):
             return None
     if core.other_dune(config, handler):
         return None
@@ -271,6 +288,8 @@ def compute(home, args, under_lock=False):
                 rows.append(row)
                 if legacy and args.command == 'migrate':
                     adopting = legacy_source(path, agent, config)
+                    if adopting:
+                        row['interpreter'] = legacy_python(adopting[1])
                     if not adopting:
                         row['decision'] = 'BLOCKED'
                         blocked.append('Unknown legacy provenance or duplicate definitions. Preserve for manual review.')
@@ -300,7 +319,7 @@ def compute(home, args, under_lock=False):
         for root in sorted(inspect):
             p = provenance(root)
             projects.append(p)
-            if p.get('checkerOwner') == 'UNKNOWN':
+            if args.command == 'migrate' and p.get('checkerOwner') == 'UNKNOWN':
                 blocked.append(f'Unknown checker owner: {root}. Preserve and review the adapter.')
             for agent, sub in (('codex', '.codex/hooks.json'), ('claude', '.claude/settings.json'),
                                ('claude', '.claude/settings.local.json')):
@@ -341,6 +360,17 @@ def compute(home, args, under_lock=False):
                     root = Path(name.split(' ', 2)[2])
                     path = core.local_settings(root) if name.startswith('claude ') else root / 'AGENTS.md'
                 row['path'] = str(path)
+                if not name.startswith('codex guidance '):
+                    row.update(interpreterBefore=row.get('interpreter'), interpreterAfter=sys.executable,
+                               interpreterWarning='Deleting this venv will break the deployed hooks.')
+                if name.startswith(('claude project ', 'codex guidance ')):
+                    document = root / core.DOCUMENTS[name.split()[0]]
+                    if (str(document) not in state.get('guidance', {}) and
+                            (name.startswith('codex ') or str(document) in changed)):
+                        row['decision'] = 'CREATE'
+                        create = True
+                    elif str(document) in changed and row['decision'] == 'NO_CHANGE':
+                        row['decision'] = 'UPDATE'
                 if str(path) in changed and row['decision'] == 'NO_CHANGE':
                     row['decision'] = 'UPDATE' if expected[path] else 'CREATE'
                     row['nativeReviewRequired'] = not name.startswith('codex guidance ')
@@ -363,6 +393,11 @@ def compute(home, args, under_lock=False):
                   nativeReviewRequired=any(r['nativeReviewRequired'] for r in rows),
                   next='Resolve blockers and preview again' if blocked else 'Review files and repeat without --check using --plan-id')
     report['summary'] = ', '.join(r['scope'] + ' ' + r['decision'] for r in rows) or 'No registered scope'
+    changed_files = [f for f in files if f['decision'] != 'NO_CHANGE']
+    if changed_files and all(r['decision'] == 'NO_CHANGE' for r in rows):
+        report['summary'] = 'UPDATE ' + ', '.join(f['path'] for f in changed_files)
+    if args.command == 'migrate':
+        report['coverage'] = 'Named scope, reported approvals, registered Claude projects and --inspect-root only. No disk-wide scan or native trust verification.'
     report['planId'] = token([str(home), args.all, args.accept_core, inputs, report, sys.executable]) if not blocked else None
     return report, changes, expected, affected, scopes
 

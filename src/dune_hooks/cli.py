@@ -666,7 +666,7 @@ def update_check(home, codex, claude, claude_projects, codex_projects, *, all_sc
         item = {'root': str(root)}
         try:
             if not root.is_absolute() or not root.is_dir() or core.project_root(root) != root:
-                raise ValueError('Exact worktree unavailable')
+                raise ValueError('Exact worktree unavailable. If permanently deleted, review dune release --project ' + str(root))
             if not core.adapter_present(root):
                 if core.governed(home, root):
                     raise ValueError('Governed adapter missing')
@@ -1222,7 +1222,8 @@ def main(argv=None, ask=input, interactive=None, *, bootstrap=True):
         try:
             if argv[:1] == ['upgrade']:
                 return upgrade.run(parser().parse_args(argv))
-            active = upgrade.active_slot()
+            recovery = bool(argv and argv[0] in ('--version', 'diagnose', 'recovery', 'restore'))
+            active = upgrade.active_slot(recovery=recovery)
             if active:
                 return upgrade.forward(active, argv)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
