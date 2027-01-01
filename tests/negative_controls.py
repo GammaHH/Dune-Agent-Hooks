@@ -1590,6 +1590,60 @@ def classify(test, result, *, baseline):
     return 'ERROR'
 
 
+# Update controls use the same isolated baseline and assertion-only kill classification.
+UPDATE_CONTROLS = [
+    ('n02-anchor', 'upgrade', 'stack.enter_context(kernel_lock(anchor, inspect, anchor=True))',
+     'pass', 'Installed.test_interleavings'),
+    ('n02-bootstrap', 'cli', '                return _dispatch(argv, ask, interactive)',
+     '            return _dispatch(argv, ask, interactive)', 'Installed.test_interleavings'),
+    ('n02-pending', 'upgrade', 'if not recovery:', 'if not recovery and pointer is not None:',
+     'Installed.test_first_pending'),
+    ('n02-parent', 'cli', 'with upgrade.command_lock(argv):',
+     'with upgrade.command_lock(argv):\n                pass\n            if True:', 'Installed.test_interleavings'),
+    ('n02-child', 'upgrade', 'with command_lock(argv):', 'if True:', 'Installed.test_interleavings'),
+    ('n02-reselect', 'upgrade', 'selected == Path(slot)', 'True', 'Installed.test_interleavings'),
+    ('r1-entry', 'cli', '                if active:', '                if False:', 'Installed.test_real_entry'),
+    ('r1-effective', 'upgrade', "check.stdout.decode().strip() == record['version']", "True",
+     'Slots.test_effective_probe'),
+    ('r1-consent', 'upgrade', "report['planId'] == args.plan_id", "True", 'Slots.test_consent_and_drift'),
+    ('r1-payload', 'upgrade', 'require(MODULE.fullmatch(name),', 'require(True,', 'Slots.test_wheel_boundaries'),
+    ('r1-dependency', 'upgrade', "not metadata.get_all('Requires-Dist')", "True", 'Slots.test_wheel_boundaries'),
+    ('r1-core-version', 'upgrade', "core.core_identity(data)['version'] == args.version", "True",
+     'Slots.test_wheel_boundaries'),
+    ('r1-slot', 'upgrade', "actual == record['files'] and ", "", 'Slots.test_slot_and_bootstrap_binding'),
+    ('r1-reuse', 'upgrade', "require(current == before, 'Already restored. Refusing reuse')", 'pass',
+     'Slots.test_rollback_binding'),
+    ('r1-disabled', 'updates', "if config.get('disableAllHooks'):", 'if False:',
+     'Plans.test_disabled_and_default_profile'),
+    ('r1-default', 'updates', "if path != default and core.other_dune(", 'if False and core.other_dune(',
+     'Plans.test_disabled_and_default_profile'),
+    ('r1-plan-only', 'core', 'if adoption is not None and not plan_only:', 'if False:',
+     'Plans.test_adoption_is_plan_only'),
+    ('r1-cardinality', 'core', "if len(matches) != 1:\n                            raise ValueError('Changed or ambiguous",
+     "if False:\n                            raise ValueError('Changed or ambiguous", 'Plans.test_adoption_is_plan_only'),
+    ('r1-adoption', 'core', 'if other_dune(config, new_handler):', 'if False:', 'Plans.test_adoption_is_plan_only'),
+    ('r1-predecessor', 'updates', "if windows and {'hooks': [windows]}", "if False and {'hooks': [windows]}",
+     'Plans.test_legacy_system_python'),
+    ('r1-registration', 'updates', "('claude', root) in affected", 'False', 'Plans.test_matching_unregistered_document'),
+    ('r1-history', 'upgrade', 'phase = historical(entry)', "phase = 'manual'", 'Slots.test_closed_history_phase'),
+    ('r1-readers', 'upgrade', 'with writer_lock(inspect=True):\n            return False', 'with writer_lock():\n            return False', 'Slots.test_readers_and_writer'),
+    ('all-scope-barrier', 'updates', '    blocked = list(issues)', '    blocked = []',
+     'Plans.test_unregistered_blocks_every_batch_write'),
+    ('create-consent', 'updates', "    if (report['requiresPlanId'] or args.plan_id is not None)",
+     '    if (args.plan_id is not None)', 'Plans.test_empty_explicit_preview_requires_exact_create'),
+    ('locked-drift', 'updates', " or current['planId'] != report['planId']:", ':',
+     'Plans.test_lock_and_under_lock_replanning'),
+    ('independent-pin', 'upgrade', 'core.digest(manifest) == args.pin', 'True',
+     'Slots.test_independent_trust_platform_expiry_and_unordered_package'),
+    ('downgrade-cli', 'upgrade', 'key >= version(active)', 'True', 'Slots.test_precedence_and_downgrade'),
+    ('backup-integrity', 'upgrade', 'core.digest(raw) == tx', 'True',
+     'Slots.test_interruption_drift_backup_and_recovery'),
+]
+for label, module, old, new, case in UPDATE_CONTROLS:
+    RECEIPT_SOURCES[label] = 'src/dune_hooks/' + module + '.py'
+    MUTATIONS.append((label, old, new, 'test_cli_update.' + case))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--evidence', type=Path)

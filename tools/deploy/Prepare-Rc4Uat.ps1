@@ -71,4 +71,4 @@ $rows = @(foreach ($m in 'LAB-4050','HH-5060') {
     schemaVersion=1; mode=if ($Inspect) {'READ_ONLY'} else {'PLAN'}
     cases=$rows; inventory=$inventory; authorizedToExecute=$false
     candidateCoreSha256=(Get-FileHash -LiteralPath (Join-Path $root 'src/dune_hooks/core.py') -Algorithm SHA256).Hash.ToLowerInvariant()
-} | ConvertTo-Json -Depth 8
+} | ConvertTo-Json -Depth 8 -EscapeHandling EscapeNonAscii

@@ -1,5 +1,67 @@
 # Development checkpoint
 
+## DUNE-CLI-UPDATE-01-R2 | N02 concurrency
+
+R1 base a58dc46. The installed bootstrap now holds a shared venv lock from
+selection through dispatch. A forwarded interpreter independently reacquires
+protection and verifies the selection before loading the slot. The first
+upgrade uses the same lock before a pointer or state directory exists.
+Read-only emergency commands remain available. Hook restore shares the CLI
+lock and still uses the separate Hook transaction.
+
+Installed regressions cover live writers, termination before the first pointer,
+recovery and retry, writer/rollback interleavings, concurrent readers and
+stale forwarding. The installed fixture isolates PYTHONPATH. The extended
+expiry applies only to the bounded fault campaign. The product expiry gate
+and expired-manifest test remain in place.
+
+Windows and Linux reproduced the R1 races using local process barriers and
+passed the targeted corrections. Original dot FINAL and addendum replay,
+exact-head CI and independent acceptance remain separate evidence gates.
+No change to N09 evidence limits or deferred release work.
+
+CI run 53140460523 exposed a recursive call to the public CLI entry in
+4130921. The bootstrap now dispatches locally under the existing shared
+lock. Both Ubuntu jobs reported the same discovery failures. The isolated
+Linux reproduction matched all three failures and seven errors. The corrected
+discovery and installed-entry suites passed 54 tests each on Windows and
+Linux. The early-unlock control now targets the internal dispatch call.
+The two-round cross-review ended at 4130921, before this CI repair.
+
+## DUNE-CLI-UPDATE-01-R1 | Delta review candidate
+
+Reviewed baseline 33c71d3. N01–N07 cover journal publication, kernel writer locks,
+history, custom checkers, first registration, launcher conflicts and targeted
+negative controls. N08–N10 and N14 cover the bootstrap interface, observed
+predecessor shape, interpreter disclosure and the [operator guide](docs/cli-update.md).
+Windows installed-entry, forced termination and isolated exact-pin migration
+checks ran locally. The private evidence matrix retains the initial disabled-hook
+survivor and the independent unregistered-scope control. Original review, logs,
+machine configuration and user approvals stay outside the repository.
+
+Cross-review of 999d96a requested changes. Reproduced concurrent reader
+exclusion, damaged phase handling and consent for pre-existing matching
+guidance. Added shared inspection, terminal receipts, registration checks,
+the observed command fixture and write-step fault coverage. The 17 new
+permanent mutation controls passed with 12 clean local baselines. Preserve the
+original 616 separately. Review and acceptance of the revised candidate remain open.
+
+Before acceptance require exact-head Windows/Linux CI, packaging, private replay,
+Claude review and independent dot/Duet disposition. No merge or deployment.
+N11 release version remains a release gate. Track N12 launcher inventory/status,
+N13 linked virtual environments and N15 npm standalone module completeness
+separately. No release trust root, signing, Marketplace or native UAT in R1.
+
+## DUNE-CLI-UPDATE-01 | offline candidate
+
+Base f4dcd98e9afabd170c576f0338c8160c47825018. See [the update guide](docs/cli-update.md).
+This patch was exercised in a private archive. No published candidate or exact-head CI.
+Recheck the dedicated worktree, ownership, release identity and complete Windows/Linux
+and npm regression before promotion. CLI slots require an independently approved offline
+manifest. Production keys and distribution, broader historical provenance, host execution,
+independent review and deployment remain open. The Core delta has no inherited UAT.
+Keep the original archive, failed controls, new test results and handoff outside Git.
+
 ## rc.4 deployment readiness 02
 
 Base cc0dc65a5f32545a548cd85b51bd9137acb59a00 is the #31 merge. Branch
