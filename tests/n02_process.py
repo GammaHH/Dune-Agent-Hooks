@@ -26,6 +26,15 @@ if mode == 'writer':
     except BlockingIOError as exc:
         print(exc, file=sys.stderr)
         sys.exit(19)
+elif mode == 'dispatch':
+    # active_slot already returned None. Pause *inside* bootstrap dispatch
+    # to catch a lock that covers selection but ends before the first write.
+    original = cli.COMMANDS['install']
+    def install(*args, **kwargs):
+        pause()
+        return original(*args, **kwargs)
+    cli.COMMANDS['install'] = install
+    sys.exit(cli.main(sys.argv[2:]))
 elif mode == 'select':
     original = upgrade.active_slot
     def selected(*args, **kwargs):

@@ -988,9 +988,23 @@ class Installed(Dune):
                     self.assertIn('writer busy', result.stderr)
                     self.assertFalse((self.directory / name).exists())
 
-        excluded('first')
+        # Run before any writer creates writer.guard. Only the venv anchor
+        # can serialize the first install against the first upgrade.
         a = bundle(self.directory)
         flags = planned(dune, a)
+        self.assertFalse(state.exists())
+        with paused(dune, 'dispatch', 'install', *scope('bootstrap')):
+            self.assertFalse(state.exists())
+            self.assertFalse((self.directory / 'bootstrap').exists())
+            attempt = invoke(dune, *flags)
+            self.assertEqual(attempt.returncode, 1, 'first upgrade during bootstrap dispatch')
+            self.assertIn('CLI writer busy', attempt.stderr)
+            self.assertFalse((state / 'active.json').exists())
+        installed = list((self.directory / 'bootstrap').rglob('core.py'))
+        self.assertEqual([core.digest(p.read_bytes()) for p in installed],
+                         [core.digest(Path(core.__file__).read_bytes())])
+        self.assertEqual(success(dune, '--version'), core.VERSION)
+        excluded('first')
         tx = json.loads(success(dune, *flags))['transaction']
         excluded('active')
         pointer = (state / 'active.json').read_bytes()

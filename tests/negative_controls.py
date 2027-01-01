@@ -1592,6 +1592,10 @@ def classify(test, result, *, baseline):
 
 # Update controls use the same isolated baseline and assertion-only kill classification.
 UPDATE_CONTROLS = [
+    ('n02-anchor', 'upgrade', 'stack.enter_context(kernel_lock(anchor, inspect, anchor=True))',
+     'pass', 'Installed.test_interleavings'),
+    ('n02-bootstrap', 'cli', '                return main(argv, ask, interactive, bootstrap=False)',
+     '            return main(argv, ask, interactive, bootstrap=False)', 'Installed.test_interleavings'),
     ('n02-pending', 'upgrade', 'if not recovery:', 'if not recovery and pointer is not None:',
      'Installed.test_first_pending'),
     ('n02-parent', 'cli', 'with upgrade.command_lock(argv):',
