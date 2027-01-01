@@ -102,11 +102,11 @@ def active_slot(recovery=False):
     if sys.prefix == sys.base_prefix:
         return None
     pointer = read_pointer()
+    if not recovery:
+        require(status()['canContinue'], 'Interrupted or concurrent CLI upgrade')
     if pointer is None:
         return None
     require(pointer['bootstrap'] == bootstrap_id(), 'CLI bootstrap changed')
-    if not recovery:
-        require(status()['canContinue'], 'Interrupted or concurrent CLI upgrade')
     return verify(pointer)
 
 
@@ -119,8 +119,53 @@ def child(code, slot, *argv):
     return [sys.executable, '-I', '-B', '-S', '-X', 'utf8', '-c', code, str(slot), *argv]
 
 
+READ_RECOVERY = ('--version', 'diagnose', 'recovery')
+
+
+@contextmanager
+def command_lock(argv):
+    # Read-only emergency commands must remain usable even with an active writer.
+    if sys.prefix == sys.base_prefix or (argv and argv[0] in READ_RECOVERY):
+        yield
+    else:
+        with writer_lock(inspect=True):
+            yield
+
+
+# Python -S can reset sys.prefix. Load the installed manager under a private
+# package name so its checks run before any import from the selected slot.
+FORWARD = """
+import sys, types
+slot, directory, prefix = sys.argv[1:4]
+del sys.argv[1:4]
+manager = types.ModuleType('_dune_manager')
+manager.__path__ = [directory]
+sys.modules[manager.__name__] = manager
+from _dune_manager import upgrade
+sys.prefix = prefix
+sys.exit(upgrade.forwarded(slot, sys.argv[1:]))
+"""
+
+
+def forwarded(slot, argv):
+    # A killed parent cannot protect its child. Independently lock, reselect
+    # and verify before import, and keep this handle through the last write.
+    try:
+        with command_lock(argv):
+            selected = active_slot(recovery=argv[:1] == ['restore'])
+            require(selected == Path(slot), 'CLI selection changed before forwarding')
+            sys.path.insert(0, slot)
+            from dune_hooks import cli
+            return cli.main(argv, bootstrap=False)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+        print('dune: ' + str(error) + '. Inspect dune upgrade --status', file=sys.stderr)
+        return 1
+
+
 def forward(slot, argv):
-    return subprocess.run(child(ENTRY, slot, *argv)).returncode
+    if argv and argv[0] in READ_RECOVERY:
+        return subprocess.run(child(ENTRY, slot, *argv)).returncode
+    return subprocess.run(child(FORWARD, slot, str(Path(__file__).parent), sys.prefix, *argv)).returncode
 
 
 def probe(record):
@@ -193,31 +238,45 @@ def journal(tx):
 
 
 @contextmanager
-def writer_lock(inspect=False):
-    """A stable inode, never unlinked. The kernel drops ownership on process death."""
-    path = core.safe_path(root() / 'writer.guard')
-    if not inspect:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with path.open('rb' if inspect else 'a+b') as stream:
-        stream.seek(0)
+def kernel_lock(path, shared, *, anchor=False):
+    # Reserve a byte beyond the venv configuration so Windows startup reads
+    # never conflict. LockFileEx supports both modes on a read-only handle.
+    with path.open('rb' if shared or anchor else 'a+b') as stream:
         try:
             if os.name == 'nt':
+                import ctypes
                 import msvcrt
-                if inspect:
-                    # LockFileEx without LOCKFILE_EXCLUSIVE_LOCK allows other readers.
-                    import ctypes
-                    handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
-                    overlapped = (ctypes.c_void_p * 5)()
-                    if not ctypes.windll.kernel32.LockFileEx(handle, 1, 0, 1, 0, ctypes.byref(overlapped)):
-                        raise ctypes.WinError()
-                else:
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+                overlapped = (ctypes.c_void_p * 5)()
+                if anchor:
+                    overlapped[2] = 1 << 30
+                flags = 1 if shared else 3  # FAIL_IMMEDIATELY, optionally EXCLUSIVE
+                if not ctypes.windll.kernel32.LockFileEx(handle, flags, 0, 1, 0, ctypes.byref(overlapped)):
+                    raise ctypes.WinError()
             else:
                 import fcntl
-                mode = fcntl.LOCK_SH if inspect else fcntl.LOCK_EX
+                mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
                 fcntl.flock(stream, mode | fcntl.LOCK_NB)
         except OSError as exc:
             raise BlockingIOError('CLI writer busy or lock unavailable') from exc
+        yield
+
+
+@contextmanager
+def writer_lock(inspect=False):
+    """Always take the venv anchor first, even before .dune-cli exists."""
+    from contextlib import ExitStack
+    path = core.safe_path(root() / 'writer.guard')
+    anchor = core.safe_path(root().parent / 'pyvenv.cfg')
+    with ExitStack() as stack:
+        if anchor.is_file():
+            stack.enter_context(kernel_lock(anchor, inspect, anchor=True))
+        elif sys.prefix != sys.base_prefix and root().parent == Path(sys.prefix):
+            raise ValueError('Dedicated venv configuration unavailable')
+        if not inspect:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if not inspect or path.exists():
+            stack.enter_context(kernel_lock(path, inspect))
         require(not (root() / 'operation.lock').exists(), 'Legacy writer lock requires manual review')
         yield
 
@@ -399,8 +458,9 @@ def run(args):
             require(not set(status()['pending']) - {args.rollback}, 'Different interrupted transaction')
             core.emit(restore(args.rollback))
         return 0
-    require(status()['canContinue'], 'Interrupted upgrade or active writer')
-    report, *_ = plan(args)
+    with writer_lock(inspect=True):
+        require(status()['canContinue'], 'Interrupted upgrade or active writer')
+        report, *_ = plan(args)
     if not args.check:
         require(report['planId'] == args.plan_id, 'Review --check and supply its exact --plan-id')
         with writer_lock():

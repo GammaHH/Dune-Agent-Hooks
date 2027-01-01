@@ -25,7 +25,7 @@ def arm():
                     label += ':' + json.loads(args[1])
             with trace.open('a', encoding='utf8') as f:
                 print(label, file=f)
-            if count == limit:
+            if count == limit or (limit == 0 and label == 'atomic_bytes:active.json'):
                 mode = os.environ.get('DUNE_TEST_FAULT', 'kill')
                 if mode == 'int':
                     raise KeyboardInterrupt

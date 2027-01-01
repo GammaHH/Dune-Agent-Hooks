@@ -469,7 +469,7 @@ class Plans(Dune):
         self.rejected('restore', '--all', '--backup', directory)
 
 
-def bundle(folder, target='0.4.0-rc.1'):
+def bundle(folder, target='0.4.0-rc.1', *, lifetime=300):
     """Build an inert local wheel envelope around only the reviewed Python package."""
     pep = target.replace('-rc.', 'rc')
     prefix = f'dune_agent_hooks-{pep}.dist-info/'
@@ -485,7 +485,7 @@ def bundle(folder, target='0.4.0-rc.1'):
         archive.writestr(prefix + 'WHEEL', 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
     manifest = folder / 'release.json'
     core.save(manifest, {'format': 1, 'platform': sys.platform, 'machine': platform.machine(),
-                         'python': list(sys.version_info[:2]), 'expires': int(time.time()) + 300, 'revoked': False,
+                         'python': list(sys.version_info[:2]), 'expires': int(time.time()) + lifetime, 'revoked': False,
                          'size': wheel.stat().st_size, 'sha256': core.digest(wheel.read_bytes()), 'version': target,
                          'core': core.digest(modules['dune_hooks/core.py'])})
     return SimpleNamespace(version=target, pin=core.digest(manifest.read_bytes()), manifest=manifest, wheel=wheel,
@@ -854,6 +854,13 @@ class Slots(Dune):
 
 
 class Installed(Dune):
+    def setUp(self):
+        super().setUp()
+        isolated = patch.dict(os.environ)
+        isolated.start()
+        self.addCleanup(isolated.stop)
+        os.environ.pop('PYTHONPATH', None)
+
     def install_entry(self):
         # Build the bootstrap from this checkout, including a mutant when under test.
         venv = self.directory / 'dedicated'
@@ -912,12 +919,117 @@ class Installed(Dune):
         self.assertFalse(marker.exists())
         self.assertEqual(invoke('--version'), core.VERSION)
 
-    def test_kill_at_every_publication(self):
-        dune = self.install_entry()
-        env = dune.parent.parent
+    def arm_faults(self, env):
         site = (env / 'Lib' if os.name == 'nt' else env / 'lib' / ('python%d.%d' % sys.version_info[:2])) / 'site-packages'
         shutil.copyfile(Path(__file__).with_name('cli_fault.py'), site / 'cli_fault.py')
         (site / 'controlled.pth').write_bytes(b'import cli_fault\n')
+
+    def test_first_pending(self):
+        from n02_process import invoke, paused, planned, success
+        dune = self.install_entry()
+        env = dune.parent.parent
+        state = env / '.dune-cli'
+        scope = ['--agent', 'codex', '--global', '--agent-home', self.codex, '--home', self.home]
+        backup = json.loads(success(dune, 'install', *scope))['backup']
+        self.assertFalse(state.exists())
+        with paused(dune, 'writer'):
+            self.assertTrue(json.loads(success(dune, 'upgrade', '--status'))['writer'])
+            self.assertEqual(success(dune, '--version'), core.VERSION)
+            self.assertIn('agents', json.loads(success(dune, 'diagnose', '--all', '--home', self.home)))
+            self.assertEqual(json.loads(success(dune, 'recovery', '--home', self.home,
+                                                '--backup', backup))['phase'], 'complete')
+            restore = invoke(dune, 'restore', *scope, '--backup', backup)
+            self.assertEqual(restore.returncode, 1)
+            self.assertIn('writer busy', restore.stderr)
+            self.assertTrue((self.codex / 'hooks.json').exists())
+
+        self.arm_faults(env)
+        flags = planned(dune, bundle(self.directory))
+        trace = self.directory / 'trace'
+        killed = invoke(dune, *flags, env=dict(os.environ, DUNE_TEST_STEP='0',
+                        DUNE_TEST_TRACE=str(trace), DUNE_TEST_FAULT='kill'))
+        self.assertEqual(killed.returncode, 77 if os.name == 'nt' else -9, killed.stderr)
+        self.assertEqual(trace.read_text(encoding='utf8').splitlines()[-1], 'atomic_bytes:active.json')
+        self.assertFalse((state / 'active.json').exists())
+        report = json.loads(success(dune, 'upgrade', '--status'))
+        self.assertFalse(report['writer'])
+        self.assertFalse(report['canContinue'])
+        tx, = report['pending']
+        self.assertEqual(success(dune, '--version'), core.VERSION)
+        dest = self.directory / 'fresh'
+        fresh = ['--agent', 'codex', '--global', '--agent-home', dest / 'codex', '--home', dest / 'home']
+        for command in (['update', '--check'], ['install']):
+            result = invoke(dune, *command, *fresh)
+            self.assertEqual(result.returncode, 1, command)
+            self.assertIn('Interrupted or concurrent', result.stderr)
+            self.assertFalse(dest.exists())
+        success(dune, 'restore', *scope, '--backup', backup)
+        self.assertFalse((self.codex / 'hooks.json').exists())
+        success(dune, 'upgrade', '--rollback', tx)
+        self.assertTrue(json.loads(success(dune, 'upgrade', '--status'))['canContinue'])
+        success(dune, 'install', *fresh)
+        success(dune, *flags)
+        self.assertEqual(success(dune, '--version'), '0.4.0-rc.1')
+
+    def test_interleavings(self):
+        from n02_process import actor, invoke, paused, planned, success
+        dune = self.install_entry()
+        state = dune.parent.parent / '.dune-cli'
+
+        def scope(name):
+            dest = self.directory / name
+            return ['--agent', 'codex', '--global', '--agent-home', dest / 'codex', '--home', dest / 'home']
+
+        def excluded(name):
+            with paused(dune, 'writer'):
+                for args in (['update', '--check'], ['install']):
+                    result = invoke(dune, *args, *scope(name))
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn('writer busy', result.stderr)
+                    self.assertFalse((self.directory / name).exists())
+
+        excluded('first')
+        a = bundle(self.directory)
+        flags = planned(dune, a)
+        tx = json.loads(success(dune, *flags))['transaction']
+        excluded('active')
+        pointer = (state / 'active.json').read_bytes()
+        slot = state / 'slots' / json.loads(pointer)['slot']
+        expected = json.loads(a.manifest.read_bytes())['core']
+        rollback = ['upgrade', '--rollback', tx]
+        for case in ('A', 'B', 'C', 'child'):
+            mode = ['child', slot] if case == 'child' else ['select']
+            with paused(dune, *mode, 'install', *scope(case)):
+                self.assertFalse((self.directory / case).exists())
+                if case == 'A':
+                    attempt = subprocess.run(actor(dune, 'writer'), input='resume\n',
+                                             capture_output=True, text=True, timeout=30)
+                    self.assertEqual(attempt.returncode, 19, case)
+                    self.assertIn('CLI writer busy', attempt.stderr)
+                elif case in ('B', 'child'):
+                    attempt = invoke(dune, *rollback)
+                    self.assertEqual(attempt.returncode, 1, case)
+                    self.assertIn('CLI writer busy', attempt.stderr)
+                else:
+                    # Shared readers can enter while the first operation waits.
+                    success(dune, 'update', '--check', *scope('parallel'))
+            self.assertEqual((state / 'active.json').read_bytes(), pointer)
+            self.assertEqual(success(dune, '--version'), a.version)
+            installed = list((self.directory / case).rglob('core.py'))
+            self.assertEqual([core.digest(p.read_bytes()) for p in installed], [expected])
+        success(dune, *rollback)
+        self.assertEqual(success(dune, '--version'), core.VERSION)
+        # A parent killed before its child acquires the lock may leave a stale request.
+        stale = subprocess.run(actor(dune, 'stale', slot, 'install', *scope('stale')),
+                               capture_output=True, text=True, timeout=45)
+        self.assertEqual(stale.returncode, 1)
+        self.assertIn('selection changed', stale.stderr)
+        self.assertFalse((self.directory / 'stale').exists())
+
+    def test_kill_at_every_publication(self):
+        dune = self.install_entry()
+        env = dune.parent.parent
+        self.arm_faults(env)
         state = env / '.dune-cli'
 
         def call(*args):
@@ -926,7 +1038,7 @@ class Installed(Dune):
             return proc.stdout.strip()
 
         def upgrade_to(version):
-            a = bundle(self.directory, version)
+            a = bundle(self.directory, version, lifetime=1800)
             flags = ['upgrade', '--version', version, '--manifest', a.manifest,
                      '--pin', a.pin, '--wheel', a.wheel]
             return [*flags, '--plan-id', json.loads(call(*flags, '--check'))['planId']]
@@ -937,7 +1049,9 @@ class Installed(Dune):
         flags = upgrade_to('0.5.0')
         trace = self.directory / 'trace'
         seen = set()
+        deadline = time.monotonic() + 1500
         for n in range(1, 130):
+            self.assertLess(time.monotonic(), deadline, 'fault campaign exceeded 25 minutes')
             shutil.rmtree(state)
             shutil.copytree(saved, state)
             trace.write_bytes(b'')

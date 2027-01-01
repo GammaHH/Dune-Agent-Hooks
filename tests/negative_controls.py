@@ -1592,7 +1592,13 @@ def classify(test, result, *, baseline):
 
 # Update controls use the same isolated baseline and assertion-only kill classification.
 UPDATE_CONTROLS = [
-    ('r1-entry', 'cli', '            if active:', '            if False:', 'Installed.test_real_entry'),
+    ('n02-pending', 'upgrade', 'if not recovery:', 'if not recovery and pointer is not None:',
+     'Installed.test_first_pending'),
+    ('n02-parent', 'cli', 'with upgrade.command_lock(argv):',
+     'with upgrade.command_lock(argv):\n                pass\n            if True:', 'Installed.test_interleavings'),
+    ('n02-child', 'upgrade', 'with command_lock(argv):', 'if True:', 'Installed.test_interleavings'),
+    ('n02-reselect', 'upgrade', 'selected == Path(slot)', 'True', 'Installed.test_interleavings'),
+    ('r1-entry', 'cli', '                if active:', '                if False:', 'Installed.test_real_entry'),
     ('r1-effective', 'upgrade', "check.stdout.decode().strip() == record['version']", "True",
      'Slots.test_effective_probe'),
     ('r1-consent', 'upgrade', "report['planId'] == args.plan_id", "True", 'Slots.test_consent_and_drift'),
@@ -1616,7 +1622,7 @@ UPDATE_CONTROLS = [
      'Plans.test_legacy_system_python'),
     ('r1-registration', 'updates', "('claude', root) in affected", 'False', 'Plans.test_matching_unregistered_document'),
     ('r1-history', 'upgrade', 'phase = historical(entry)', "phase = 'manual'", 'Slots.test_closed_history_phase'),
-    ('r1-readers', 'upgrade', 'with writer_lock(inspect=True):', 'with writer_lock():', 'Slots.test_readers_and_writer'),
+    ('r1-readers', 'upgrade', 'with writer_lock(inspect=True):\n            return False', 'with writer_lock():\n            return False', 'Slots.test_readers_and_writer'),
     ('all-scope-barrier', 'updates', '    blocked = list(issues)', '    blocked = []',
      'Plans.test_unregistered_blocks_every_batch_write'),
     ('create-consent', 'updates', "    if (report['requiresPlanId'] or args.plan_id is not None)",

@@ -1222,10 +1222,12 @@ def main(argv=None, ask=input, interactive=None, *, bootstrap=True):
         try:
             if argv[:1] == ['upgrade']:
                 return upgrade.run(parser().parse_args(argv))
-            recovery = bool(argv and argv[0] in ('--version', 'diagnose', 'recovery', 'restore'))
-            active = upgrade.active_slot(recovery=recovery)
-            if active:
-                return upgrade.forward(active, argv)
+            with upgrade.command_lock(argv):
+                recovery = bool(argv and argv[0] in (*upgrade.READ_RECOVERY, 'restore'))
+                active = upgrade.active_slot(recovery=recovery)
+                if active:
+                    return upgrade.forward(active, argv)
+                return main(argv, ask, interactive, bootstrap=False)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
             print('dune: ' + str(error) + '. Inspect dune upgrade --status', file=sys.stderr)
             return 1

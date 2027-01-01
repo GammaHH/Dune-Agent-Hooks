@@ -1,5 +1,25 @@
 # Development checkpoint
 
+## DUNE-CLI-UPDATE-01-R2 | N02 concurrency
+
+R1 base a58dc46. The installed bootstrap now holds a shared venv lock from
+selection through dispatch. A forwarded interpreter independently reacquires
+protection and verifies the selection before loading the slot. The first
+upgrade uses the same lock before a pointer or state directory exists.
+Read-only emergency commands remain available. Hook restore shares the CLI
+lock and still uses the separate Hook transaction.
+
+Installed regressions cover live writers, termination before the first pointer,
+recovery and retry, writer/rollback interleavings, concurrent readers and
+stale forwarding. The installed fixture isolates PYTHONPATH. The extended
+expiry applies only to the bounded fault campaign. The product expiry gate
+and expired-manifest test remain in place.
+
+Windows and Linux reproduced the R1 races using local process barriers and
+passed the targeted corrections. Original dot FINAL and addendum replay,
+exact-head CI and independent acceptance remain separate evidence gates.
+No change to N09 evidence limits or deferred release work.
+
 ## DUNE-CLI-UPDATE-01-R1 | Delta review candidate
 
 Reviewed baseline 33c71d3. N01–N07 cover journal publication, kernel writer locks,
