@@ -20,6 +20,14 @@ passed the targeted corrections. Original dot FINAL and addendum replay,
 exact-head CI and independent acceptance remain separate evidence gates.
 No change to N09 evidence limits or deferred release work.
 
+CI run 53140460523 exposed a recursive call to the public CLI entry in
+4130921. The bootstrap now dispatches locally under the existing shared
+lock. Both Ubuntu jobs reported the same discovery failures. The isolated
+Linux reproduction matched all three failures and seven errors. The corrected
+discovery and installed-entry suites passed 54 tests each on Windows and
+Linux. The early-unlock control now targets the internal dispatch call.
+The two-round cross-review ended at 4130921, before this CI repair.
+
 ## DUNE-CLI-UPDATE-01-R1 | Delta review candidate
 
 Reviewed baseline 33c71d3. N01–N07 cover journal publication, kernel writer locks,

@@ -1227,10 +1227,15 @@ def main(argv=None, ask=input, interactive=None, *, bootstrap=True):
                 active = upgrade.active_slot(recovery=recovery)
                 if active:
                     return upgrade.forward(active, argv)
-                return main(argv, ask, interactive, bootstrap=False)
+                return _dispatch(argv, ask, interactive)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
             print('dune: ' + str(error) + '. Inspect dune upgrade --status', file=sys.stderr)
             return 1
+    return _dispatch(argv, ask, interactive)
+
+
+def _dispatch(argv, ask, interactive):
+    """Run one selected command without re-entering the public CLI entry point."""
     args = parser().parse_args(argv)
     tty = sys.stdin.isatty() if interactive is None else interactive
     try:
