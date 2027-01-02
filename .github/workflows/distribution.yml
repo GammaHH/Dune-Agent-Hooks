@@ -36,7 +36,7 @@ jobs:
         run: python -X utf8 -m unittest discover -s tests -p "test_*.py" -v
       - if: matrix.suite == 'release'
         working-directory: tests
-        run: python -X utf8 -m unittest -v test_cli_update test_releases test_release_tools test_windows_setup
+        run: python -X utf8 -m unittest -v test_cli_update test_releases test_release_tools test_windows_setup test_winget
   windows-package:
     runs-on: windows-2025
     timeout-minutes: 45
@@ -72,6 +72,9 @@ jobs:
           python -X utf8 tools/release/uat_prepare.py --out C:\DuneSite --port 8765 --runtime "$env:RUNNER_TEMP/tools/python.nupkg" --innosetup "$env:RUNNER_TEMP/tools/innosetup.nupkg"
           if ($LASTEXITCODE) { throw 'Cannot prepare the UAT packages' }
           ./tools/release/Invoke-WindowsUat.ps1 -Site C:\DuneSite -Port 8765 -Evidence C:\DuneEvidence -DisposableMachine
+      - name: WinGet acceptance with local candidate manifests
+        shell: pwsh
+        run: ./tools/release/Invoke-WinGetUat.ps1 -Site C:\DuneSite -Port 8766 -Evidence C:\DuneEvidence -DisposableMachine
       - uses: actions/upload-artifact@v4
         if: always()
         with:

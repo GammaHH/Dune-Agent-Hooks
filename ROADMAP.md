@@ -26,7 +26,8 @@ Project approvals and native hook trust remain explicit user decisions.
   release discovery, the per-user Windows installer and their reproducible build. The
   production trust root is empty, so online upgrades stay closed. The owner still decides
   the first release version, its one-line Core version change, the public license, the
-  signer and every publication. Activation stays separate, with no background updates
+  signer and every publication. [WinGet](docs/winget.md) reuses the same installer and
+  has candidate manifests only. Activation stays separate, with no background updates
   or implicit adoption of existing hooks.
 
 ## Native acceptance and rollout

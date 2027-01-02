@@ -4,6 +4,7 @@
 
 - Discover signed releases on request with `dune upgrade`, or verify one offline with `--bundle`.
 - Add a per-user Windows x64 installer that carries its own Python and keeps hook interpreters in place.
+- Prepare WinGet manifests from the same installer. Nothing has been submitted.
 - Keep online upgrades closed until a production trust root is reviewed into `trust.py`.
 
 ## 0.3.0-rc.4 (unreleased) - Decision evidence and recovery

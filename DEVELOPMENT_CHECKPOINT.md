@@ -1,5 +1,13 @@
 # Development checkpoint
 
+## DUNE-WINGET-01 | Candidate package GammaHH.Dune
+
+WinGet reuses the release installer. It owns the installer, bundled Python and
+bootstrap. `dune upgrade` owns the slot inside one bootstrap. A newer slot or an
+unfinished transaction keeps the current command. Candidate manifests accept only
+a loopback URL. Public asset, submission and index checks are NOT RUN. See
+[WinGet](docs/winget.md).
+
 ## DUNE-CLI-DISTRIBUTION-01 | Signed releases and Windows installer
 
 Base 851f1ee. `core.py` is unchanged at SHA-256 0393b4bf. Online and bundle
