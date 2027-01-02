@@ -1592,6 +1592,14 @@ def classify(test, result, *, baseline):
 
 # Update controls use the same isolated baseline and assertion-only kill classification.
 UPDATE_CONTROLS = [
+    ('uat-remnant', 'updates', 'if path in restored:', 'if False:', 'Plans.test_restore_inventory'),
+    ('uat-unknown', 'updates', 'if path in restored:', 'if True:', 'Plans.test_restore_inventory'),
+    ('uat-scope', 'updates', 'broad |= bool(others)', 'broad |= False', 'Plans.test_restore_scope_warning'),
+    ('uat-restored', 'updates', 'Already restored. No further restore needed.', 'Use dune restore again.',
+     'Plans.test_recovery_advice'),
+    ('uat-history', 'upgrade', "item['rollback'] = None", 'pass', 'Installed.test_uat_cycle'),
+    ('uat-launcher', 'cli', "launcher = _forward_origin['launcher']", "launcher = '-c'", 'Installed.test_uat_cycle'),
+    ('uat-slot', 'cli', "'kind': 'managed-slot'", "'kind': 'source'", 'Installed.test_uat_cycle'),
     ('n02-anchor', 'upgrade', 'stack.enter_context(kernel_lock(anchor, inspect, anchor=True))',
      'pass', 'Installed.test_interleavings'),
     ('n02-bootstrap', 'cli', '                return _dispatch(argv, ask, interactive)',

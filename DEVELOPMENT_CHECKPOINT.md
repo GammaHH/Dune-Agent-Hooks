@@ -1,5 +1,19 @@
 # Development checkpoint
 
+## DUNE-CLI-UAT-01-R1 | Windows rollback and inventory
+
+Base d28a09e after PRs #33 and #34. Synthetic installed-entry fixtures cover
+the five CLI and Hook stages, both preview scopes, history, blocked rollback
+and launcher provenance. Inventory leaves directories untouched and excludes
+only empty unreferenced releases with restored creation evidence. Restore
+advice uses the affected registered profiles and falls back to both hosts.
+The Core, native trust, approval and release checks remain unchanged.
+
+Windows reproduced all five findings before remediation. Seven targeted negative
+controls accompany the regression suite. Keep the PR in draft pending review,
+exact-head CI and independent acceptance. No existing UAT account, production
+configuration or host session is required. N09 remains a separate evidence gate.
+
 ## DUNE-CLI-UPDATE-01-R2 | N02 concurrency
 
 R1 base a58dc46. The installed bootstrap now holds a shared venv lock from

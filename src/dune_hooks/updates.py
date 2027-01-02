@@ -126,6 +126,32 @@ def hook_info(home, agent, path, registration=None):
     return item
 
 
+def restored_releases(home):
+    """Only a restored creation can account for an absent release. Never delete evidence."""
+    restored = set()
+    backups = core.safe_path(home / 'backups')
+    for directory in sorted(backups.iterdir() if backups.exists() else []):
+        journal = core.read_json(core.safe_path(directory / 'restore.json'))
+        if (journal['schemaVersion'] != 1 or not core.same_home(journal['home'], home)
+                or journal['phase'] not in ('prepared', 'complete', 'restored')):
+            return set()
+        seen = set()
+        for index, entry in enumerate(journal['files']):
+            path = Path(entry['path'])
+            if (not path.is_absolute() or path in seen or entry['backup'] != f'{index}.bin'
+                    or any(x is not None and not re.fullmatch('[a-f0-9]{64}', x)
+                           for x in (entry['before'], entry['after']))):
+                return set()
+            seen.add(path)
+            if path.name != 'core.py' or path.parent.parent != home / 'releases':
+                continue
+            restored.discard(path)
+            if (journal['phase'] == 'restored' and entry['before'] is None
+                    and entry['after'] == path.parent.name):
+                restored.add(path)
+    return restored
+
+
 def inventory(home, args):
     state = core.read_json(core.safe_path(home / 'installation.json'), {'agents': {}})
     hooks, projects, releases, issues = [], [], [], []
@@ -173,9 +199,19 @@ def inventory(home, args):
         except ERRORS as exc:
             issues.append(f'{path}: {exc}')
     release_root = core.safe_path(home / 'releases')
+    pins = {Path(entry['core']) for _, entry in profiles.values() if entry}
+    restored = None
+    uncertain = bool(issues) or (home / 'operation.lock').exists()
     for folder in sorted(release_root.iterdir() if release_root.exists() else []):
         path = folder / 'core.py'
         try:
+            core.safe_path(folder)
+            if (not uncertain and path not in pins and re.fullmatch('[a-f0-9]{64}', folder.name)
+                    and folder.is_dir() and not any(folder.iterdir())):
+                if restored is None:
+                    restored = restored_releases(home)
+                if path in restored:
+                    continue
             body = core.safe_path(path).read_bytes()
             sha = core.digest(body)
             item = {'path': str(path), 'sha256': sha, 'nameMatches': folder.name == sha,
@@ -429,12 +465,63 @@ def run(args, home):
     if pending:
         result['approvalRequired'] = pending
     if result['backup']:
-        result.update(rollback=rollback_command(home, args, scopes, result['backup']), rollbackPrecaution=REVIEW)
+        result.update(rollback=rollback_command(home, args, scopes, result['backup']), rollbackPrecaution=restore_warning(home, result['backup']))
     core.emit({**result, 'action': args.command, 'planId': report['planId'], 'files': report['files'],
                'summary': report['summary'], 'trustReviewRequired': report['nativeReviewRequired'],
                'ownership': 'global checker never yields to legacy declarations',
-               'phase': 'verified', 'next': REVIEW if result['changed'] else 'No change'})
+               'phase': 'verified', 'next': result.get('rollbackPrecaution', 'No change')})
     return 0
+
+
+def restore_warning(home, backup):
+    """Scope advice only. The locked restore still validates every preimage and target."""
+    try:
+        backup = core.safe_path(backup)
+        if backup.parent != home / 'backups':
+            return REVIEW
+        journal = core.read_json(core.safe_path(backup / 'restore.json'))
+        if (journal['schemaVersion'] != 1 or journal['phase'] != 'complete'
+                or not core.same_home(journal['home'], home)
+                or any(f['backup'] != f'{i}.bin' for i, f in enumerate(journal['files']))):
+            return REVIEW
+        manifest = home / 'installation.json'
+        files = {Path(f['path']): f for f in journal['files']}
+        entry = files[manifest]
+        current = core.snapshot(manifest)
+        if len(files) != len(journal['files']) or core.fingerprint(current) != entry['after']:
+            return REVIEW
+        states = [core.strict_json(current.decode('utf-8-sig'))] if current else []
+        if entry['before']:
+            old = core.safe_path(backup / entry['backup'])
+            previous = core.snapshot(old)
+            if old.parent != backup or core.fingerprint(previous) != entry['before']:
+                return REVIEW
+            states.append(core.strict_json(previous.decode('utf-8-sig')))
+        profiles = set()
+        for state in states:
+            for host, reg in [*state['agents'].items(),
+                              *(('claude', r) for r in state.get('claudeProjects', {}).values())]:
+                if (host not in core.AGENTS or not core.valid_registration(reg)
+                        or not core.binding(reg, Path(reg['path']), home, host)):
+                    return REVIEW
+                profiles.add((host, Path(reg['path']), Path(reg['core'])))
+        affected = {(host, path, pin) for host, path, pin in profiles if path in files or pin in files}
+        if not affected:
+            return REVIEW
+        details = []
+        broad = len(affected) > 1
+        for host, path, pin in sorted(affected):
+            others = sorted({f'{h} {p}' for h, p, c in profiles if c == pin and p != path})
+            broad |= bool(others)
+            details.append(f'{host} profile {path}, Core {pin}, shared registered profiles: '
+                           + (', '.join(others) or 'none'))
+        precaution = REVIEW if broad else (
+            f'Close all {host} sessions using this profile or Core before restore. '
+            'If isolation is uncertain, close all Codex and Claude sessions. Retain the outgoing release. '
+            'Review Stop and SubagentStop and recheck project approvals.')
+        return precaution + ' Affected: ' + ' | '.join(details)
+    except ERRORS:
+        return REVIEW
 
 
 def recovery(home, backup):
@@ -468,4 +555,5 @@ def recovery(home, backup):
         issues.append('Completed transaction no longer matches installed state')
     return {'phase': phase, 'files': items, 'issues': issues, 'manualReview': bool(issues),
             'canContinue': not issues and phase != 'prepared', 'rollbackPreimagesIntact': not issues,
-            'next': 'Owner review required' if issues else 'Use dune restore with the original explicit scope and backup.'}
+            'next': ('Owner review required' if issues else 'Already restored. No further restore needed.'
+                     if phase == 'restored' else 'Use dune restore with the original explicit scope and backup.')}

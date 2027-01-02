@@ -400,8 +400,8 @@ def cmd_install(args, home, ask, tty):
             flags = f'--agent {args.agent} --global' + (f' --agent-home "{args.agent_home}"' if args.agent_home else '')
         else:
             flags = f'--agent {args.agent} --project "{(claude_projects or codex_projects)[0]}"'
-        result['rollbackPrecaution'] = ('Close all Codex and Claude sessions before restore. Retain the outgoing '
-                                        'release and inspect native trust again after rollback.')
+        from .updates import restore_warning
+        result['rollbackPrecaution'] = restore_warning(home, result['backup'])
         result['rollback'] = f"dune restore {flags} --backup \"{result['backup']}\""
         if args.home:
             result['rollback'] += f' --home "{home}"'
@@ -411,8 +411,8 @@ def cmd_install(args, home, ask, tty):
 
 def cmd_restore(args, home, ask, tty):
     codex, claude, claude_projects, codex_projects = targets(args, home, 'restore')
-    print('Close all Codex and Claude sessions before rollback. Review native hooks again afterwards.',
-          file=sys.stderr)
+    from .updates import restore_warning
+    print(restore_warning(home, args.backup), file=sys.stderr)
     emit(core.restore(args.backup, home, codex, claude, (), claude_projects, codex_projects))
     return 0
 
@@ -855,6 +855,9 @@ def aligned_distribution(owner):
     return __version__ == core.VERSION and (owner['kind'] == 'source' or expected == owner['version'])
 
 
+_forward_origin = None
+
+
 def path_report():
     running = Path(core.__file__).read_bytes()
     installations = [describe_launcher(launcher, running) for launcher in launchers()]
@@ -874,16 +877,22 @@ def path_report():
     if found and (not installations or Path(found).absolute() != Path(installations[0]['command']).absolute()):
         warnings.append('PATH resolution differs from the absolute candidates. Use a reviewed absolute launcher.')
     owner = distribution()
+    launcher = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] not in ('', '-c', '-m') else None
+    if _forward_origin:
+        launcher = _forward_origin['launcher']
+        owner = {'kind': 'managed-slot', 'name': 'dune-agent-hooks', 'version': core.VERSION}
     if not aligned_distribution(owner):
         warnings.append('Package, CLI or Core versions differ. Repair the installation before updating.')
     folders = {sysconfig.get_path('scripts'), sysconfig.get_path('scripts', os.name + '_user')}
     report = {'onPath': bool(found), 'command': found, 'scriptsDirectories': sorted(folders),
-              'running': {'launcher': os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else None,
+              'running': {'launcher': launcher,
                           'interpreter': sys.executable, 'core': str(Path(core.__file__).resolve()), 'version': core.VERSION,
                           'coreSha256': core.digest(running), 'distribution': owner,
                           'cliSha256': core.digest(Path(__file__).read_bytes()),
                           'packageAligned': aligned_distribution(owner)},
               'installations': installations, 'duplicates': len(installations) > 1, 'warnings': warnings}
+    if _forward_origin:
+        report['running']['bootstrapDistribution'] = _forward_origin['bootstrap']
     if not found:
         report['hint'] = 'dune is not on PATH; add one of scriptsDirectories (tools/Install-Dune.ps1 -CheckOnly explains)'
     return report
