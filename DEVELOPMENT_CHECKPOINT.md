@@ -9,6 +9,11 @@ changed files through a continuous journal chain. Core and the writer format
 remain frozen. The two healthy controls and three restored files are required
 alongside the failure cases. Keep PR #35 in draft pending CI and independent review.
 
+Review of c63b613 identified the same risk before restoration. The isolated
+complete and prepared truncations failed at one and two remaining entries.
+Recovery now requires corroboration before recommending restore. A standalone
+Core repair can still inform the history of other transactions.
+
 Schema v1 cannot prove omission of a self-consistent subset without independent
 evidence. Release-only repairs lacking corroborating records require review.
 For CTO decision only, a future writer could bind the ordered targets, count

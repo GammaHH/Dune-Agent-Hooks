@@ -134,6 +134,9 @@ def history_evidence(home, backup, journal=None):
     backup = core.safe_path(backup)
     if backup.parent != home / 'backups':
         raise ValueError('Backup outside this home')
+    # A complete single-file repair can inform later history, but is not
+    # sufficient evidence to recommend rolling back that repair itself.
+    requested = journal is not None
     if journal is None:
         journal = core.read_json(core.safe_path(backup / 'restore.json'))
     if (not isinstance(journal, dict) or type(journal.get('schemaVersion')) is not int
@@ -165,7 +168,7 @@ def history_evidence(home, backup, journal=None):
         raise ValueError('Journal and backup contents disagree')
     # A v1 release creation alone cannot distinguish a repair from a cut-off
     # install. Require corroborating profile and registration changes for the exception.
-    if created_release and journal['phase'] == 'restored':
+    if created_release and (requested or journal['phase'] == 'restored'):
         if (home / 'installation.json' not in paths
                 or not any(p.name in ('hooks.json', 'settings.json', 'settings.local.json') for p in paths)):
             raise ValueError('Insufficient release history: missing profile or registration change')
@@ -238,6 +241,7 @@ def inventory(home, args):
     release_root = core.safe_path(home / 'releases')
     pins = {Path(entry['core']) for _, entry in profiles.values() if entry}
     restored = None
+    history_checked = False
     uncertain = bool(issues) or (home / 'operation.lock').exists()
     for folder in sorted(release_root.iterdir() if release_root.exists() else []):
         path = folder / 'core.py'
@@ -246,6 +250,7 @@ def inventory(home, args):
             if (not uncertain and path not in pins and re.fullmatch('[a-f0-9]{64}', folder.name)
                     and folder.is_dir() and not any(folder.iterdir())):
                 if restored is None:
+                    history_checked = True
                     restored = restored_releases(home)
                 if path in restored:
                     continue
@@ -267,7 +272,7 @@ def inventory(home, args):
                               if (path := Path(item.strip('"')) / name).is_file()]
     return {'cli': report, 'hooks': hooks, 'projects': projects, 'releases': releases, 'issues': issues,
             'multipleCores': len({r['sha256'] for r in releases}) > 1,
-            'historyScope': HISTORY_SCOPE,
+            'remnantHistoryCheckAttempted': history_checked, 'historyScope': HISTORY_SCOPE,
             'coverage': 'Current PATH, default or explicit profiles, registered and named roots only',
             'trust': 'unverified', 'writes': 'none'}
 
@@ -584,12 +589,13 @@ def recovery(home, backup):
     backup = core.safe_path(backup)
     if backup.parent != home / 'backups':
         raise ValueError('Backup outside this home')
-    phase = 'unknown'
+    journal = core.read_json(core.safe_path(backup / 'restore.json'))
+    if (not isinstance(journal, dict) or not core.same_home(journal.get('home'), home)
+            or journal.get('schemaVersion') != 1):
+        raise ValueError('Invalid journal')
+    phase = journal['phase']
     issues, items = [], []
     try:
-        journal = core.read_json(core.safe_path(backup / 'restore.json'))
-        if isinstance(journal, dict) and journal.get('phase') in ('prepared', 'complete', 'restored'):
-            phase = journal['phase']
         history_evidence(home, backup, journal)
         now = {Path(f['path']): core.fingerprint(core.snapshot(Path(f['path']))) for f in journal['files']}
         before = {Path(f['path']): f['before'] for f in journal['files']}

@@ -103,6 +103,7 @@ class Plans(Dune):
                 if extra.exists():
                     extra.unlink()
                 damaged = not case.startswith('valid')
+                self.assertTrue(inv['remnantHistoryCheckAttempted'])
                 self.assertEqual(rec['phase'], 'restored')
                 self.assertEqual(bool(inv['issues']), damaged)
                 self.assertEqual(bool(rec['issues']), damaged)
@@ -110,6 +111,36 @@ class Plans(Dune):
                 self.assertEqual(rec['rollbackPreimagesIntact'], not damaged)
                 self.assertEqual(rec['canContinue'], not damaged)
                 self.assertEqual('Already restored' in rec['next'], not damaged)
+
+    def test_history_before_restore(self):
+        backup = Path(json.loads(self.ok('install', *self.scope))['backup'])
+        journal = backup / 'restore.json'
+        full = core.read_json(journal)
+        self.assertFalse(list(backup.glob('*.bin')))
+        for phase in ('complete', 'prepared'):
+            for keep in (1, 2, 3):
+                with self.subTest(phase=phase, keep=keep):
+                    core.save(journal, dict(full, phase=phase, files=full['files'][:keep]))
+                    before = self.files()
+                    rec = json.loads(self.ok('recovery', '--backup', backup))
+                    self.assertEqual(before, self.files())
+                    self.assertEqual(rec['phase'], phase)
+                    self.assertEqual(rec['manualReview'], keep != 3)
+                    self.assertEqual(rec['rollbackPreimagesIntact'], keep == 3)
+                    self.assertEqual('Use dune restore' in rec['next'], keep == 3)
+        core.save(journal, dict(full, home=str(self.directory)))
+        self.rejected('recovery', '--backup', backup)
+        core.save(journal, dict(full, schemaVersion=99))
+        self.rejected('recovery', '--backup', backup)
+        core.save(journal, full)
+        # A later repair of just a missing Core is valid history, but by
+        # itself cannot prove the scope for a rollback recommendation.
+        pin = Path(full['files'][0]['path'])
+        pin.unlink()
+        repair = json.loads(self.ok('install', *self.scope))['backup']
+        self.assertEqual(len(core.read_json(Path(repair) / 'restore.json')['files']), 1)
+        self.assertFalse(json.loads(self.ok('inventory'))['issues'])
+        self.assertTrue(updates.recovery(self.home, Path(repair))['manualReview'])
 
     def test_history_without_preimages(self):
         backup = Path(json.loads(self.ok('install', *self.scope))['backup'])
