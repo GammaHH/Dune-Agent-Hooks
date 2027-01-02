@@ -41,31 +41,39 @@ var
   Failed: Boolean;
   Notes: String;
 
-function RunSetup(Folder, Arguments: String; var Output: String): Boolean;
+{ Lines keep their Unicode text. A TStringList would convert them to the system ANSI code page. }
+function RunSetup(Folder, Arguments: String; var Lines: TArrayOfString): Boolean;
 var
   Code: Integer;
   ResultFile: String;
-  Lines: TArrayOfString;
-  Index: Integer;
 begin
   ResultFile := ExpandConstant('{tmp}\dune-result.txt');
   DeleteFile(ResultFile);
+  SetArrayLength(Lines, 0);
   Result := Exec(Folder + '\runtime\python.exe', '-I -B -X utf8 "' + Folder + '\setup_dune.py" ' + Arguments +
     ' --app "' + ExpandConstant('{app}') + '" --result "' + ResultFile + '"', Folder, SW_HIDE, ewWaitUntilTerminated, Code)
     and (Code = 0);
-  Output := '';
-  if LoadStringsFromFile(ResultFile, Lines) then
-    for Index := 0 to GetArrayLength(Lines) - 1 do
-      Output := Output + Lines[Index] + #13#10;
+  LoadStringsFromFile(ResultFile, Lines);
+end;
+
+function Joined(Lines: TArrayOfString): String;
+var
+  Index: Integer;
+begin
+  Result := '';
+  for Index := 0 to GetArrayLength(Lines) - 1 do
+    Result := Result + Lines[Index] + #13#10;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Folder: String;
+  Lines: TArrayOfString;
 begin
   if CurStep = ssPostInstall then begin
     Folder := ExpandConstant('{app}\versions\{#Id}');
-    Failed := not RunSetup(Folder, 'install --id "{#Id}" --version "{#Version}" --wheel "' + Folder + '\{#Wheel}"', Notes);
+    Failed := not RunSetup(Folder, 'install --id "{#Id}" --version "{#Version}" --wheel "' + Folder + '\{#Wheel}"', Lines);
+    Notes := Joined(Lines);
     Log('Dune setup: ' + Notes);
     if Failed then
       SuppressibleMsgBox('Dune was not activated.' #13#10 + Notes, mbError, MB_OK, IDOK);
@@ -106,27 +114,19 @@ end;
 
 procedure Withdraw;
 var
-  Lines: TStringList;
-  Output, Prefix: String;
+  Lines: TArrayOfString;
   Index: Integer;
 begin
   if not FileExists(LatestFolder + '\runtime\python.exe') then Exit;
-  if not RunSetup(LatestFolder, 'uninstall', Output) then begin
-    Log('Dune uninstall refused: ' + Output);
-    SuppressibleMsgBox('Dune was not uninstalled.' #13#10 + Output, mbError, MB_OK, IDOK);
+  if not RunSetup(LatestFolder, 'uninstall', Lines) then begin
+    Log('Dune uninstall refused: ' + Joined(Lines));
+    SuppressibleMsgBox('Dune was not uninstalled.' #13#10 + Joined(Lines), mbError, MB_OK, IDOK);
     Abort;
   end;
-  Log('Dune versions to remove: ' + Output);
-  Prefix := Uppercase(ExpandConstant('{app}\versions\'));
-  Lines := TStringList.Create;
-  try
-    Lines.Text := Output;
-    for Index := 0 to Lines.Count - 1 do
-      if (Pos(Prefix, Uppercase(Lines[Index])) = 1) and (Length(Lines[Index]) > Length(Prefix)) and (Pos('..', Lines[Index]) = 0) then
-        RemoveVersion(Lines[Index]);
-  finally
-    Lines.Free;
-  end;
+  { Folder names only, so nothing outside the versions folder can be addressed. }
+  for Index := 0 to GetArrayLength(Lines) - 1 do
+    if (Lines[Index] <> '') and (Pos('\', Lines[Index]) = 0) and (Pos('..', Lines[Index]) = 0) and (Pos(':', Lines[Index]) = 0) then
+      RemoveVersion(ExpandConstant('{app}\versions\') + Lines[Index]);
   if FileExists(ExpandConstant('{app}\RETAINED.txt')) then
     SuppressibleMsgBox('Some runtime files were kept because hooks may still use them. See ' +
       ExpandConstant('{app}\RETAINED.txt'), mbInformation, MB_OK, IDOK);

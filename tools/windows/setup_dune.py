@@ -240,7 +240,7 @@ def hook_texts(profile, environment):
 
 
 def uninstall(app, store, profile, environment):
-    """Withdraw the command and list the version folders the shell may delete. Hook interpreters stay."""
+    """Withdraw the command and list the version folders the installer shell may delete. Hook interpreters stay."""
     versions = sorted(p for p in (app / 'versions').iterdir() if p.is_dir()) if (app / 'versions').is_dir() else []
     try:
         def plain(value):
@@ -298,7 +298,7 @@ def main(argv=None, store=None):
             lines = [report['activation']]
         else:
             report = uninstall(app, store, Path.home(), os.environ)
-            lines = report['remove']
+            lines = [Path(p).name for p in report['remove']]
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         report, lines, code = {'error': str(error)}, [str(error)], 1
     if args.result:

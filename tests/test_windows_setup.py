@@ -215,7 +215,7 @@ class Lifecycle(Folder):
         self.assertEqual(deployed, {p: p.read_bytes() for p in deployed})
         raw = (self.base / 'result.txt').read_bytes()
         self.assertTrue(raw.startswith(b'\xef\xbb\xbf'))
-        self.assertEqual(raw.decode('utf-8-sig'), result['remove'][0])
+        self.assertEqual(raw.decode('utf-8-sig'), '0.6.0')
         retained = self.app / 'versions/0.5.0/cli/Scripts/dune.exe'
         self.assertEqual(self.run_dune('--version', launcher=retained), '0.5.0')
         # Once the hooks are removed with the retained command, nothing holds the runtime any more.
