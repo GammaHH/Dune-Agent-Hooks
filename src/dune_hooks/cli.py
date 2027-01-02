@@ -1082,7 +1082,7 @@ def parser():
     audit.add_argument('--claude-home', type=Path)
     status = sub.add_parser('recovery', parents=[common], help='inspect recoverability without changing files')
     status.add_argument('--backup', type=Path, required=True)
-    upgrade = sub.add_parser('upgrade', help='check or switch an independently pinned offline wheel')
+    upgrade = sub.add_parser('upgrade', help='check or switch to a signed release or an independently pinned wheel')
     upgrade.set_defaults(home=None)
     upgrade.add_argument('--check', action='store_true')
     upgrade.add_argument('--version')
@@ -1090,6 +1090,8 @@ def parser():
     upgrade.add_argument('--pin', help='independent SHA-256 of the approved release manifest')
     upgrade.add_argument('--wheel', type=Path)
     upgrade.add_argument('--plan-id')
+    upgrade.add_argument('--channel', choices=('stable', 'preview'), help='signed release channel (default stable)')
+    upgrade.add_argument('--bundle', type=Path, help='folder with a signed release, verified without network access')
     upgrade.add_argument('--rollback', metavar='TRANSACTION')
     upgrade.add_argument('--status', action='store_true')
     restore = sub.add_parser('restore', parents=[common, where], help='roll back one backup after closing all Codex and Claude sessions')
@@ -1230,7 +1232,7 @@ def main(argv=None, ask=input, interactive=None, *, bootstrap=True):
         from . import upgrade
         try:
             if argv[:1] == ['upgrade']:
-                return upgrade.run(parser().parse_args(argv))
+                return upgrade.run(parser().parse_args(argv), ask, interactive)
             with upgrade.command_lock(argv):
                 recovery = bool(argv and argv[0] in (*upgrade.READ_RECOVERY, 'restore'))
                 active = upgrade.active_slot(recovery=recovery)

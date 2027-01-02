@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = '1533db21281fa97ee6bdf9cf4f64d515dfad7d55'
 BASE_CORE_SHA256 = 'cd13cf1cf487d5a51e35ec288451e8cc39e1380027d1b5d554c2a55e7eb1bc31'  # Stage 5 Core, the historical baseline
 BASE_MODULES = {'__init__', '__main__', 'cli', 'core', 'lifecycle', 'proposals'}
-CANDIDATE_MODULES = BASE_MODULES | {'updates', 'upgrade'}
+CANDIDATE_MODULES = BASE_MODULES | {'updates', 'upgrade', 'releases', 'trust'}
 TEMPLATES = ('bin/dune.js', 'bin/dune-npm.js', 'lib/discover.js', 'lib/manifest.js', 'python/dune_entry.py')
 
 

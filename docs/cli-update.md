@@ -1,5 +1,7 @@
 # 用 dune 管理更新與復原
 
+簽署版本的安裝與線上更新請看 [distribution.md](distribution.md)。本指南說明人工核准清冊的離線流程，以及 Hook 的更新。
+
 本指南供隔離驗收使用。正式發行清冊、簽署和發布管道仍待 HH 決定。請勿把這個候選版本套用在平日工作的帳號。
 
 `dune` 是操作指令。Codex 和 Claude 執行的是已部署、釘選摘要的 Core。換一套 CLI 後，舊 Hook 仍指向舊 Core。只有另外執行 `update` 才會改動它們。這讓你可以先試用指令，再決定要不要更新 Hook。
@@ -57,7 +59,7 @@ print(hashlib.sha256(raw).hexdigest())
 ```
 
 
-請向驗收負責人索取測試 wheel、清冊，以及經另一可信管道核定的**清冊** SHA-256。核准資料應附目標版本。沒有可信 pin 就停在這一步。程式不會搜尋網路、選用 main、尋找最新版本或定期執行。
+請向驗收負責人索取測試 wheel、清冊，以及經另一可信管道核定的**清冊** SHA-256。核准資料應附目標版本。沒有可信 pin 就停在這一步。使用 `--manifest`、`--pin` 與 `--wheel` 時，程式不會搜尋網路。任何流程都不會選用 main 或定期執行。
 
 ```powershell
 $Release = @('--version', (Read-Host '核准版本'), '--wheel', (Read-Host '測試 wheel'),

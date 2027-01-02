@@ -27,7 +27,7 @@ test('candidate update modules are both required and bound to the revision', () 
   const bundleBytes = fs.readFileSync(bundlePath);
   const manifestBytes = fs.readFileSync(manifestPath);
   assert.equal(verifyBundle(dir, {source, rev}).status, 'SOURCE_VERIFIED');
-  for (const name of ['updates.py', 'upgrade.py']) {
+  for (const name of ['updates.py', 'upgrade.py', 'releases.py', 'trust.py']) {
     const file = path.join(modules, name);
     const key = 'python/dune_hooks/' + name;
     const saved = fs.readFileSync(file);

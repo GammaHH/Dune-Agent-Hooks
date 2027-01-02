@@ -22,11 +22,13 @@ Project approvals and native hook trust remain explicit user decisions.
   actual writes, interrupted upgrades and rollback. Verify legacy ownership and
   preserve custom rules before considering a live migration. Keep the CLI and hook
   recovery records separate.
-- **Planned — release delivery.** Assign a distinct release version and agree on a
-  trust root, signing process and distribution channel. Let users explicitly request
-  discovery, verification and installation of an approved release through the CLI.
-  Reject unverified packages and ownership conflicts. Keep activation separate,
-  with no background updates or implicit adoption of existing hooks.
+- **Candidate — release delivery.** [Distribution](docs/distribution.md) describes signed
+  release discovery, the per-user Windows installer and their reproducible build. The
+  production trust root is empty, so online upgrades stay closed. The owner still decides
+  the first release version, its one-line Core version change, the public license, the
+  signer and every publication. [WinGet](docs/winget.md) reuses the same installer and
+  has candidate manifests only. Activation stays separate, with no background updates
+  or implicit adoption of existing hooks.
 
 ## Native acceptance and rollout
 

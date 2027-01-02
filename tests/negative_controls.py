@@ -1666,6 +1666,60 @@ for label, module, old, new, case in UPDATE_CONTROLS:
     RECEIPT_SOURCES[label] = 'src/dune_hooks/' + module + '.py'
     MUTATIONS.append((label, old, new, 'test_cli_update.' + case))
 
+RELEASE_CONTROLS = [
+    ('release-signature', 'src/dune_hooks/releases.py', 'if proc.returncode == 0:', 'if True:', 'test_releases.Signed.test_signature_boundaries'),
+    ('release-namespace', 'src/dune_hooks/releases.py', "'-n', trust.NAMESPACE, '-s'", "'-n', 'other', '-s'",
+     'test_releases.Signed.test_complete_cycle'),
+    ('release-closed', 'src/dune_hooks/releases.py', "    require(trust.ROOTS, CLOSED)\n    source =", '    source =',
+     'test_releases.Signed.test_production_build_is_closed'),
+    ('release-purpose', 'src/dune_hooks/releases.py', "data['purpose'] == trust.PURPOSE", 'True', 'test_releases.Signed.test_envelope_boundaries'),
+    ('release-repository', 'src/dune_hooks/releases.py', "data['repository'] == trust.REPOSITORY", 'True',
+     'test_releases.Signed.test_envelope_boundaries'),
+    ('release-expiry', 'src/dune_hooks/releases.py', "data['expires'] > time.time()", 'True', 'test_releases.Signed.test_envelope_boundaries'),
+    ('release-revoked', 'src/dune_hooks/releases.py', "if data['version'] in revoked:", 'if False:',
+     'test_releases.Signed.test_channels_and_precedence'),
+    ('release-channel', 'src/dune_hooks/releases.py', "channel == 'preview' or not (", 'True or not (',
+     'test_releases.Signed.test_channels_and_precedence'),
+    ('release-draft', 'src/dune_hooks/releases.py', "not row['draft']", 'True', 'test_releases.Signed.test_channels_and_precedence'),
+    ('release-origin', 'src/dune_hooks/releases.py', "f'{parts.scheme}://{parts.netloc}' in trust.ORIGINS", 'True',
+     'test_releases.Signed.test_network_faults'),
+    ('release-downgrade', 'src/dune_hooks/releases.py', 'if order[0] < order[1]:', 'if False:', 'test_releases.Signed.test_no_silent_downgrade'),
+    ('release-same-version', 'src/dune_hooks/releases.py', "active == item['core']", 'True', 'test_releases.Signed.test_no_silent_downgrade'),
+    ('release-bootstrap', 'src/dune_hooks/releases.py', "upgrade.version(core.VERSION) >= upgrade.version(data['minimumBootstrap'])", 'True',
+     'test_releases.Signed.test_envelope_boundaries'),
+    ('release-plan-binding', 'src/dune_hooks/upgrade.py', "        report['release'] = args.release", '        pass',
+     'test_releases.Signed.test_stale_plan'),
+    ('release-consent', 'src/dune_hooks/upgrade.py', 'if not consent(report, ask):', 'if False:', 'test_releases.Signed.test_complete_cycle'),
+    ('release-test-root', 'tools/release/verify_release.py', "not any('test' in name for name, _ in trust.ROOTS)", 'True',
+     'test_release_tools.ReleaseFolder.test_test_root_never_approves'),
+    ('release-official-license', 'tools/release/build_release.py', "(tree / 'LICENSE').is_file(), 'no", "True, 'no",
+     'test_release_tools.Gates.test_each_gate'),
+    ('winget-loopback', 'tools/release/winget_manifest.py', "require(re.fullmatch(r'http://127", "require(True or re.fullmatch(r'http://127",
+     'test_winget.Manifests.test_winget_manifests'),
+    ('winget-official', 'tools/release/winget_manifest.py', 'unsigned=bool(candidate)', 'unsigned=True',
+     'test_winget.Manifests.test_winget_manifests'),
+    ('setup-path-once', 'tools/windows/setup_dune.py', "if any(same(e, folder) for e in text.split(';') if e.strip()):", 'if False:',
+     'test_windows_setup.Registration.test_path_is_appended_once_and_removed_exactly'),
+    ('setup-hook-runtime', 'tools/windows/setup_dune.py', "if plain(v) + '/' in text]", 'if False]',
+     'test_windows_setup.Registration.test_uninstall_keeps_hook_interpreters'),
+    ('setup-fail-closed', 'tools/windows/setup_dune.py', "require(Path(root).is_dir(), 'Registered project unavailable: ' + root)", 'pass',
+     'test_windows_setup.Registration.test_uninstall_reads_registered_projects_and_fails_closed'),
+]
+if os.name == 'nt':
+    RELEASE_CONTROLS += [
+        ('setup-newer-slot', 'tools/windows/setup_dune.py', 'if not explicit and key(effective) > key(version):', 'if False:',
+         'test_windows_setup.Lifecycle.test_install_upgrade_own_slots_and_uninstall'),
+        ('setup-result-encoding', 'tools/windows/setup_dune.py', "encoding='utf-8-sig')\n    print", "encoding='utf-8')\n    print",
+         'test_windows_setup.Lifecycle.test_install_upgrade_own_slots_and_uninstall'),
+        ('setup-pending', 'tools/windows/setup_dune.py', "if code or not json.loads(out)['canContinue']:", 'if False:',
+         'test_windows_setup.Lifecycle.test_interruptions'),
+        ('setup-launcher-bytes', 'src/dune_hooks/upgrade.py', 'path.read_bytes() == expected.read_bytes()', 'True',
+         'test_windows_setup.Lifecycle.test_planted_launcher_record_is_not_trusted'),
+    ]
+for label, file, old, new, case in RELEASE_CONTROLS:
+    RECEIPT_SOURCES[label] = file
+    MUTATIONS.append((label, old, new, case))
+
 
 def main():
     parser = argparse.ArgumentParser()

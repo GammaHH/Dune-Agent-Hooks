@@ -1,5 +1,31 @@
 # Development checkpoint
 
+## DUNE-WINGET-01 | Candidate package GammaHH.Dune
+
+WinGet reuses the release installer. It owns the installer, bundled Python and
+bootstrap. `dune upgrade` owns the slot inside one bootstrap. A newer slot or an
+unfinished transaction keeps the current command. Candidate manifests accept only
+a loopback URL. Public asset, submission and index checks are NOT RUN. See
+[WinGet](docs/winget.md).
+
+## DUNE-CLI-DISTRIBUTION-01 | Signed releases and Windows installer
+
+Base 851f1ee. `core.py` is unchanged at SHA-256 0393b4bf. Online and bundle
+upgrades verify an Ed25519 envelope with the system ssh-keygen, then reuse the
+existing planner, transaction and lock. The installer adds one immutable folder
+per version with its own Python and venv. See [distribution](docs/distribution.md).
+
+Production trust roots, license, first version and publication are owner
+decisions. Until then the client refuses online upgrades and the build tool
+refuses an official purpose. Real GitHub publication and download are NOT RUN.
+
+A Chinese profile name exposed leftover folders after uninstall: Inno Setup read
+the result file as ANSI. The result now carries a byte order mark, with a
+permanent control, and the UAT compares the exact remaining folders.
+
+Repository visibility is public. AGENTS.md still says private. Recorded for the
+owner, not changed here.
+
 ## DUNE-CLI-UAT-01-R2 | DOT-UAT35-N01 historical evidence
 
 Base 037f084. Both platforms reproduced three false-clean inventory results
