@@ -70,6 +70,8 @@ $Old = '<上面列出的資料夾名稱>'
 
 由 Windows「已安裝的應用程式」移除。若有 Hook 仍使用某一版的直譯器，該版會保留，並在 `RETAINED.txt` 說明移除方法。設定檔無法讀取或登錄的專案離線時，一律全部保留。`~/.dune-hooks` 不會刪除。
 
+檢查範圍是預設或環境變數指定的 Codex、Claude 設定，以及已登錄的 Claude 專案。用 `--home` 或 `--agent-home` 放在其他位置的 Hook 不在範圍內，解除安裝前請先自行移除。
+
 ## 從 0.3.0-rc.4 轉換
 
 `dune upgrade` 一律由 venv 內最初安裝的啟動器執行，切換 slot 不會更新它。因此 rc.4 就算換到新 slot，也不會得到線上查詢能力。轉換方式是並存安裝：
@@ -110,6 +112,8 @@ python -X utf8 tools/release/verify_release.py D:\release --unsigned
 ```powershell
 ssh-keygen -Y sign -f <離線金鑰> -n dune-release dune-release.json
 python -X utf8 tools/release/verify_release.py D:\release
+./tools/release/Publish-Release.ps1 -Folder D:\release               # 預設只驗證並列出計畫
+./tools/release/Publish-Release.ps1 -Folder D:\release -CreateDraft  # 由 Γ 執行，只建立草稿
 ```
 
 ## 待 Γ 裁定

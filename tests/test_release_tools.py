@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -87,6 +88,24 @@ class ReleaseFolder(unittest.TestCase):
 
 
 class Gates(unittest.TestCase):
+    def test_publish_refuses_an_unsigned_folder(self):
+        shell = shutil.which('pwsh')
+        self.assertTrue(shell, 'PowerShell 7 is required for the release tools')
+        with tempfile.TemporaryDirectory() as temporary:
+            marker = Path(temporary) / 'called'
+            fake = Path(temporary) / ('gh.cmd' if os.name == 'nt' else 'gh')
+            fake.write_text(f'@echo x> "{marker}"\n' if os.name == 'nt' else f'#!/bin/sh\ntouch "{marker}"\n')
+            fake.chmod(0o755)
+            folder = Path(temporary) / 'release'
+            folder.mkdir()
+            (folder / 'dune-release.json').write_bytes(b'{}')
+            proc = subprocess.run([shell, '-NoProfile', '-NonInteractive', '-File', str(ROOT / 'tools/release/Publish-Release.ps1'),
+                                   '-Folder', str(folder), '-CreateDraft'], capture_output=True, text=True, timeout=60,
+                                  env={**os.environ, 'PATH': temporary + os.pathsep + os.environ['PATH']})
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn('Only a signed', proc.stderr)
+            self.assertFalse(marker.exists())
+
     def test_current_source_cannot_become_official(self):
         """Fails when the owner decisions are made: update it in the same change as trust.py, LICENSE and the version."""
         shipped = build.constants((ROOT / 'src/dune_hooks/trust.py').read_text(encoding='utf-8'))
