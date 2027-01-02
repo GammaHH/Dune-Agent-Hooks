@@ -82,11 +82,13 @@ try {
     $Kept = Get-ChildItem "$App\versions" -Filter '0.90.0-*' | Select-Object -ExpandProperty FullName
     Confirm-Step 'uninstall' ((Invoke-Uninstall) -eq 0 -and -not (Test-Path $Arp))
     Confirm-Step 'command and PATH removed' ((Get-PathCount) -eq 0 -and -not (Get-Command dune -ErrorAction SilentlyContinue))
-    Confirm-Step 'hook runtime retained' ((@(Get-ChildItem "$App\versions").FullName) -eq $Kept -and (& $Same)) $Kept
+    Confirm-Step 'hook runtime retained' ((@(Get-ChildItem "$App\versions").FullName -join '|') -eq $Kept -and (& $Same)) (@(Get-ChildItem "$App\versions").Name -join '|')
     Confirm-Step 'retained interpreter starts' ((Invoke-Dune '--version' 0 "$Kept\cli\Scripts\dune.exe") -eq '0.90.1')
     [void](Invoke-Dune @('remove', '--agent', 'codex', '--global') 0 "$Kept\cli\Scripts\dune.exe")
     Confirm-Step 'reinstall after uninstall' ((Invoke-Setup '0.91.0') -eq 0 -and (Invoke-Dune '--version') -eq '0.91.0')
-    Confirm-Step 'complete removal' ((Invoke-Uninstall) -eq 0 -and -not (Test-Path "$App\versions") -and (Get-PathCount) -eq 0)
+    Confirm-Step 'uninstall without hooks' ((Invoke-Uninstall) -eq 0 -and (Get-PathCount) -eq 0)
+    foreach ($Attempt in 1..30) { if (-not (Test-Path $App)) { break }; Start-Sleep -Milliseconds 500 }
+    Confirm-Step 'complete removal' (-not (Test-Path $App)) "$(@(Get-ChildItem $App -Recurse -ErrorAction SilentlyContinue | Select-Object -First 10).FullName -join '; ')"
     Confirm-Step 'user state kept' (Test-Path "$env:USERPROFILE\.dune-hooks")
     $Result = 'PASS'
 } catch {

@@ -1705,6 +1705,8 @@ if os.name == 'nt':
     RELEASE_CONTROLS += [
         ('setup-newer-slot', 'tools/windows/setup_dune.py', 'if not explicit and key(effective) > key(version):', 'if False:',
          'test_windows_setup.Lifecycle.test_install_upgrade_own_slots_and_uninstall'),
+        ('setup-result-encoding', 'tools/windows/setup_dune.py', "encoding='utf-8-sig')\n    print", "encoding='utf-8')\n    print",
+         'test_windows_setup.Lifecycle.test_install_upgrade_own_slots_and_uninstall'),
         ('setup-pending', 'tools/windows/setup_dune.py', "if code or not json.loads(out)['canContinue']:", 'if False:',
          'test_windows_setup.Lifecycle.test_interruptions'),
         ('setup-launcher-bytes', 'src/dune_hooks/upgrade.py', 'path.read_bytes() == expected.read_bytes()', 'True',

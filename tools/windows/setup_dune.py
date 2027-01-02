@@ -209,6 +209,7 @@ def install(app, name, version, wheel, store):
     report['command'] = str(app / 'bin/dune.exe')
     report['hooks'] = 'unchanged'
     write(app / 'install-report.json', report)
+    (app / 'RETAINED.txt').unlink(missing_ok=True)
     return report
 
 
@@ -260,7 +261,7 @@ def uninstall(app, store, profile, environment):
     if target.exists():
         os.rename(target, target.with_name('dune.' + uuid.uuid4().hex + '.old'))
     tidy(app / 'bin')
-    for name in ('active.json', 'install-report.json'):
+    for name in ('active.json', 'install-report.json', 'RETAINED.txt'):
         (app / name).unlink(missing_ok=True)
     if kept:
         (app / 'RETAINED.txt').write_text(
@@ -301,7 +302,8 @@ def main(argv=None, store=None):
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         report, lines, code = {'error': str(error)}, [str(error)], 1
     if args.result:
-        args.result.write_text('\n'.join(lines), encoding='utf-8')
+        # Inno Setup reads a file without a byte order mark as ANSI, which breaks non-ASCII profile paths.
+        args.result.write_text('\n'.join(lines), encoding='utf-8-sig')
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return code
 

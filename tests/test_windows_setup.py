@@ -213,8 +213,15 @@ class Lifecycle(Folder):
         self.assertEqual([Path(p).name for p in result['remove']], ['0.6.0'])
         self.assertEqual(self.store.text, 'C:\\existing')
         self.assertEqual(deployed, {p: p.read_bytes() for p in deployed})
+        raw = (self.base / 'result.txt').read_bytes()
+        self.assertTrue(raw.startswith(b'\xef\xbb\xbf'))
+        self.assertEqual(raw.decode('utf-8-sig'), result['remove'][0])
         retained = self.app / 'versions/0.5.0/cli/Scripts/dune.exe'
         self.assertEqual(self.run_dune('--version', launcher=retained), '0.5.0')
+        # Once the hooks are removed with the retained command, nothing holds the runtime any more.
+        self.run_dune('remove', '--agent', 'codex', '--global', launcher=retained)
+        self.assertEqual([Path(p).name for p in self.setup('uninstall')['remove']], ['0.5.0', '0.6.0'])
+        self.assertFalse((self.app / 'RETAINED.txt').exists())
 
     def test_interruptions(self):
         made = self.payload('0.5.0')
