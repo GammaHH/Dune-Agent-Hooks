@@ -14,7 +14,8 @@ import sys
 from verify_release import check, core, releases, trust
 
 IDENTIFIER = 'GammaHH.Dune'
-SCHEMA = '1.12.0'
+# The newest schema that winget 1.11 validates. Later clients accept it too.
+SCHEMA = '1.10.0'
 PRODUCT = '{7B0E3C55-6E0D-4C3B-9B0A-D15713A2C0DE}_is1'
 
 
