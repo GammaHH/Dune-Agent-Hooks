@@ -100,7 +100,7 @@ class Gates(unittest.TestCase):
             folder.mkdir()
             (folder / 'dune-release.json').write_bytes(b'{}')
             proc = subprocess.run([shell, '-NoProfile', '-NonInteractive', '-File', str(ROOT / 'tools/release/Publish-Release.ps1'),
-                                   '-Folder', str(folder), '-CreateDraft'], capture_output=True, text=True, timeout=60,
+                                   '-Folder', str(folder), '-CreateDraft'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60,
                                   env={**os.environ, 'PATH': temporary + os.pathsep + os.environ['PATH']})
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn('Only a signed', proc.stderr)
