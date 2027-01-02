@@ -88,6 +88,22 @@ begin
   Result := ExpandConstant('{app}\versions\{#Id}');
 end;
 
+procedure RemoveVersion(Folder: String);
+var
+  Attempt: Integer;
+begin
+  { The interpreter that just exited can stay locked for a moment. }
+  for Attempt := 1 to 20 do begin
+    DelTree(Folder, True, True, True);
+    if not DirExists(Folder) then begin
+      Log(Format('Dune removed %s on attempt %d', [Folder, Attempt]));
+      Exit;
+    end;
+    Sleep(500);
+  end;
+  Log('Dune could not remove ' + Folder);
+end;
+
 procedure Withdraw;
 var
   Lines: TStringList;
@@ -100,13 +116,14 @@ begin
     SuppressibleMsgBox('Dune was not uninstalled.' #13#10 + Output, mbError, MB_OK, IDOK);
     Abort;
   end;
+  Log('Dune versions to remove: ' + Output);
   Prefix := Uppercase(ExpandConstant('{app}\versions\'));
   Lines := TStringList.Create;
   try
     Lines.Text := Output;
     for Index := 0 to Lines.Count - 1 do
       if (Pos(Prefix, Uppercase(Lines[Index])) = 1) and (Length(Lines[Index]) > Length(Prefix)) and (Pos('..', Lines[Index]) = 0) then
-        DelTree(Lines[Index], True, True, True);
+        RemoveVersion(Lines[Index]);
   finally
     Lines.Free;
   end;
