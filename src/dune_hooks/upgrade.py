@@ -45,7 +45,7 @@ def version(value):
     return key
 
 
-def check_launcher():
+def check_launcher(*, warn=True):
     from . import cli
     owner = cli.distribution()
     require(sys.prefix != sys.base_prefix and owner['kind'] == 'pip' and cli.aligned_distribution(owner),
@@ -65,7 +65,7 @@ def check_launcher():
     if os.name == 'nt':
         conflict = conflict or any((Path(d.strip('"')) / 'dune.ps1').is_file()
                                    for d in os.environ.get('PATH', '').split(os.pathsep))
-    if conflict:
+    if conflict and warn:
         print('Warning: Shadowed PATH. Using only ' + str(expected), file=sys.stderr)
     return {'launcher': str(expected), 'launcherSha': core.digest(expected.read_bytes()),
             'python': str(sys.executable), 'bootstrap': core.VERSION, 'managerSha': core.digest(Path(__file__).read_bytes())}
@@ -136,26 +136,31 @@ def command_lock(argv):
 # package name so its checks run before any import from the selected slot.
 FORWARD = """
 import sys, types
-slot, directory, prefix = sys.argv[1:4]
-del sys.argv[1:4]
+slot, directory, prefix, origin = sys.argv[1:5]
+del sys.argv[1:5]
 manager = types.ModuleType('_dune_manager')
 manager.__path__ = [directory]
 sys.modules[manager.__name__] = manager
 from _dune_manager import upgrade
 sys.prefix = prefix
-sys.exit(upgrade.forwarded(slot, sys.argv[1:]))
+sys.exit(upgrade.forwarded(slot, sys.argv[1:], origin))
 """
 
 
-def forwarded(slot, argv):
+def forwarded(slot, argv, origin='null'):
     # A killed parent cannot protect its child. Independently lock, reselect
     # and verify before import, and keep this handle through the last write.
     try:
         with command_lock(argv):
-            selected = active_slot(recovery=argv[:1] == ['restore'])
-            require(selected == Path(slot), 'CLI selection changed before forwarding')
+            # Emergency readers use the immutable slot already checked by the parent,
+            # even when a concurrent switch changes the pointer during startup.
+            if not argv or argv[0] not in READ_RECOVERY:
+                selected = active_slot(recovery=argv[:1] == ['restore'])
+                require(selected == Path(slot), 'CLI selection changed before forwarding')
             sys.path.insert(0, slot)
             from dune_hooks import cli
+            # Diagnostics only. Do not use this label for authorization or package checks.
+            cli._forward_origin = json.loads(origin)
             return cli.main(argv, bootstrap=False)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
         print('dune: ' + str(error) + '. Inspect dune upgrade --status', file=sys.stderr)
@@ -163,9 +168,19 @@ def forwarded(slot, argv):
 
 
 def forward(slot, argv):
-    if argv and argv[0] in READ_RECOVERY:
+    if argv and argv[0] in ('--version', 'recovery'):
         return subprocess.run(child(ENTRY, slot, *argv)).returncode
-    return subprocess.run(child(FORWARD, slot, str(Path(__file__).parent), sys.prefix, *argv)).returncode
+    from . import cli
+    origin = None
+    try:
+        launcher = check_launcher(warn=False)['launcher']
+        if any(Path(arg).absolute() == Path(launcher) for arg in sys.orig_argv[:3]):
+            origin = {'launcher': launcher, 'bootstrap': cli.distribution()}
+    except (OSError, ValueError, RuntimeError, IndexError, TypeError, KeyError):
+        # An unverified invocation cannot claim the dedicated console script.
+        pass
+    return subprocess.run(child(FORWARD, slot, str(Path(__file__).parent), sys.prefix,
+                                json.dumps(origin), *argv)).returncode
 
 
 def probe(record):
@@ -346,6 +361,9 @@ def status():
     if locked:
         for item in records:
             item['canRollback'] = False
+    for item in records:
+        if not item['canRollback']:
+            item['rollback'] = None
     return {'transactions': records, 'pending': pending, 'writer': locked,
             'manualReview': locked or any(not r['canRollback'] and r['id'] in pending for r in records),
             'canContinue': not pending and not locked, 'hooks': 'separate transaction, inspect dune update --check --all'}

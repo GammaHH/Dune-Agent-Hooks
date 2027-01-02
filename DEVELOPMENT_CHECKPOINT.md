@@ -1,5 +1,44 @@
 # Development checkpoint
 
+## DUNE-CLI-UAT-01-R2 | DOT-UAT35-N01 historical evidence
+
+Base 037f084. Both platforms reproduced three false-clean inventory results
+with the unchanged reviewer edge script. Inventory and recovery now share
+read-only journal, member and preimage checks. Later writes can account for
+changed files through a continuous journal chain. Core and the writer format
+remain frozen. The two healthy controls and three restored files are required
+alongside the failure cases. Keep PR #35 in draft pending CI and independent review.
+
+Review of c63b613 identified the same risk before restoration. The isolated
+complete and prepared truncations failed at one and two remaining entries.
+Recovery now requires corroboration before recommending restore. A standalone
+Core repair can still inform the history of other transactions.
+
+Schema v1 cannot prove omission of a self-consistent subset without independent
+evidence. Release-only repairs lacking corroborating records require review.
+For CTO decision only, a future writer could bind the ordered targets, count
+and before/after hashes in a separate immutable receipt at creation, excluding
+the mutable phase. Keep v1 readable with limited assurance. This cycle adds
+no new persistence, trust or authorization.
+
+## DUNE-CLI-UAT-01-R1 | Windows rollback and inventory
+
+Base d28a09e after PRs #33 and #34. Synthetic installed-entry fixtures cover
+the five CLI and Hook stages, both preview scopes, history, blocked rollback
+and launcher provenance. Inventory leaves directories untouched and excludes
+only empty unreferenced releases with restored creation evidence. Restore
+advice uses the affected registered profiles and falls back to both hosts.
+The Core, native trust, approval and release checks remain unchanged.
+
+Windows reproduced all five findings before remediation. Eight targeted negative
+controls accompany the regression suite. Review of ee4f3ef identified four minor improvements.
+The follow-up preserves emergency reads during pointer changes, scopes single-profile
+warnings across two versions, avoids redundant PATH warnings, and tests a later
+missing release after reinstallation. The first Linux mutation run classified two
+nested assertions as errors. They now run directly in the test method. Keep the PR in draft pending review,
+exact-head CI and independent acceptance. No existing UAT account, production
+configuration or host session is required. N09 remains a separate evidence gate.
+
 ## DUNE-CLI-UPDATE-01-R2 | N02 concurrency
 
 R1 base a58dc46. The installed bootstrap now holds a shared venv lock from

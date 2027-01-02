@@ -67,6 +67,177 @@ class Plans(Dune):
                                              '--core-sha', core.digest(source.read_bytes())])
         core.save(self.settings, {'hooks': {e: [{'hooks': [handler]}] for e in core.EVENTS}})
 
+    def test_history_evidence(self):
+        self.settings.parent.mkdir(parents=True, exist_ok=True)
+        self.settings.write_bytes(b'{"hooks":{}}\n')
+        backup = Path(json.loads(self.ok('install', *self.scope))['backup'])
+        self.ok('restore', *self.scope, '--backup', backup)
+        journal = backup / 'restore.json'
+        data = core.read_json(journal)
+        image, = backup.glob('*.bin')
+        original = image.read_bytes()
+
+        def inspect():
+            before = self.files()
+            inv = json.loads(self.ok('inventory'))
+            rec = json.loads(self.ok('recovery', '--backup', backup))
+            self.assertEqual(self.files(), before)
+            return inv, rec
+
+        for case in ('valid', 'corrupt', 'missing', 'truncated', 'extra', 'unrecorded', 'valid-again'):
+            with self.subTest(case=case):
+                core.save(journal, data)
+                image.write_bytes(original)
+                extra = backup / '0.bin'
+                if case == 'corrupt':
+                    image.write_bytes(b'incomplete backup evidence')
+                elif case == 'missing':
+                    image.unlink()
+                elif case in ('truncated', 'unrecorded'):
+                    core.save(journal, dict(data, files=data['files'][:1]))
+                    if case == 'unrecorded':
+                        image.unlink()
+                elif case == 'extra':
+                    extra.write_bytes(b'unexpected')
+                inv, rec = inspect()
+                if extra.exists():
+                    extra.unlink()
+                damaged = not case.startswith('valid')
+                self.assertTrue(inv['remnantHistoryCheckAttempted'])
+                self.assertEqual(rec['phase'], 'restored')
+                self.assertEqual(bool(inv['issues']), damaged)
+                self.assertEqual(bool(rec['issues']), damaged)
+                self.assertEqual(rec['manualReview'], damaged)
+                self.assertEqual(rec['rollbackPreimagesIntact'], not damaged)
+                self.assertEqual(rec['canContinue'], not damaged)
+                self.assertEqual('Already restored' in rec['next'], not damaged)
+
+    def test_history_before_restore(self):
+        backup = Path(json.loads(self.ok('install', *self.scope))['backup'])
+        journal = backup / 'restore.json'
+        full = core.read_json(journal)
+        self.assertFalse(list(backup.glob('*.bin')))
+        for phase in ('complete', 'prepared'):
+            for keep in (1, 2, 3):
+                with self.subTest(phase=phase, keep=keep):
+                    core.save(journal, dict(full, phase=phase, files=full['files'][:keep]))
+                    before = self.files()
+                    rec = json.loads(self.ok('recovery', '--backup', backup))
+                    self.assertEqual(before, self.files())
+                    self.assertEqual(rec['phase'], phase)
+                    self.assertEqual(rec['manualReview'], keep != 3)
+                    self.assertEqual(rec['rollbackPreimagesIntact'], keep == 3)
+                    self.assertEqual('Use dune restore' in rec['next'], keep == 3)
+        core.save(journal, dict(full, home=str(self.directory)))
+        self.rejected('recovery', '--backup', backup)
+        core.save(journal, dict(full, schemaVersion=99))
+        self.rejected('recovery', '--backup', backup)
+        core.save(journal, full)
+        # A later repair of just a missing Core is valid history, but by
+        # itself cannot prove the scope for a rollback recommendation.
+        pin = Path(full['files'][0]['path'])
+        pin.unlink()
+        repair = json.loads(self.ok('install', *self.scope))['backup']
+        self.assertEqual(len(core.read_json(Path(repair) / 'restore.json')['files']), 1)
+        self.assertFalse(json.loads(self.ok('inventory'))['issues'])
+        self.assertTrue(updates.recovery(self.home, Path(repair))['manualReview'])
+
+    def test_history_without_preimages(self):
+        backup = Path(json.loads(self.ok('install', *self.scope))['backup'])
+        self.ok('restore', *self.scope, '--backup', backup)
+        self.assertEqual(list(backup.glob('*.bin')), [])
+        journal = backup / 'restore.json'
+        valid = core.read_json(journal)
+        for keep in (1, 2):
+            core.save(journal, dict(valid, files=valid['files'][:keep]))
+            self.assertTrue(json.loads(self.ok('inventory'))['issues'])
+            self.assertTrue(updates.recovery(self.home, backup)['manualReview'])
+        core.save(journal, valid)
+        self.assertFalse(json.loads(self.ok('inventory'))['issues'])
+        self.assertFalse(updates.recovery(self.home, backup)['manualReview'])
+        self.ok('install', *self.scope)
+        report = updates.recovery(self.home, backup)
+        self.assertFalse(report['manualReview'], report)
+        self.assertTrue(all(row['state'] == 'superseded' for row in report['files']))
+        self.settings.write_bytes(b'{}')
+        self.assertTrue(updates.recovery(self.home, backup)['manualReview'])
+
+    def test_restore_inventory(self):
+        installed = json.loads(self.ok('install', *self.scope))
+        self.ok('restore', *self.scope, '--backup', installed['backup'])
+        folder, = (self.home / 'releases').iterdir()
+        self.assertEqual(list(folder.iterdir()), [])
+        before = self.files()
+        self.assertEqual(json.loads(self.ok('inventory'))['issues'], [])
+        self.assertEqual(before, self.files())
+        self.assertIn(str(self.settings), installed['rollbackPrecaution'])
+        self.assertEqual(self.preview(*self.scope)['scopes'][0]['decision'], 'CREATE')
+        self.assertFalse(self.preview('--all')['scopes'])
+        for name in ('foreign', 'a' * 64):
+            other = folder.with_name(name)
+            other.mkdir()
+            self.assertTrue(json.loads(self.ok('inventory'))['issues'])
+            other.rmdir()
+        unknown = folder / 'unknown'
+        unknown.write_bytes(b'keep')
+        self.assertTrue(json.loads(self.ok('inventory'))['issues'])
+        self.assertEqual(unknown.read_bytes(), b'keep')
+        unknown.unlink()
+        journal = Path(installed['backup']) / 'restore.json'
+        data = core.read_json(journal)
+        damaged = dict(data, files=data['files'] * 2)
+        core.save(journal, damaged)
+        self.assertTrue(json.loads(self.ok('inventory'))['issues'])
+        data['phase'] = 'complete'
+        core.save(journal, data)
+        self.assertTrue(json.loads(self.ok('inventory'))['issues'])
+        data['phase'] = 'restored'
+        core.save(journal, data)
+        self.ok('install', *self.scope)
+        self.ok('install', '--agent', 'claude', '--global', '--agent-home', self.claude)
+        (folder / 'core.py').unlink()
+        report = json.loads(self.ok('inventory'))
+        self.assertTrue(any(str(folder) in i for i in report['issues']))
+        self.assertEqual(sum(h['status'] == 'BLOCKED' for h in report['hooks']), 2)
+
+    def test_superseded_remnant(self):
+        installed = json.loads(self.ok('install', *self.scope))
+        self.ok('restore', *self.scope, '--backup', installed['backup'])
+        self.ok('install', *self.scope)
+        path = Path(core.read_json(self.state)['agents']['codex']['core'])
+        self.ok('remove', *self.scope)
+        self.assertTrue(path.is_file())
+        path.unlink()
+        report = json.loads(self.ok('inventory'))
+        self.assertTrue(any(str(path) in issue for issue in report['issues']))
+
+    def test_restore_scope_warning(self):
+        self.ok('install', *self.scope)
+        scope = ['--agent', 'claude', '--global', '--agent-home', self.claude]
+        result = json.loads(self.ok('install', *scope))
+        rc, out, warning = self.dune('restore', *scope, '--backup', result['backup'])
+        self.assertEqual(rc, 0, warning)
+        self.assertEqual(json.loads(out)['restored'], result['backup'])
+        for text in ('claude', str(self.claude), str(self.codex), 'shared', core.digest(Path(core.__file__).read_bytes())):
+            self.assertIn(text, warning)
+        self.assertTrue(self.settings.exists())
+        self.assertIn('Close all Codex and Claude sessions', warning)
+        self.assertEqual(updates.restore_warning(self.home, result['backup']), updates.REVIEW)
+        single = json.loads(self.ok('remove', *self.scope))
+        self.assertIn('Close all codex sessions', single['rollbackPrecaution'])
+        self.assertIn(str(self.settings), single['rollbackPrecaution'])
+
+    def test_recovery_advice(self):
+        backup = json.loads(self.ok('install', *self.scope))['backup']
+        def advice():
+            return json.loads(self.ok('recovery', '--backup', backup))['next']
+        self.assertIn('dune restore', advice())
+        self.ok('restore', *self.scope, '--backup', backup)
+        self.assertNotIn('dune restore', advice())
+        self.assertIn('restored', advice())
+        self.settings.write_text('{}', encoding='utf8')
+        self.assertIn('review', advice())
+
     def test_empty_explicit_preview_requires_exact_create(self):
         p = self.preview(*self.scope)
         self.assertEqual([s['decision'] for s in p['scopes']], ['CREATE'])
@@ -881,6 +1052,100 @@ class Installed(Dune):
                        capture_output=True, check=True, timeout=60)
 
         return dune
+
+    def test_uat_cycle(self):
+        dune = self.install_entry()
+        home = ['--home', self.home]
+        scope = ['--agent', 'codex', '--global', '--agent-home', self.codex, *home]
+        def run(*args):
+            proc = subprocess.run([dune, *args], capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout)
+
+        a = bundle(self.directory)
+        flags = ['upgrade', '--version', a.version, '--manifest', a.manifest, '--pin', a.pin, '--wheel', a.wheel]
+        base = core.digest(Path(core.__file__).read_bytes())
+        target = core.read_json(a.manifest)['core']
+        run('install', *scope)
+        manifest = self.home / 'installation.json'
+        originals = {p: core.digest(p.read_bytes()) for p in
+                     (manifest, self.codex / 'hooks.json', Path(core.read_json(manifest)['agents']['codex']['core']))}
+        self.assertFalse(run('update', *scope)['changed'])
+
+        stages = []
+
+        def stage(label, version, sha):
+            inventory = run('inventory', *home)
+            running = inventory['cli']['running']
+            pinned = Path(core.read_json(self.home / 'installation.json')['agents']['codex']['core'])
+            self.assertEqual(core.digest(pinned.read_bytes()), sha)
+            self.assertEqual(running['version'], version)
+            self.assertEqual(running['coreSha256'], base if version == core.VERSION else target)
+            plans = [run('update', '--check', *s) for s in (scope, ['--all', *home])]
+            for plan in plans:
+                self.assertTrue(plan['planComplete'], plan['issues'])
+                self.assertEqual(plan['availableCore'], running['coreSha256'])
+                self.assertEqual(plan['scopes'][0]['decision'], 'UPDATE' if running['coreSha256'] != sha else 'NO_CHANGE')
+            if os.environ.get('DUNE_UAT_TRACE'):
+                print(json.dumps([label, running, sha, inventory['issues'], plans[0]['summary'], plans[1]['summary']]))
+            stages.append((label, version, sha, inventory, running))
+            return plans[0]
+
+        stage('base', core.VERSION, base)
+        tx = run(*flags, '--plan-id', run(*flags, '--check')['planId'])['transaction']
+        plan = stage('CLI upgraded', a.version, base)
+        active, = run('upgrade', '--status')['transactions']
+        self.assertTrue(active['canRollback'])
+        self.assertIn(tx, active['rollback'])
+        from n02_process import paused
+        with paused(dune, 'writer'):
+            self.assertIn('agents', run('diagnose', '--all', *home))
+            locked, = run('upgrade', '--status')['transactions']
+            self.assertFalse(locked['canRollback'])
+            self.assertIsNone(locked['rollback'])
+        # A synthetic argv[0] under python -c is not the installed launcher.
+        python = dune.with_name('python.exe' if os.name == 'nt' else 'python')
+        code = 'import sys; from dune_hooks import cli; sys.argv.pop(0); sys.exit(cli.main())'
+        other = subprocess.run([python, '-I', '-c', code, dune, 'inventory', *home],
+                               capture_output=True, text=True, timeout=30)
+        self.assertEqual(other.returncode, 0, other.stderr)
+        unknown = json.loads(other.stdout)['cli']['running']
+        self.assertIsNone(unknown['launcher'])
+        self.assertNotIn('bootstrapDistribution', unknown)
+        self.assertNotEqual(unknown['distribution']['kind'], 'managed-slot')
+        result = run('update', *scope, '--plan-id', plan['planId'])
+        self.assertIn('Close all codex sessions', result['rollbackPrecaution'])
+        self.assertIn(base, result['rollbackPrecaution'])
+        self.assertIn(target, result['rollbackPrecaution'])
+        for f in plan['files']:
+            self.assertEqual(core.fingerprint(core.snapshot(Path(f['path']))), f['after'])
+        stage('hooks upgraded', a.version, target)
+        run('restore', *scope, '--backup', result['backup'])
+        stage('hooks restored', a.version, base)
+        run('upgrade', '--rollback', tx)
+        stage('CLI restored', core.VERSION, base)
+        self.assertEqual(originals, {p: core.digest(p.read_bytes()) for p in originals})
+        self.assertFalse(run('recovery', '--backup', result['backup'], *home)['manualReview'])
+        record, = run('upgrade', '--status')['transactions']
+        self.assertEqual(record['phase'], 'restored')
+        self.assertFalse(record['canRollback'])
+        self.assertIsNone(record['rollback'])
+        for label, version, sha, inventory, running in stages:
+            with self.subTest(stage=label, check='inventory'):
+                self.assertEqual(inventory['issues'], [])
+                self.assertEqual({r['sha256'] for r in inventory['releases'] if r['references']}, {sha})
+                expected = {base, target} if label == 'hooks upgraded' else {base}
+                self.assertEqual({r['sha256'] for r in inventory['releases']}, expected)
+            if version == a.version:
+                with self.subTest(stage=label, check='launcher'):
+                    self.assertEqual(Path(running['launcher']), dune)
+                with self.subTest(stage=label, check='identity'):
+                    self.assertEqual(running['distribution']['kind'], 'managed-slot')
+                    self.assertEqual(running['distribution']['version'], version)
+                    self.assertEqual(running['bootstrapDistribution']['kind'], 'pip')
+                    self.assertEqual(running['bootstrapDistribution']['version'], core.VERSION.replace('-rc.', 'rc'))
+            else:
+                self.assertEqual(running['distribution']['kind'], 'pip')
 
     def test_real_entry(self):
         dune = self.install_entry()
