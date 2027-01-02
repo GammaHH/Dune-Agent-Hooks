@@ -73,6 +73,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Cannot prepare the UAT packages' }
           ./tools/release/Invoke-WindowsUat.ps1 -Site C:\DuneSite -Port 8765 -Evidence C:\DuneEvidence -DisposableMachine
       - name: WinGet acceptance with local candidate manifests
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: ./tools/release/Invoke-WinGetUat.ps1 -Site C:\DuneSite -Port 8766 -Evidence C:\DuneEvidence -DisposableMachine
       - uses: actions/upload-artifact@v4
