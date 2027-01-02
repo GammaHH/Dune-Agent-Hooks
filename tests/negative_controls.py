@@ -1592,6 +1592,18 @@ def classify(test, result, *, baseline):
 
 # Update controls use the same isolated baseline and assertion-only kill classification.
 UPDATE_CONTROLS = [
+    ('history-hash', 'updates', 'core.digest(image.read_bytes()) != before', 'False',
+     'Plans.test_history_evidence'),
+    ('history-members', 'updates', 'if {f.name for f in backup.iterdir()} != expected:', 'if False:',
+     'Plans.test_history_evidence'),
+    ('history-shape', 'updates', "if created_release and journal['phase'] == 'restored':", 'if False:',
+     'Plans.test_history_without_preimages'),
+    ('history-later', 'updates', 'later_changes(home, backup, before) if phase', 'before if phase',
+     'Plans.test_history_without_preimages'),
+    ('history-inventory', 'updates', 'journal = history_evidence(home, directory)\n        for entry',
+     "journal = core.read_json(directory / 'restore.json')\n        for entry", 'Plans.test_history_evidence'),
+    ('history-recovery', 'updates', '        history_evidence(home, backup, journal)',
+     '        pass', 'Plans.test_history_evidence'),
     ('uat-superseded', 'updates', 'restored.discard(path)', 'pass', 'Plans.test_superseded_remnant'),
     ('uat-remnant', 'updates', 'if path in restored:', 'if False:', 'Plans.test_restore_inventory'),
     ('uat-unknown', 'updates', 'if path in restored:', 'if True:', 'Plans.test_restore_inventory'),

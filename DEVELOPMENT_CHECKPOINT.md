@@ -1,5 +1,21 @@
 # Development checkpoint
 
+## DUNE-CLI-UAT-01-R2 | DOT-UAT35-N01 historical evidence
+
+Base 037f084. Both platforms reproduced three false-clean inventory results
+with the unchanged reviewer edge script. Inventory and recovery now share
+read-only journal, member and preimage checks. Later writes can account for
+changed files through a continuous journal chain. Core and the writer format
+remain frozen. The two healthy controls and three restored files are required
+alongside the failure cases. Keep PR #35 in draft pending CI and independent review.
+
+Schema v1 cannot prove omission of a self-consistent subset without independent
+evidence. Release-only repairs lacking corroborating records require review.
+For CTO decision only, a future writer could bind the ordered targets, count
+and before/after hashes in a separate immutable receipt at creation, excluding
+the mutable phase. Keep v1 readable with limited assurance. This cycle adds
+no new persistence, trust or authorization.
+
 ## DUNE-CLI-UAT-01-R1 | Windows rollback and inventory
 
 Base d28a09e after PRs #33 and #34. Synthetic installed-entry fixtures cover

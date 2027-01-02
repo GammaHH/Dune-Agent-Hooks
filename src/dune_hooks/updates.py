@@ -126,23 +126,60 @@ def hook_info(home, agent, path, registration=None):
     return item
 
 
+HISTORY_SCOPE = 'Recorded entries and preimages only. Schema v1 has no independent file count or seal.'
+
+
+def history_evidence(home, backup, journal=None):
+    """Validate recorded facts without comparing a historical snapshot to today's files."""
+    backup = core.safe_path(backup)
+    if backup.parent != home / 'backups':
+        raise ValueError('Backup outside this home')
+    if journal is None:
+        journal = core.read_json(core.safe_path(backup / 'restore.json'))
+    if (not isinstance(journal, dict) or type(journal.get('schemaVersion')) is not int
+            or journal['schemaVersion'] != 1 or not core.same_home(journal.get('home'), home)
+            or journal.get('phase') not in ('prepared', 'complete', 'restored')
+            or not isinstance(journal.get('files'), list) or not journal['files']):
+        raise ValueError('Invalid or empty restore journal')
+    paths, expected = set(), {'restore.json'}
+    created_release = False
+    for index, entry in enumerate(journal['files']):
+        path = Path(entry['path'])
+        before, after = entry['before'], entry['after']
+        name = f'{index}.bin'
+        if (not path.is_absolute() or '..' in path.parts or path in paths or entry['backup'] != name
+                or before == after or any(h is not None and not re.fullmatch('[a-f0-9]{64}', h)
+                                          for h in (before, after))):
+            raise ValueError('Invalid journal entry')
+        paths.add(path)
+        if before is not None:
+            expected.add(name)
+            image = core.safe_path(backup / name)
+            if not image.is_file() or image.stat().st_nlink != 1 or core.digest(image.read_bytes()) != before:
+                raise ValueError('Backup missing or damaged: ' + str(path))
+        if path.name == 'core.py' and path.parent.parent == home / 'releases':
+            if after != path.parent.name or before is not None:
+                raise ValueError('Invalid release record')
+            created_release = True
+    if {f.name for f in backup.iterdir()} != expected:
+        raise ValueError('Journal and backup contents disagree')
+    # A v1 release creation alone cannot distinguish a repair from a cut-off
+    # install. Require corroborating profile and registration changes for the exception.
+    if created_release and journal['phase'] == 'restored':
+        if (home / 'installation.json' not in paths
+                or not any(p.name in ('hooks.json', 'settings.json', 'settings.local.json') for p in paths)):
+            raise ValueError('Insufficient release history: missing profile or registration change')
+    return journal
+
+
 def restored_releases(home):
     """Only a restored creation can account for an absent release. Never delete evidence."""
     restored = set()
     backups = core.safe_path(home / 'backups')
     for directory in sorted(backups.iterdir() if backups.exists() else []):
-        journal = core.read_json(core.safe_path(directory / 'restore.json'))
-        if (journal['schemaVersion'] != 1 or not core.same_home(journal['home'], home)
-                or journal['phase'] not in ('prepared', 'complete', 'restored')):
-            return set()
-        seen = set()
-        for index, entry in enumerate(journal['files']):
+        journal = history_evidence(home, directory)
+        for entry in journal['files']:
             path = Path(entry['path'])
-            if (not path.is_absolute() or path in seen or entry['backup'] != f'{index}.bin'
-                    or any(x is not None and not re.fullmatch('[a-f0-9]{64}', x)
-                           for x in (entry['before'], entry['after']))):
-                return set()
-            seen.add(path)
             if path.name != 'core.py' or path.parent.parent != home / 'releases':
                 continue
             restored.discard(path)
@@ -230,6 +267,7 @@ def inventory(home, args):
                               if (path := Path(item.strip('"')) / name).is_file()]
     return {'cli': report, 'hooks': hooks, 'projects': projects, 'releases': releases, 'issues': issues,
             'multipleCores': len({r['sha256'] for r in releases}) > 1,
+            'historyScope': HISTORY_SCOPE,
             'coverage': 'Current PATH, default or explicit profiles, registered and named roots only',
             'trust': 'unverified', 'writes': 'none'}
 
@@ -524,36 +562,55 @@ def restore_warning(home, backup):
         return REVIEW
 
 
+def later_changes(home, backup, before):
+    """Follow later completed writes only when their recorded inputs match."""
+    expected = before.copy()
+    for directory in sorted(backup.parent.iterdir()):
+        if directory.name <= backup.name:
+            continue
+        journal = history_evidence(home, directory)
+        if journal['phase'] != 'complete':
+            continue
+        for entry in journal['files']:
+            path = Path(entry['path'])
+            if path in expected:
+                if entry['before'] != expected[path]:
+                    raise ValueError('Discontinuous history: ' + str(path))
+                expected[path] = entry['after']
+    return expected
+
+
 def recovery(home, backup):
     backup = core.safe_path(backup)
     if backup.parent != home / 'backups':
         raise ValueError('Backup outside this home')
-    journal = core.read_json(core.safe_path(backup / 'restore.json'))
-    if not core.same_home(journal['home'], home) or journal['schemaVersion'] != 1:
-        raise ValueError('Invalid journal')
-    phase = journal['phase']
+    phase = 'unknown'
     issues, items = [], []
-    if phase not in ('complete', 'prepared', 'restored') or not journal['files']:
-        issues.append('Invalid status or empty journal')
+    try:
+        journal = core.read_json(core.safe_path(backup / 'restore.json'))
+        if isinstance(journal, dict) and journal.get('phase') in ('prepared', 'complete', 'restored'):
+            phase = journal['phase']
+        history_evidence(home, backup, journal)
+        now = {Path(f['path']): core.fingerprint(core.snapshot(Path(f['path']))) for f in journal['files']}
+        before = {Path(f['path']): f['before'] for f in journal['files']}
+        expected = later_changes(home, backup, before) if phase == 'restored' and now != before else before
+        for f in journal['files']:
+            path = Path(f['path'])
+            if phase == 'restored' and expected[path] != before[path] and now[path] == expected[path]:
+                state = 'superseded'
+            else:
+                state = 'before' if now[path] == f['before'] else 'after' if now[path] == f['after'] else 'independent edit'
+            if state == 'independent edit' or (phase == 'restored' and now[path] != expected[path]):
+                issues.append(str(path) + ': drift')
+            items.append({'path': str(path), 'state': state})
+    except ERRORS as exc:
+        issues.append('Insufficient rollback evidence: ' + str(exc))
     if (home / 'operation.lock').exists() or any(Path(p['backup']) != backup for p in core.recovery_state(home)):
         issues.append('Competing writer or recovery')
-    seen = set()
-    for i, f in enumerate(journal['files']):
-        path = Path(f['path'])
-        if (not path.is_absolute() or path in seen or f['backup'] != f'{i}.bin'
-                or any(h is not None and not re.fullmatch('[a-f0-9]{64}', h) for h in (f['before'], f['after']))):
-            raise ValueError('Invalid journal entry')
-        seen.add(path)
-        now = core.fingerprint(core.snapshot(path))
-        state = 'before' if now == f['before'] else 'after' if now == f['after'] else 'independent edit'
-        if state == 'independent edit' or (phase == 'restored' and state != 'before'):
-            issues.append(str(path) + ': drift')
-        if f['before'] and core.fingerprint(core.snapshot(backup / f['backup'])) != f['before']:
-            issues.append('Backup missing or damaged: ' + str(path))
-        items.append({'path': str(path), 'state': state})
     if phase == 'complete' and any(r['state'] != 'after' for r in items):
         issues.append('Completed transaction no longer matches installed state')
-    return {'phase': phase, 'files': items, 'issues': issues, 'manualReview': bool(issues),
+    return {'historyScope': HISTORY_SCOPE,
+            'phase': phase, 'files': items, 'issues': issues, 'manualReview': bool(issues),
             'canContinue': not issues and phase != 'prepared', 'rollbackPreimagesIntact': not issues,
             'next': ('Owner review required' if issues else 'Already restored. No further restore needed.'
                      if phase == 'restored' else 'Use dune restore with the original explicit scope and backup.')}
