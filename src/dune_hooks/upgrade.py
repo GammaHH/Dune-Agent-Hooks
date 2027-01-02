@@ -45,7 +45,7 @@ def version(value):
     return key
 
 
-def check_launcher():
+def check_launcher(*, warn=True):
     from . import cli
     owner = cli.distribution()
     require(sys.prefix != sys.base_prefix and owner['kind'] == 'pip' and cli.aligned_distribution(owner),
@@ -65,7 +65,7 @@ def check_launcher():
     if os.name == 'nt':
         conflict = conflict or any((Path(d.strip('"')) / 'dune.ps1').is_file()
                                    for d in os.environ.get('PATH', '').split(os.pathsep))
-    if conflict:
+    if conflict and warn:
         print('Warning: Shadowed PATH. Using only ' + str(expected), file=sys.stderr)
     return {'launcher': str(expected), 'launcherSha': core.digest(expected.read_bytes()),
             'python': str(sys.executable), 'bootstrap': core.VERSION, 'managerSha': core.digest(Path(__file__).read_bytes())}
@@ -152,8 +152,11 @@ def forwarded(slot, argv, origin='null'):
     # and verify before import, and keep this handle through the last write.
     try:
         with command_lock(argv):
-            selected = active_slot(recovery=bool(argv and argv[0] in (*READ_RECOVERY, 'restore')))
-            require(selected == Path(slot), 'CLI selection changed before forwarding')
+            # Emergency readers use the immutable slot already checked by the parent,
+            # even when a concurrent switch changes the pointer during startup.
+            if not argv or argv[0] not in READ_RECOVERY:
+                selected = active_slot(recovery=argv[:1] == ['restore'])
+                require(selected == Path(slot), 'CLI selection changed before forwarding')
             sys.path.insert(0, slot)
             from dune_hooks import cli
             # Diagnostics only. Do not use this label for authorization or package checks.
@@ -170,7 +173,7 @@ def forward(slot, argv):
     from . import cli
     origin = None
     try:
-        launcher = check_launcher()['launcher']
+        launcher = check_launcher(warn=False)['launcher']
         if any(Path(arg).absolute() == Path(launcher) for arg in sys.orig_argv[:3]):
             origin = {'launcher': launcher, 'bootstrap': cli.distribution()}
     except (OSError, ValueError, RuntimeError, IndexError, TypeError, KeyError):

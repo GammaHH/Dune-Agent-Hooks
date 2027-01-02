@@ -9,8 +9,12 @@ only empty unreferenced releases with restored creation evidence. Restore
 advice uses the affected registered profiles and falls back to both hosts.
 The Core, native trust, approval and release checks remain unchanged.
 
-Windows reproduced all five findings before remediation. Seven targeted negative
-controls accompany the regression suite. Keep the PR in draft pending review,
+Windows reproduced all five findings before remediation. Eight targeted negative
+controls accompany the regression suite. Review of ee4f3ef identified four minor improvements.
+The follow-up preserves emergency reads during pointer changes, scopes single-profile
+warnings across two versions, avoids redundant PATH warnings, and tests a later
+missing release after reinstallation. The first Linux mutation run classified two
+nested assertions as errors. They now run directly in the test method. Keep the PR in draft pending review,
 exact-head CI and independent acceptance. No existing UAT account, production
 configuration or host session is required. N09 remains a separate evidence gate.
 

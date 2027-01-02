@@ -509,7 +509,7 @@ def restore_warning(home, backup):
         if not affected:
             return REVIEW
         details = []
-        broad = len(affected) > 1
+        broad = len({(host, path) for host, path, _ in affected}) > 1
         for host, path, pin in sorted(affected):
             others = sorted({f'{h} {p}' for h, p, c in profiles if c == pin and p != path})
             broad |= bool(others)

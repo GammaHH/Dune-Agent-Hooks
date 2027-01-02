@@ -72,10 +72,10 @@ class Plans(Dune):
         self.ok('restore', *self.scope, '--backup', installed['backup'])
         folder, = (self.home / 'releases').iterdir()
         self.assertEqual(list(folder.iterdir()), [])
-        self.assertIn(str(self.settings), installed['rollbackPrecaution'])
         before = self.files()
         self.assertEqual(json.loads(self.ok('inventory'))['issues'], [])
         self.assertEqual(before, self.files())
+        self.assertIn(str(self.settings), installed['rollbackPrecaution'])
         self.assertEqual(self.preview(*self.scope)['scopes'][0]['decision'], 'CREATE')
         self.assertFalse(self.preview('--all')['scopes'])
         for name in ('foreign', 'a' * 64):
@@ -104,6 +104,17 @@ class Plans(Dune):
         report = json.loads(self.ok('inventory'))
         self.assertTrue(any(str(folder) in i for i in report['issues']))
         self.assertEqual(sum(h['status'] == 'BLOCKED' for h in report['hooks']), 2)
+
+    def test_superseded_remnant(self):
+        installed = json.loads(self.ok('install', *self.scope))
+        self.ok('restore', *self.scope, '--backup', installed['backup'])
+        self.ok('install', *self.scope)
+        path = Path(core.read_json(self.state)['agents']['codex']['core'])
+        self.ok('remove', *self.scope)
+        self.assertTrue(path.is_file())
+        path.unlink()
+        report = json.loads(self.ok('inventory'))
+        self.assertTrue(any(str(path) in issue for issue in report['issues']))
 
     def test_restore_scope_warning(self):
         self.ok('install', *self.scope)
@@ -963,6 +974,8 @@ class Installed(Dune):
         run('install', *scope)
         self.assertFalse(run('update', *scope)['changed'])
 
+        stages = []
+
         def stage(label, version, sha):
             inventory = run('inventory', *home)
             running = inventory['cli']['running']
@@ -977,6 +990,47 @@ class Installed(Dune):
                 self.assertEqual(plan['scopes'][0]['decision'], 'UPDATE' if running['coreSha256'] != sha else 'NO_CHANGE')
             if os.environ.get('DUNE_UAT_TRACE'):
                 print(json.dumps([label, running, sha, inventory['issues'], plans[0]['summary'], plans[1]['summary']]))
+            stages.append((label, version, sha, inventory, running))
+            return plans[0]
+
+        stage('base', core.VERSION, base)
+        tx = run(*flags, '--plan-id', run(*flags, '--check')['planId'])['transaction']
+        plan = stage('CLI upgraded', a.version, base)
+        active, = run('upgrade', '--status')['transactions']
+        self.assertTrue(active['canRollback'])
+        self.assertIn(tx, active['rollback'])
+        from n02_process import paused
+        with paused(dune, 'writer'):
+            self.assertIn('agents', run('diagnose', '--all', *home))
+            locked, = run('upgrade', '--status')['transactions']
+            self.assertFalse(locked['canRollback'])
+            self.assertIsNone(locked['rollback'])
+        # A synthetic argv[0] under python -c is not the installed launcher.
+        python = dune.with_name('python.exe' if os.name == 'nt' else 'python')
+        code = 'import sys; from dune_hooks import cli; sys.argv.pop(0); sys.exit(cli.main())'
+        other = subprocess.run([python, '-I', '-c', code, dune, 'inventory', *home],
+                               capture_output=True, text=True, timeout=30)
+        self.assertEqual(other.returncode, 0, other.stderr)
+        unknown = json.loads(other.stdout)['cli']['running']
+        self.assertIsNone(unknown['launcher'])
+        self.assertNotIn('bootstrapDistribution', unknown)
+        self.assertNotEqual(unknown['distribution']['kind'], 'managed-slot')
+        result = run('update', *scope, '--plan-id', plan['planId'])
+        self.assertIn('Close all codex sessions', result['rollbackPrecaution'])
+        self.assertIn(base, result['rollbackPrecaution'])
+        self.assertIn(target, result['rollbackPrecaution'])
+        for f in plan['files']:
+            self.assertEqual(core.fingerprint(core.snapshot(Path(f['path']))), f['after'])
+        stage('hooks upgraded', a.version, target)
+        run('restore', *scope, '--backup', result['backup'])
+        stage('hooks restored', a.version, base)
+        run('upgrade', '--rollback', tx)
+        stage('CLI restored', core.VERSION, base)
+        record, = run('upgrade', '--status')['transactions']
+        self.assertEqual(record['phase'], 'restored')
+        self.assertFalse(record['canRollback'])
+        self.assertIsNone(record['rollback'])
+        for label, version, sha, inventory, running in stages:
             with self.subTest(stage=label, check='inventory'):
                 self.assertEqual(inventory['issues'], [])
                 self.assertEqual({r['sha256'] for r in inventory['releases'] if r['references']}, {sha})
@@ -992,41 +1046,6 @@ class Installed(Dune):
                     self.assertEqual(running['bootstrapDistribution']['version'], core.VERSION.replace('-rc.', 'rc'))
             else:
                 self.assertEqual(running['distribution']['kind'], 'pip')
-            return plans[0]
-
-        stage('base', core.VERSION, base)
-        tx = run(*flags, '--plan-id', run(*flags, '--check')['planId'])['transaction']
-        plan = stage('CLI upgraded', a.version, base)
-        active, = run('upgrade', '--status')['transactions']
-        self.assertTrue(active['canRollback'])
-        self.assertIn(tx, active['rollback'])
-        from n02_process import paused
-        with paused(dune, 'writer'):
-            locked, = run('upgrade', '--status')['transactions']
-            self.assertFalse(locked['canRollback'])
-            self.assertIsNone(locked['rollback'])
-        # A synthetic argv[0] under python -c is not the installed launcher.
-        python = dune.with_name('python.exe' if os.name == 'nt' else 'python')
-        code = 'import sys; from dune_hooks import cli; sys.argv.pop(0); sys.exit(cli.main())'
-        other = subprocess.run([python, '-I', '-c', code, dune, 'inventory', *home],
-                               capture_output=True, text=True, timeout=30)
-        self.assertEqual(other.returncode, 0, other.stderr)
-        unknown = json.loads(other.stdout)['cli']['running']
-        self.assertIsNone(unknown['launcher'])
-        self.assertNotIn('bootstrapDistribution', unknown)
-        self.assertNotEqual(unknown['distribution']['kind'], 'managed-slot')
-        result = run('update', *scope, '--plan-id', plan['planId'])
-        for f in plan['files']:
-            self.assertEqual(core.fingerprint(core.snapshot(Path(f['path']))), f['after'])
-        stage('hooks upgraded', a.version, target)
-        run('restore', *scope, '--backup', result['backup'])
-        stage('hooks restored', a.version, base)
-        run('upgrade', '--rollback', tx)
-        stage('CLI restored', core.VERSION, base)
-        record, = run('upgrade', '--status')['transactions']
-        self.assertEqual(record['phase'], 'restored')
-        self.assertFalse(record['canRollback'])
-        self.assertIsNone(record['rollback'])
 
     def test_real_entry(self):
         dune = self.install_entry()

@@ -1592,6 +1592,7 @@ def classify(test, result, *, baseline):
 
 # Update controls use the same isolated baseline and assertion-only kill classification.
 UPDATE_CONTROLS = [
+    ('uat-superseded', 'updates', 'restored.discard(path)', 'pass', 'Plans.test_superseded_remnant'),
     ('uat-remnant', 'updates', 'if path in restored:', 'if False:', 'Plans.test_restore_inventory'),
     ('uat-unknown', 'updates', 'if path in restored:', 'if True:', 'Plans.test_restore_inventory'),
     ('uat-scope', 'updates', 'broad |= bool(others)', 'broad |= False', 'Plans.test_restore_scope_warning'),
