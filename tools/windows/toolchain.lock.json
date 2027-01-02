@@ -1,0 +1,16 @@
+{
+  "python": {
+    "version": "3.14.11",
+    "url": "https://api.nuget.org/v3-flatcontainer/python/3.14.11/python.3.14.11.nupkg",
+    "sha256": "8a4fa1ea5416120d30b6488ac4757cd0ccca3f132e3b7da22d696ccad30090ae",
+    "license": "PSF-2.0",
+    "publisher": "Python Software Foundation"
+  },
+  "innosetup": {
+    "version": "6.7.3",
+    "url": "https://api.nuget.org/v3-flatcontainer/tools.innosetup/6.7.3/tools.innosetup.6.7.3.nupkg",
+    "sha256": "f780898e402ff80612cc8d9fcb8c6e02932bd1cb4c900ffdaa31f9341cfb49f4",
+    "license": "Inno Setup License",
+    "publisher": "Jordan Russell, packaged on NuGet"
+  }
+}

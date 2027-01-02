@@ -1,0 +1,83 @@
+name: Distribution candidate
+# Unprivileged: no release, tag, environment or signing access. Every package built here is unsigned or synthetic.
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.13', '3.14']
+        suite: [all]
+        include:
+          # Both ends of the supported range on macOS, for the paths a release adds.
+          - {os: macos-latest, python: '3.11', suite: release}
+          - {os: macos-latest, python: '3.14', suite: release}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - working-directory: tests/parsers
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - if: matrix.suite == 'all'
+        run: python -X utf8 -m unittest discover -s tests -p "test_*.py" -v
+      - if: matrix.suite == 'release'
+        working-directory: tests
+        run: python -X utf8 -m unittest -v test_cli_update test_releases test_release_tools test_windows_setup
+  windows-package:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check setuptools==84.0.0
+      - name: Build twice from the exact commit and compare
+        shell: pwsh
+        run: |
+          ./tools/release/Get-Toolchain.ps1 -Out "$env:RUNNER_TEMP/tools"
+          foreach ($Name in 'release', 'again') {
+            python -X utf8 tools/release/build_release.py --out "$env:RUNNER_TEMP/$Name" --runtime "$env:RUNNER_TEMP/tools/python.nupkg" --innosetup "$env:RUNNER_TEMP/tools/innosetup.nupkg"
+            if ($LASTEXITCODE) { throw 'Build failed' }
+          }
+          if (Compare-Object (Get-Content "$env:RUNNER_TEMP/release/SHA256SUMS") (Get-Content "$env:RUNNER_TEMP/again/SHA256SUMS")) { throw 'Builds differ' }
+          python -X utf8 tools/release/verify_release.py "$env:RUNNER_TEMP/release" --unsigned
+          if ($LASTEXITCODE) { throw 'Verification failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-candidate
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+      - name: Installer acceptance on this disposable machine
+        shell: pwsh
+        run: |
+          python -X utf8 tools/release/uat_prepare.py --out C:\DuneSite --port 8765 --runtime "$env:RUNNER_TEMP/tools/python.nupkg" --innosetup "$env:RUNNER_TEMP/tools/innosetup.nupkg"
+          if ($LASTEXITCODE) { throw 'Cannot prepare the UAT packages' }
+          ./tools/release/Invoke-WindowsUat.ps1 -Site C:\DuneSite -Port 8765 -Evidence C:\DuneEvidence -DisposableMachine
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-uat
+          path: |
+            C:\DuneEvidence\*.json
+            C:\DuneEvidence\*.log
+            C:\DuneEvidence\manifest-*
+          if-no-files-found: warn

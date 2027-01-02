@@ -1,4 +1,4 @@
-"""Offline, user-initiated CLI upgrades for a dedicated pip virtual environment.
+"""User-initiated CLI upgrades for a dedicated pip virtual environment.
 
 The installed console script remains the bootstrap. It never overwrites packages,
 invokes a project installer or changes a shell's search path.
@@ -45,6 +45,15 @@ def version(value):
     return key
 
 
+def managed_launcher(expected):
+    """The stable command the Windows installer placed on PATH: a byte-identical copy of this venv's launcher."""
+    record = core.read_json(Path(sys.prefix) / 'dune-launcher.json') if os.name == 'nt' else None
+    if record is None:
+        return None
+    path = Path(record['launcher'])
+    return path if path.is_file() and path.read_bytes() == expected.read_bytes() else None
+
+
 def check_launcher(*, warn=True):
     from . import cli
     owner = cli.distribution()
@@ -58,6 +67,9 @@ def check_launcher(*, warn=True):
     if (os.name == 'nt' and invoked == expected.with_suffix('') and
             any(Path(a) == expected for a in sys.orig_argv[:3])):
         invoked = expected
+    managed = managed_launcher(expected) if expected.is_file() else None
+    if managed and invoked == managed.with_suffix('') and any(Path(a) == managed for a in sys.orig_argv[:3]):
+        expected = invoked = managed
     require(expected.is_file() and invoked == expected, 'Shadowed launcher. Use the dedicated dune by full path')
     from shutil import which
     resolved = which('dune')
@@ -385,6 +397,9 @@ def plan(args):
               'bundledCore': candidate['files']['dune_hooks/core.py'], 'deployedCore': 'unchanged',
               'decision': 'NO_CHANGE' if before == candidate else 'UPDATE',
               'trust': 'Independent manifest pin required. No native trust or approval changes.'}
+    if getattr(args, 'release', None):
+        # Bound into the plan id, so another source, tag or envelope is another plan.
+        report['release'] = args.release
     report['planId'] = core.digest(core.encode([before, candidate, report]))
     return report, before, candidate, files
 
@@ -462,24 +477,55 @@ def switch(before, after, files):
             'next': 'Preview dune update --check --all separately. Review native trust after Core changes.'}
 
 
-def run(args):
+def consent(report, ask):
+    release = report['release']
+    print(f"Dune CLI {report['current']} -> {report['target']} ({release['channel']}, signed by {release['signer']})\n"
+          f"Source: {release['source']} {release['tag']}\n"
+          'Changes only this CLI. Deployed hooks, approvals, native trust and PATH stay as they are.', file=sys.stderr)
+    try:
+        return ask('Type "upgrade" to continue: ').strip() == 'upgrade'
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
+def run(args, ask=input, interactive=None):
+    channel, bundle = getattr(args, 'channel', None), getattr(args, 'bundle', None)
+    chosen = (args.check or args.version or args.pin or args.manifest or args.wheel or args.plan_id or channel or bundle)
     if args.status:
-        require(not (args.rollback or args.check or args.version or args.pin or args.manifest or args.wheel or args.plan_id),
-                'Use --status separately')
+        require(not (args.rollback or chosen), 'Use --status separately')
         core.emit(status())
         return 0
     if args.rollback:
-        require(not (args.check or args.version or args.pin or args.manifest or args.wheel or args.plan_id),
-                'Use --rollback separately')
+        require(not chosen, 'Use --rollback separately')
         check_launcher()
         with writer_lock():
             require(not set(status()['pending']) - {args.rollback}, 'Different interrupted transaction')
             core.emit(restore(args.rollback))
         return 0
+    if args.pin or args.manifest or args.wheel:
+        require(not (channel or bundle), 'Use --channel and --bundle without --manifest, --pin or --wheel')
+        return apply(args)
+    from . import releases
+    check_launcher()
+    args.channel, args.bundle = channel, bundle
+    with releases.resolved(args) as report:
+        if report is not None:
+            core.emit(report)
+            return 0
+        tty = sys.stdin.isatty() and sys.stderr.isatty() if interactive is None else interactive
+        return apply(args, ask if tty else None)
+
+
+def apply(args, ask=None):
     with writer_lock(inspect=True):
         require(status()['canContinue'], 'Interrupted upgrade or active writer')
         report, *_ = plan(args)
     if not args.check:
+        if args.plan_id is None and ask and report['decision'] != 'NO_CHANGE':
+            if not consent(report, ask):
+                print('dune: not confirmed. Nothing was changed.', file=sys.stderr)
+                return 1
+            args.plan_id = report['planId']
         require(report['planId'] == args.plan_id, 'Review --check and supply its exact --plan-id')
         with writer_lock():
             require(not status()['pending'], 'Interrupted upgrade')

@@ -1,0 +1,128 @@
+; Per-user installer shell. All decisions live in setup_dune.py, which has its own tests.
+; Compiled only by tools/release/build_release.py, which supplies every define.
+#define AppName "Dune"
+[Setup]
+AppId={{7B0E3C55-6E0D-4C3B-9B0A-D15713A2C0DE}
+AppName={#AppName}
+AppVersion={#Version}
+AppVerName={#AppName} {#Version}
+AppPublisher=GammaHH
+AppPublisherURL=https://github.com/GammaHH/Dune-Agent-Hooks
+VersionInfoVersion={#NumericVersion}
+VersionInfoProductTextVersion={#Version}
+DefaultDirName={localappdata}\Programs\Dune
+DisableProgramGroupPage=yes
+DisableDirPage=yes
+DisableReadyPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
+MinVersion=10.0.17763
+SetupMutex=DuneSetup-7B0E3C55
+CloseApplications=no
+RestartApplications=no
+ChangesEnvironment=yes
+UninstallDisplayName={#AppName} {#Version}
+OutputDir={#Output}
+OutputBaseFilename={#BaseName}
+Compression=lzma2/max
+SolidCompression=yes
+TimeStampsInUTC=yes
+TouchDate={#TouchDate}
+TouchTime={#TouchTime}
+WizardStyle=modern
+
+[Files]
+; A version folder is immutable. Python code decides at uninstall time whether hooks still need it.
+Source: "{#Payload}\*"; DestDir: "{app}\versions\{#Id}"; Flags: recursesubdirs createallsubdirs onlyifdoesntexist uninsneveruninstall touch
+
+[Code]
+var
+  Failed: Boolean;
+  Notes: String;
+
+function RunSetup(Folder, Arguments: String; var Output: String): Boolean;
+var
+  Code: Integer;
+  ResultFile: String;
+  Lines: TArrayOfString;
+  Index: Integer;
+begin
+  ResultFile := ExpandConstant('{tmp}\dune-result.txt');
+  DeleteFile(ResultFile);
+  Result := Exec(Folder + '\runtime\python.exe', '-I -B -X utf8 "' + Folder + '\setup_dune.py" ' + Arguments +
+    ' --app "' + ExpandConstant('{app}') + '" --result "' + ResultFile + '"', Folder, SW_HIDE, ewWaitUntilTerminated, Code)
+    and (Code = 0);
+  Output := '';
+  if LoadStringsFromFile(ResultFile, Lines) then
+    for Index := 0 to GetArrayLength(Lines) - 1 do
+      Output := Output + Lines[Index] + #13#10;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Folder: String;
+begin
+  if CurStep = ssPostInstall then begin
+    Folder := ExpandConstant('{app}\versions\{#Id}');
+    Failed := not RunSetup(Folder, 'install --id "{#Id}" --version "{#Version}" --wheel "' + Folder + '\{#Wheel}"', Notes);
+    Log('Dune setup: ' + Notes);
+    if Failed then
+      SuppressibleMsgBox('Dune was not activated.' #13#10 + Notes, mbError, MB_OK, IDOK);
+  end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and (Notes <> '') then
+    WizardForm.FinishedLabel.Caption := Notes;
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  if Failed then Result := 10 else Result := 0;
+end;
+
+function LatestFolder: String;
+begin
+  Result := ExpandConstant('{app}\versions\{#Id}');
+end;
+
+procedure Withdraw;
+var
+  Lines: TStringList;
+  Output, Prefix: String;
+  Index: Integer;
+begin
+  if not FileExists(LatestFolder + '\runtime\python.exe') then Exit;
+  if not RunSetup(LatestFolder, 'uninstall', Output) then begin
+    Log('Dune uninstall refused: ' + Output);
+    SuppressibleMsgBox('Dune was not uninstalled.' #13#10 + Output, mbError, MB_OK, IDOK);
+    Abort;
+  end;
+  Prefix := Uppercase(ExpandConstant('{app}\versions\'));
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Output;
+    for Index := 0 to Lines.Count - 1 do
+      if (Pos(Prefix, Uppercase(Lines[Index])) = 1) and (Length(Lines[Index]) > Length(Prefix)) and (Pos('..', Lines[Index]) = 0) then
+        DelTree(Lines[Index], True, True, True);
+  finally
+    Lines.Free;
+  end;
+  if FileExists(ExpandConstant('{app}\RETAINED.txt')) then
+    SuppressibleMsgBox('Some runtime files were kept because hooks may still use them. See ' +
+      ExpandConstant('{app}\RETAINED.txt'), mbInformation, MB_OK, IDOK);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  { After the user confirmed, before anything is removed. Abort keeps the installation registered. }
+  if CurUninstallStep = usUninstall then
+    Withdraw;
+  if CurUninstallStep = usPostUninstall then begin
+    RemoveDir(ExpandConstant('{app}\versions'));
+    RemoveDir(ExpandConstant('{app}\bin'));
+    RemoveDir(ExpandConstant('{app}'));
+  end;
+end;
